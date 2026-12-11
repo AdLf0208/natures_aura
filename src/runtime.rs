@@ -589,36 +589,25 @@ pub fn grass_die_targets(pos: [i32; 3], params: &GrassDie) -> Vec<[i32; 3]> {
     targets
 }
 
-/// The vanilla `LeavesBlock` ids at this pin, i.e. the artefact's
-/// `block instanceof LeavesBlock` target set (`GrassDieEffect.update`). Read from
-/// the prepared 26.3 resources' `assets/minecraft/blockstates/*_leaves.json`.
-/// The mod's own leaves are not carried, and decayed leaves extend `BlockImpl`,
-/// not `LeavesBlock`, so neither is a target.
-pub const LEAVES_BLOCKS: [&str; 14] = [
-    "minecraft:acacia_leaves",
-    "minecraft:azalea_leaves",
-    "minecraft:birch_leaves",
-    "minecraft:cherry_leaves",
-    "minecraft:dark_oak_leaves",
-    "minecraft:flowering_azalea_leaves",
-    "minecraft:jungle_leaves",
-    "minecraft:mangrove_leaves",
-    "minecraft:oak_leaves",
-    "minecraft:orange_poplar_leaves",
-    "minecraft:pale_oak_leaves",
-    "minecraft:red_poplar_leaves",
-    "minecraft:spruce_leaves",
-    "minecraft:yellow_poplar_leaves",
-];
+/// The block tag the leaf branch reads at runtime (`minecraft:leaves`).
+pub const LEAVES_TAG: &str = "minecraft:leaves";
 
 /// What a grass-die pass replaces a block with (`GrassDieEffect.update`).
 ///
 /// The artefact checks `instanceof LeavesBlock` first, then `GrassBlock`, then
-/// `BushBlock` and its own nether grass. The port matches ids (the pin has no
-/// class/tag test in a tick), carrying the leaf and grass branches; the bush and
-/// nether-grass branches remain gaps recorded in `notes.md`.
-pub fn grass_die_replacement(block: &str) -> Option<&'static str> {
-    if LEAVES_BLOCKS.contains(&block) {
+/// `BushBlock` and its own nether grass. The port asks the installed game's
+/// merged `minecraft:leaves` tag instead of a baked id table (the glue passes
+/// `Host::block_in_tag`'s answer), so a datapack or mod leaf in that tag is a
+/// target and a leaf the tag no longer contains is not; `None` (tags not
+/// loaded yet) leaves the leaf branch inert while grass still changes. Our
+/// content puts decayed leaves in that tag, but upstream targets
+/// `LeavesBlock` instances and decayed leaves are not one, so they are never
+/// re-targeted. The bush and nether-grass branches remain gaps in `notes.md`.
+pub fn grass_die_replacement(block: &str, in_leaves_tag: Option<bool>) -> Option<&'static str> {
+    if block == "naturesaura:decayed_leaves" {
+        return None;
+    }
+    if in_leaves_tag == Some(true) {
         return Some("naturesaura:decayed_leaves");
     }
     (block == "minecraft:grass_block").then_some("minecraft:coarse_dirt")
@@ -1030,47 +1019,52 @@ mod tests {
     #[test]
     fn grass_die_turns_grass_into_coarse_dirt() {
         assert_eq!(
-            grass_die_replacement("minecraft:grass_block"),
+            grass_die_replacement("minecraft:grass_block", Some(false)),
+            Some("minecraft:coarse_dirt")
+        );
+        // The grass branch does not depend on the tags being loaded.
+        assert_eq!(
+            grass_die_replacement("minecraft:grass_block", None),
             Some("minecraft:coarse_dirt")
         );
         // The bush -> air and nether-grass -> netherrack branches still need
         // blocks/behaviour this port does not carry; they remain gaps in notes.md.
-        assert_eq!(grass_die_replacement("naturesaura:aura_bloom"), None);
-        assert_eq!(grass_die_replacement("minecraft:dirt"), None);
+        assert_eq!(
+            grass_die_replacement("naturesaura:aura_bloom", Some(false)),
+            None
+        );
+        assert_eq!(grass_die_replacement("minecraft:dirt", Some(false)), None);
     }
 
     #[test]
-    fn grass_die_turns_leaves_into_decayed_leaves() {
-        // `LeavesBlock` in 26.3 (the artefact's target set), read from the
-        // prepared resources' blockstate ids. The list is written out here so
-        // the assertion does not borrow the implementation's own set.
-        for leaves in [
-            "minecraft:acacia_leaves",
-            "minecraft:azalea_leaves",
-            "minecraft:birch_leaves",
-            "minecraft:cherry_leaves",
-            "minecraft:dark_oak_leaves",
-            "minecraft:flowering_azalea_leaves",
-            "minecraft:jungle_leaves",
-            "minecraft:mangrove_leaves",
-            "minecraft:oak_leaves",
-            "minecraft:orange_poplar_leaves",
-            "minecraft:pale_oak_leaves",
-            "minecraft:red_poplar_leaves",
-            "minecraft:spruce_leaves",
-            "minecraft:yellow_poplar_leaves",
-        ] {
-            assert_eq!(
-                grass_die_replacement(leaves),
-                Some("naturesaura:decayed_leaves"),
-                "leaves id {leaves}"
-            );
-        }
-        // Decayed leaves extend BlockImpl, not LeavesBlock: a second pass must
-        // leave them alone.
-        assert_eq!(grass_die_replacement("naturesaura:decayed_leaves"), None);
+    fn grass_die_turns_runtime_tagged_leaves_into_decayed_leaves() {
+        // Vanilla oak leaves, in the installed game's minecraft:leaves tag.
         assert_eq!(
-            grass_die_replacement("minecraft:grass_block"),
+            grass_die_replacement("minecraft:oak_leaves", Some(true)),
+            Some("naturesaura:decayed_leaves")
+        );
+        // A custom/mod leaf block the world's tag contains classifies as a leaf:
+        // this is the coverage the old static 14-id table could not reach.
+        assert_eq!(
+            grass_die_replacement("examplemod:custom_leaves", Some(true)),
+            Some("naturesaura:decayed_leaves")
+        );
+        // A non-leaf in the same drained position stays.
+        assert_eq!(grass_die_replacement("minecraft:stone", Some(false)), None);
+        // Not in the tag (a datapack removed it) or tags not loaded yet: inert.
+        assert_eq!(
+            grass_die_replacement("minecraft:oak_leaves", Some(false)),
+            None
+        );
+        assert_eq!(grass_die_replacement("minecraft:oak_leaves", None), None);
+        // Decayed leaves extend BlockImpl, not LeavesBlock, and our content puts
+        // them in minecraft:leaves: a second pass must still leave them alone.
+        assert_eq!(
+            grass_die_replacement("naturesaura:decayed_leaves", Some(true)),
+            None
+        );
+        assert_eq!(
+            grass_die_replacement("minecraft:grass_block", Some(false)),
             Some("minecraft:coarse_dirt")
         );
     }

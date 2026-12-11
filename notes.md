@@ -920,3 +920,342 @@ Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-de
   `/naturesaura spot`/`aura` prove the threshold crossing. The concrete expected
   ids must be read from the artefact at tag `41.10` before writing the brief —
   do not guess them from the family name.
+
+## Slice 5 (2026-11-24) — `blocked(no-carried-ore-or-nether-block-set)`
+
+The brief ordered the next drain-spot passive effect from the previous
+`## Next slice`: ore spawn (`chunk/effect/OreSpawnEffect`) if an `naturesaura:*`
+ore is carried, else the nether-decay branch of `GrassDieEffect`. **The
+carried-block gate was checked first, from the artefact, and both candidates
+failed it. No code, build, version or PR was made; 0.2.5 stays delivered.**
+
+Full measurement with verbatim Java excerpts, jar paths and the port's carried
+file list:
+`ports/_shared/evidence/naturesaura/carried-block-gate-0a875da.md`.
+
+### The ids, read from tag `41.10` (`70b93d3…`) before deciding
+
+- `OreSpawnEffect.java`: fires on a **positive** spot with radius-30 area aura
+  `> 2,000,000`, every 40 ticks, over base block `minecraft:stone` (Overworld)
+  or `minecraft:netherrack` (Nether). Its outcome is **not an id**: `WeightedOre`
+  holds a `ResourceLocation tag`, and the effect picks a member of
+  `BuiltInRegistries.BLOCK.getTag(tag)` from `NaturesAuraAPI.OVERWORLD_ORES` /
+  `NETHER_ORES`. Display icon `minecraft:diamond_ore`. It also requires an
+  active `naturesaura:ore_spawn` effect powder (`DrainSpotEffects.init` →
+  `EFFECT_POWDERS.put(OreSpawnEffect.NAME, 0x74edd8)`), a mechanic this port
+  does not carry. The artefact has **0** `naturesaura:*` ore blockstates/models;
+  the only "ore" hits are `WeightedOre.class`, guide-book entries and the
+  `ore_spawn_powder` tree-ritual recipe. Substituting a vanilla ore would change
+  the product → `blocked(no-carried-naturesaura-ore)`.
+- `GrassDieEffect.java`'s nether branch is
+  `block == ModBlocks.NETHER_GRASS → Blocks.NETHERRACK.defaultBlockState()`.
+  `ModBlocks.NETHER_GRASS` is `naturesaura:nether_grass` (artefact paths:
+  `assets/naturesaura/blockstates/nether_grass.json`, its block/item models,
+  two textures and `data/naturesaura/loot_table/blocks/nether_grass.json`).
+  This port carries exactly five blocks — `aura_bloom`, `nature_altar`,
+  `gold_brick`, `infused_stone`, `decayed_leaves`
+  (`tools/assemble_content.py:37`) — so the source block does not exist in a
+  game built with this package, and the in-game assertion would be vacuous →
+  `blocked(no-carried-naturesaura:nether_grass)`.
+- Not silently substituted: the artefact's *separate* `NetherDecayEffect`
+  (`naturesaura:nether_decay`, all-vanilla `glowstone→netherrack`,
+  `nylium|netherrack→soul_soil`, `soul_soil→soul_sand` + fire) and
+  `NetherGrassEffect` (grows `naturesaura:nether_grass`, powder-inhibited) are
+  different families from the ordered `GrassDieEffect` branch.
+
+### Coverage added by this stop
+
+| Family | In 0.2.5 | Status | Proof |
+|---|---|---|---|
+| ore-spawn effect (`chunk/effect/OreSpawnEffect`) | — | **blocked(no-carried-naturesaura-ore)** | tag-driven outcome, no `naturesaura:*` ore in tag `41.10`; uncarried `ore_spawn` powder |
+| grass-die nether-grass branch (`GrassDieEffect.update`) | — | **blocked(no-carried-naturesaura:nether_grass)** | source id `naturesaura:nether_grass` read from the jar; not in the port's 5 carried blocks |
+| plant boost, random-tick decay, other 11 drain-spot effects | — | **not ported** | unchanged from slice 4 |
+
+### Delivery state (unchanged)
+
+No manifest bump, build, `check`, `fits` or e2e leg was run for this stop.
+The delivered artifact remains `naturesaura.hmod`, **62,307 B**, SHA-256
+`e8ac2549a9583b4750e7307ce6a1df93b73c11d1685415dd84f86bdfc2c13361`, 70
+entries, version 0.2.5; its recorded gates are still `0a875da  made for` and
+`0b14f8a  fits` (`sdk-fits.log`, `sdk-fits-other.log`). The six existing e2e
+logs were re-checked read-only: `check-e2e-logs.py naturesaura-e2e --strict` →
+logs=6, ok=6, missing-exit=0, bad-exit=0.
+
+Skills: superpowers/using-superpowers,brainstorming,writing-plans,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+- **Family:** pick up the *next* implementable passive-effect family only after
+  the gate changes or a different family is chosen from `FINDINGS.md` §3.1.
+  As of this pin there is none: ore spawn and the `GrassDieEffect` nether branch
+  are `blocked(no-carried-ore-or-nether-block-set)`, plant boost stays excluded
+  (`level_bone_meal` is hidden on `LevelsBackendMut`), and the remaining
+  effects need uncarried items/entities (powders, aura containers, mobs).
+- **Why it fits:** `deep` tier — same threshold/driver/target-set shape; no
+  machine, renderer or API would be added. Re-check at a **new pin** before
+  scheduling anything else (a new hook or a newly carried block is exactly what
+  unblocks a stopped slice).
+- **In-game assertion when unblocked:** `ctl setblock` the artefact's source
+  block at a drained spot (`/naturesaura drain … 2500000`, radius-50 area
+  `-1,500,000`), tick the effect's interval, `ctl block` back the artefact's
+  exact outcome; a spot ≥ 0 under the same source block must stay untouched.
+  A `SELFTEST=effect-<family>` leg inverts the drained outcome to `EXIT:1`, and
+  `/naturesaura spot`/`aura` prove the threshold crossing. The concrete source
+  and outcome ids must again be read from the artefact at the new pin.
+
+## Slice — re-cut at SDK `11cd443` (0.2.6), no new behaviour family (2026-12-09)
+
+**Version 0.2.6.** Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** / mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, for 26.3. This is the campaign's mechanical
+re-cut (ARCHITECTURE.md §5, 2026-12-09) plus the honest verdict on the family the previous
+`## Next slice` asked for.
+
+### Manifest diff (`ports/tools/repin-port.sh naturesaura --bump patch --print-diff`)
+
+```diff
+-version = "0.2.5"
++version = "0.2.6"
+ [native]
+ game = "26.3"
+-horizon = "0a875da91dbb0fdcb7ba8c42c11341aa229af51a"
++horizon = "11cd4438f756aa5ed1fb90802dfde0cf7a9e38be"
+ mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"
+```
+
+SDK plan applied: `.horizon/sdk/build` -> `11cd443`, `sdk.json`/`surface.json` staged,
+`api/crates` refreshed (the pin drops `horizon-mod-point-shape`), both retired SDK caches
+(`0a875da`, `0b14f8a`) removed. `Cargo.toml`'s `version` was bumped to `0.2.6` to match the
+manifest. **No source change**: `src/runtime.rs` and `src/lib.rs` are byte-identical to 0.2.5,
+so this slice is a re-cut with no new behaviour family.
+
+### Why no family: the gap list is still blocked, and that was re-measured at this pin
+
+The previous `## Next slice` named the remaining drain-spot passive effects. Slice 5 already
+returned `blocked(no-carried-ore-or-nether-block-set)` from the artefact; at this pin the two
+gates were re-checked rather than assumed:
+
+| Candidate | Gate check at `11cd443` | Verdict |
+|---|---|---|
+| ore spawn (`OreSpawnEffect`) | `tools/assemble_content.py:37` still carries 5 blocks; the jar's `data/naturesaura/` has **no** `naturesaura:*` ore blockstate/model; outcome is a tag (`OVERWORLD_ORES`), plus the uncarried `ore_spawn` powder | **blocked(no-carried-naturesaura-ore)** |
+| `GrassDieEffect` nether branch | source id `naturesaura:nether_grass`; not in the 5 carried blocks | **blocked(no-carried-naturesaura:nether_grass)** |
+| bush -> air branch | the artefact's `instanceof BushBlock` covers nearly every vanilla plant; at this pin a tick cannot class-test, so an id set would be a *different, far broader* effect than the jar's | **not ported (no faithful target set)** |
+| plant boost | `level_bone_meal` is still hidden on `LevelsBackendMut`, with no public `ServerHost` wrapper | **blocked(no-public-bone-meal-helper)** |
+
+The brief's instruction for that case is explicit: `blocked(<symbol>)` quoting the grep is a
+complete result. It was not possible to take "the nearest unported family" either: every other
+family in `FINDINGS.md` §3.1 needs uncarried items/entities (powders, aura containers, mobs,
+worldgen) or the guide book. One candidate was examined and **rejected as a non-defect**: the
+carried `gold_brick` recipe declares no `count`, and the jar's own
+`data/naturesaura/recipe/gold_brick.json` also declares none — so "adding" a count would be
+inventing a behaviour the artefact does not have, not fixing an upstream defect.
+
+### Gates (all at `11cd443`, cargo forwarded to the remote box)
+
+| Check | Command | Result |
+|---|---|---|
+| Runtime tests | `cargo test` (slot `na-test`) | **26 passed**, 0 failed |
+| Lints | `cargo clippy --all-targets -- -D warnings` (slot `na-lint`) | exit 0, 0 warnings |
+| Formatting | `cargo fmt --check` | clean |
+| Package | `rm -f Cargo.lock && cargo horizon-mod build` (slot `na-build`) | built, copied to the port root |
+| Registry check | `cargo horizon-mod check naturesaura.hmod` | `naturesaura 0.2.6 (native-mod, format native-1/11cd4438f…/e59da90…, for 26.3)`, **62,307 bytes**, sha256 `43804dbe51dadbcb64c0c27cf31686643a0931956c681fe46504479ea6867644`, exit 0 |
+| Fits the pin | `cargo horizon-mod fits … --build 11cd443` | **`11cd443  made for`**, exit 0 |
+
+**Trap recorded (cost one wrong reading).** `cargo horizon-mod check naturesaura.hmod` reads the
+**port-root** copy, not `target/horizon-mod/`. The first run reported `0.2.5`/`0a875da` with the
+same 62,307-byte size as the fresh build, which looks like a stale tool rather than a stale file.
+The fresh `target/horizon-mod` package already named `0.2.6`/`11cd443`; copying it over the root
+file is what made `check` truthful. Always copy, then check, then hash the copy.
+
+**`fits` and the remote box.** `build-slot.sh` does not forward `HORIZON_SDK_BASE`, and the remote
+runner has no signed channel, so a forwarded `fits` answers `sdk-…'s signature doesn't match
+Horizon's release key` (the known self-signed-channel refusal from `repin-execution.md` §2, not a
+corrupt download). The pin-built `cargo-horizon-mod` on this machine with
+`HORIZON_SDK_BASE=ports/_shared/sdk/11cd443/channel` answers `11cd443  made for`, and that is the
+measurement recorded above.
+
+### In-game legs (local, `launcher-game.sh build` + `tools/e2e.sh`)
+
+Game build: `native-11cd443-f965fcabeea4`, `naturesaura 0.2.6`, `Compiling naturesaura (1 of 1)`.
+One first attempt failed with the launcher's *"A native build or cache cleanup is running"* because
+another port's `native-build` held `native/.build.lock`; it was **waited out, never killed**, and the
+retry succeeded.
+
+| Leg | Command | Result |
+|---|---|---|
+| Default | `bash tools/e2e.sh` | phases A–K all green -> **`PASS:`** + **`EXIT:0`** |
+| Can fail | `SELFTEST=1 bash tools/e2e.sh` | **`FAIL: area + container (selftest, must fail) is 1134960, expected 1134961`** + **`EXIT:1`** |
+| Log gate | `check-e2e-logs.py naturesaura --strict` | logs=6, ok=6, missing-exit=0, bad-exit=0 |
+| Skills gate | `check-skills.py --notes ports/naturesaura --strict` | `Skills line present`, **SKILLS GATE: PASS** |
+
+Evidence: `ports/_shared/evidence/naturesaura/repin-11cd443/` (`e2e-launcher.log`,
+`e2e-selftest.log`, `launcher-build-0.2.6.log`, `REPORT.md`). No visual claim: the run is
+`--offscreen`, but this slice adds no renderer, so no screenshot is asserted.
+
+### Coverage moved by this slice
+
+Nothing was moved to **tested** (no new family). Every family already marked `tested` in slices 2–4
+stayed green under the new pin (26 unit tests, all 11 e2e phases), which is the point of a re-cut:
+it proves the port still behaves after an identity change. The four candidates above stay at their
+slice-5 verdicts, now measured at `11cd443` rather than carried forward.
+
+### Delivery (0.2.6)
+
+`ports/naturesaura/naturesaura.hmod`: **62,307 B**, SHA-256
+`43804dbe51dadbcb64c0c27cf31686643a0931956c681fe46504479ea6867644`, 70 entries, no packed
+`Cargo.lock`, `horizon-mod.toml` inside names `0.2.6` / `11cd443`.
+
+Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
+
+## Next slice
+
+- **Family:** nothing in `chunk/effect/*` can move until a carried block exists for it. The
+  cheapest genuine family that is *not* gated by an uncarried artefact is the **moss/flower/oak
+  generator cap** recorded as a gap in "Gaps and deviations": upstream `canGenerateRightNow`
+  refuses a generation that would push `area + toAdd > 2 * DEFAULT_AURA`. The port already owns
+  the aura store and the `server_tick` driver, so this is one pure rule plus one hook site —
+  `deep`-tier logic shape, no new block.
+- **Why it fits:** it needs no uncarried block, item or entity; it is a `runtime.rs` predicate
+  with a red-first unit test, and the in-game assertion is a readout the port already has
+  (`/naturesaura aura` before and after a bloom at a chunk already at 2,000,000).
+- **In-game assertion:** `/naturesaura drain` a chunk down to a deficit, plant a bloom, tick it,
+  and assert `/naturesaura aura` stops at exactly `2 * 1,000,000` rather than overshooting; a
+  chunk under the cap must still gain its full 150,000. A `SELFTEST=generator-cap` leg inverts the
+  capped readout to `EXIT:1`. **Re-read the artefact's `canGenerateRightNow` at tag `41.10` before
+  writing the brief** — the cap's exact comparison (`>` vs `>=`) must come from the source, not
+  from this note.
+
+## Slice — runtime leaf tag, no generated table (0.2.7, 2026-12-11)
+
+**Version 0.2.7.** Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** / mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, for 26.3. This slice closes PR #1859 item 4
+(the reviewer blocker on the generated `LEAVES_BLOCKS` table). It was not published by this
+job; the orchestrator appends it to PR #1859.
+
+### Grep verdict first (evidence: `evidence/naturesaura/leaftag-grep.log`)
+
+- Current table: `src/runtime.rs:597` `LEAVES_BLOCKS` (14 vanilla ids, generated from the
+  prepared 26.3 blockstates per its doc comment), consumed only by
+  `grass_die_replacement` (`src/runtime.rs:620`) from `grass_die_at`
+  (`src/lib.rs:580-603`, call at :590).
+- Runtime surface at this pin: `Host::block_in_tag(BlockKey, &str) -> Option<bool>`
+  (`ports/_shared/sdk/11cd443/crates/horizon-mod-vocab/src/host/tags.rs:21`, merged tags,
+  datapacks and content mods included, `None` before tags load), plus the `Tags` service
+  (`world/tags.rs:24,73,93`). A working consumer of the same idiom is
+  `ports/mob_grinding_utils/src/machine.rs:309-314`.
+- Verdict: **runtime query implemented; no deferral and no `blocked(...)` needed.**
+
+### Red, then green
+
+Red (new signature in the tests only, `evidence/naturesaura/leaftag-red.log`, slot exit 101):
+11 x `error[E0061]: this function takes 1 argument but 2 arguments were supplied`, because
+`grass_die_replacement` still took only the block id.
+
+Green: `grass_die_replacement(block, in_leaves_tag)` now classifies
+`minecraft:oak_leaves` with `Some(true)` as decayed leaves, a custom
+`examplemod:custom_leaves` with `Some(true)` as decayed leaves (the coverage the static
+table could not reach), `minecraft:stone` with `Some(false)` as nothing, oak leaves with
+`Some(false)` or `None` as nothing (tag removed it, or tags not loaded), grass block as
+coarse dirt regardless of the tag answer, and `naturesaura:decayed_leaves` with `Some(true)`
+as nothing. `cargo test` is **26 passed, 0 failed** (`leaftag-test.log`).
+
+### The change
+
+- `src/runtime.rs`: `LEAVES_BLOCKS` and its generated-id doc are **deleted** (no match for
+  `LEAVES_BLOCKS` remains in `src/`). `grass_die_replacement` takes the tag answer;
+  `LEAVES_TAG = "minecraft:leaves"` names it.
+- `src/lib.rs` (`grass_die_at`): reads the `BlockKey` once, asks
+  `host.block_in_tag(block_key, LEAVES_TAG)`, and passes the `Option<bool>` to the runtime
+  rule. The write path is unchanged.
+- Coverage difference, stated plainly: in an unmodified game the merged tag holds the same
+  14 vanilla leaves as the old table, so behaviour is identical there. A datapack or mod
+  leaf added to `minecraft:leaves` is now decayed (before: missed); a leaf a datapack
+  removed from the tag is now left alone (before: still decayed).
+- Self-reference trap kept closed: our content adds `naturesaura:decayed_leaves` to
+  `minecraft:leaves` (`data/minecraft/tags/block/leaves.json`), and upstream targets
+  `LeavesBlock` instances, which decayed leaves are not — so the pure rule excludes that
+  one id before the tag test, and a second pass still leaves it alone.
+- Version bumped 0.2.6 to 0.2.7 (`horizon-mod.toml` and `Cargo.toml`) because the leaf set
+  now follows the installed tag. No content file changed.
+
+### Ladder (all through `build-slot.sh`; `BUILD_LOCAL=1` only for the scoped `check`/`fits` step)
+
+`check`/`fits` ran local because the remote runner cannot verify the signed SDK channel
+(`HORIZON_SDK_BASE=ports/_shared/sdk/11cd443/channel`, the recorded repin trap); every
+other step was forwarded with `BUILD_LOCAL` unset.
+
+| Check | Result |
+|---|---|
+| `cargo test` | **26 passed**, 0 failed, exit 0 (`leaftag-test.log`) |
+| `cargo clippy --all-targets -- -D warnings` | exit 0 (`leaftag-clippy.log`) |
+| `cargo fmt --check` | clean, exit 0 (`leaftag-fmt.log`) |
+| Package twice (`rm -f Cargo.lock && cargo horizon-mod build` x2 in one lease) | `cmp`-identical, exit 0 (`leaftag-build.log`) |
+| `cargo horizon-mod check naturesaura.hmod` | `naturesaura 0.2.7 (native-mod, format native-1/11cd4438f.../e59da90..., for 26.3)`, 62564 bytes, sha256 `f8303690261870135c442ef780fdc3b7e5115e9246b6670c25dfb6dd5ef71005`, exit 0 |
+| `cargo horizon-mod fits naturesaura.hmod --build 11cd443` | `11cd443  made for`, exit 0 (`leaftag-check-fits.log`) |
+| `verify-sdk-package.py naturesaura` | **1/1**, including package matches the tree |
+| Game build | `Compiling naturesaura (1 of 1)`, tag `native-11cd443-c0c4989a9292`, version 0.2.7 (`leaftag-launcher-build.log`) |
+
+### In-game proof (phases A-L, one run; evidence in `repin-11cd443/`)
+
+Default run: `PASS:` + `EXIT:0` (`e2e-launcher.log`), with phases A-I (aura, bloom, altar,
+recipes, items/blocks, loot), J (grass), K (leaves) and the new L all green in the same run:
+
+```
+== K: a drained spot turns leaves into decayed leaves; undrained leaves stay ==
+  Aura spot at 240, 200, 40: -2500000
+  Nature's Aura at 240, 200, 40 (radius 50): area=-1500000 base=1000000 spots=-2500000 count=1
+  spot -2500000, area -1500000: the drained leaves became decayed leaves while the undrained leaves stayed oak
+== L: the runtime leaves tag: stone at a drained spot is not a leaf and stays stone ==
+  Aura spot at 300, 200, 40: -2500000
+  Nature's Aura at 300, 200, 40 (radius 50): area=-1500000 base=1000000 spots=-2500000 count=1
+  spot -2500000, area -1500000: stone at the drained spot stayed stone while the drained oak leaves of phase K are decayed leaves
+```
+
+Fail-capable leg: `SELFTEST=leaftag` asserts the drained stone **is** decayed leaves and
+fails (`e2e-selftest-leaftag.log`):
+
+```
+FAIL: the drained stone patch (selftest: must fail) is minecraft:stone, expected naturesaura:decayed_leaves
+EXIT:1
+```
+
+The harness `fail()` now prints its verdict after the log dump, so `FAIL:` sits in the log
+tail `check-slice.py` scans (before this slice the repin selftest log failed that scan).
+
+| Gate | Command | Result |
+|---|---|---|
+| Slice gate | `python3 ports/tools/check-slice.py naturesaura --strict` | exit 0 |
+| Log gate | `python3 ports/tools/check-e2e-logs.py naturesaura --strict` | logs=7, ok=7, exit 0 (also `naturesaura-e2e`: logs=7, ok=7) |
+
+### Coverage moved by this slice
+
+| Family | In 0.2.7 | Status | Proof |
+|---|---|---|---|
+| grass-die leaf branch (`GrassDieEffect.update`, `LeavesBlock` target set) | runtime `minecraft:leaves` tag via `block_in_tag`; generated table deleted | **tested** | unit tests (oak in tag, custom mod leaf in tag, stone out, `None` inert, decayed excluded); phase K drained oak leaves decay while undrained stay oak; phase L drained stone stays stone in the same run; `SELFTEST=leaftag` inverts the stone assertion to `EXIT:1` |
+| everything from slices 1-4 (aura store, bloom, altar, recipes, grass branch, loot, carried blocks/items) | unchanged code and content | **tested (unchanged)** | phases A-J green in the same default run; 26 unit tests green |
+
+### Delivery (0.2.7)
+
+`ports/naturesaura/naturesaura.hmod`: **62,564 B**, SHA-256
+`f8303690261870135c442ef780fdc3b7e5115e9246b6670c25dfb6dd5ef71005`, 70 entries, no packed
+`Cargo.lock`. Changelog for the PR append: the leaf branch of the grass-death effect no
+longer matches a baked list of 14 vanilla leaf ids; it queries the installed game's merged
+`minecraft:leaves` tag at runtime, so mod and datapack leaves decay and leaves removed
+from the tag do not, with decayed leaves themselves still never re-targeted. Proven in
+game in phases K and L with a `SELFTEST=leaftag` inversion.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review
+
+## Next slice
+
+- **Family:** the **moss/flower/oak generator cap** recorded as a gap in "Gaps and
+  deviations": upstream `canGenerateRightNow` refuses a generation that would push
+  `area + toAdd > 2 * DEFAULT_AURA`. No drain-spot effect family can move first (ore spawn
+  and the nether-grass branch stay `blocked(...)` from slice 5, re-measured at `11cd443`).
+- **Why it fits:** `deep` tier logic shape with no uncarried block, item or entity — one
+  pure `runtime.rs` predicate plus the bloom's generation site, red-first unit test.
+- **In-game assertion:** `/naturesaura drain` a chunk's spot deep, plant a bloom so its
+  150,000 would overshoot `2 * 1,000,000`, tick it, and assert via `/naturesaura aura`
+  that the area stops at exactly 2,000,000; a chunk under the cap must still gain its
+  full 150,000. A `SELFTEST=generator-cap` leg inverts the capped readout to `EXIT:1`.
+  **Re-read the artefact's `canGenerateRightNow` at tag `41.10` before writing the
+  brief** — the cap's exact comparison must come from the source, not from this note.

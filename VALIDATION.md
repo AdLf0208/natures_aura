@@ -413,3 +413,26 @@ naturesaura 0.2.5 (native-mod, format native-1/0a875da91dbb0fdcb7ba8c42c11341aa2
   missing-exit=0, bad-exit=0.
 
 Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
+
+## 10. Slice 5 (2026-11-24): carried-block gate — no version made
+
+The ordered next effect (ore spawn, else the `GrassDieEffect` nether branch) was
+**stopped before any edit or build** by the brief's carried-block gate. The two
+artefact branches were read first at tag `41.10` (`70b93d3…`):
+`OreSpawnEffect.java` places tag-driven `WeightedOre` members (no
+`naturesaura:*` ore exists in the jar; an `ore_spawn` effect powder is also
+required), and `GrassDieEffect.java`'s nether branch matches
+`ModBlocks.NETHER_GRASS` = `naturesaura:nether_grass`, which this port does not
+carry (its `BLOCKS` list has five entries). Verdict:
+`blocked(no-carried-ore-or-nether-block-set)`; full evidence at
+`ports/_shared/evidence/naturesaura/carried-block-gate-0a875da.md`.
+
+No manifest bump, build, `check`, `fits` or new e2e leg was run. The delivered
+0.2.5 package is unchanged: 62,307 B, sha256
+`e8ac2549a9583b4750e7307ce6a1df93b73c11d1685415dd84f86bdfc2c13361`, with the
+same `0a875da  made for` / `0b14f8a  fits` lines. Re-checked read-only:
+`python3 ports/tools/check-e2e-logs.py naturesaura-e2e --strict` → logs=6,
+ok=6, missing-exit=0, bad-exit=0; `check-skills.py --notes ports/naturesaura`
+→ PASS.
+
+Skills: superpowers/using-superpowers,brainstorming,writing-plans,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices

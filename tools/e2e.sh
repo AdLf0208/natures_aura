@@ -20,9 +20,13 @@
 #       into coarse dirt on the next second, while an undrained spot (>= 0)
 #       under the same grass leaves it alone. SELFTEST=effect inverts the
 #       drained patch's assertion and must FAIL.
-#  K    the same effect's leaf branch: `LeavesBlock -> naturesaura:decayed_leaves`
-#       at a drained spot, while oak leaves at a spot >= 0 stay oak leaves.
+#  K    the same effect's leaf branch: leaves in the installed game's merged
+#       `minecraft:leaves` tag become `naturesaura:decayed_leaves` at a drained
+#       spot, while oak leaves at a spot >= 0 stay oak leaves.
 #       SELFTEST=effect-leaf inverts the drained assertion and must FAIL.
+#  L    the other half of the runtime tag test: a non-leaf (stone) at a drained
+#       spot stays stone while the drained oak leaves of phase K decayed.
+#       SELFTEST=leaftag inverts the stone assertion and must FAIL.
 #
 # The game is a launcher-built client that carries the flat `.hmod` (the SDK
 # format, 2026-11-18): no `--dev-mod`, because `assets/` and `data/` travel in
@@ -57,7 +61,7 @@ KEEP=${KEEP:-0}
 
 CLONE=/home/adlf/Desktop/all_the_mods_10_rust_rewrite
 PORT=$CLONE/ports/naturesaura
-NEW_PIN_BIN=$CLONE/ports/_shared/bin/horizon-0a875da
+NEW_PIN_BIN=$CLONE/ports/_shared/bin/horizon-11cd443
 CTL=${CTL:-$NEW_PIN_BIN/horizon-ctl}
 GAME=${GAME:-}
 CONTROL_GAME=${CONTROL_GAME:-}
@@ -102,6 +106,15 @@ LZ=40
 MX=240
 MY=200
 MZ=-60
+# The runtime-tag patch: a non-leaf at a drained spot must stay put. Sixty
+# blocks from the leaf spot (outside its radius-50 area) and inside the loaded
+# chunk window around the player; its undrained control is 100 blocks away.
+NX=300
+NY=200
+NZ=40
+PX=300
+PY=200
+PZ=-60
 # The chunk base every area read starts from, and what the bloom adds.
 DEFAULT_AURA=1000000
 BLOOM_AURA=150000
@@ -136,8 +149,10 @@ rm -f "$SOCK"
 ctl() { "$CTL" --socket "$SOCK" "$@"; }
 say() { ctl chat "/$1" >/dev/null; }
 fail() {
-    echo "FAIL: $*" >&2
     ctl logs --lines 80 >&2 || true
+    # The verdict goes last, after the log dump, so it sits in the log tail
+    # check-slice.py scans (the EXIT: line from the cleanup trap follows it).
+    echo "FAIL: $*" >&2
     # The startup log is where the server says why a recipe did not load; a run
     # that fails keeps it beside the transcript.
     mkdir -p "$EVIDENCE"
@@ -586,7 +601,7 @@ echo "  spot $SPOT, area $AREA: the drained patch became coarse dirt while the u
 
 echo "== K: a drained spot turns leaves into decayed leaves; undrained leaves stay =="
 # `persistent=true` keeps the placed leaves from decaying on a random tick before
-# the effect's second; the branch matches the block id, not its state.
+# the effect's second; the branch matches the runtime leaves tag, not the state.
 ctl command "execute in minecraft:overworld run setblock $LX $LY $LZ minecraft:oak_leaves[persistent=true]" >/dev/null
 ctl command "execute in minecraft:overworld run setblock $MX $MY $MZ minecraft:oak_leaves[persistent=true]" >/dev/null
 ctl wait 6
@@ -612,4 +627,33 @@ fi
 expect "the undrained control leaves patch stays oak leaves" "$(block_name "$MX" "$MY" "$MZ")" "minecraft:oak_leaves"
 echo "  spot $SPOT, area $AREA: the drained leaves became decayed leaves while the undrained leaves stayed oak"
 
-echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, both carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all eight carried items read back, all five carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, and the same spot turns vanilla leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla"
+echo "== L: the runtime leaves tag: stone at a drained spot is not a leaf and stays stone =="
+ctl command "execute in minecraft:overworld run setblock $NX $NY $NZ minecraft:stone" >/dev/null
+ctl command "execute in minecraft:overworld run setblock $PX $PY $PZ minecraft:stone" >/dev/null
+ctl wait 6
+expect "the drained stone patch was stone" "$(block_name "$NX" "$NY" "$NZ")" "minecraft:stone"
+expect "the control stone patch was stone" "$(block_name "$PX" "$PY" "$PZ")" "minecraft:stone"
+spot "$NX" "$NY" "$NZ"
+expect "the stone patch's spot before draining" "$SPOT" 0
+say "naturesaura drain $NX $NY $NZ 2500000"
+ctl wait 10
+spot "$NX" "$NY" "$NZ"
+expect "the stone patch's spot" "$SPOT" -2500000
+aura "$NX" "$NY" "$NZ" 50
+expect "the stone area crossed zero" "$AREA" -1500000
+# Same wait as phase K: the effect second fires inside it.
+ctl wait 45 >/dev/null
+spot "$NX" "$NY" "$NZ"
+expect "the stone patch's spot after the effect" "$SPOT" -2500000
+# The drained oak leaves of phase K still read decayed: in one run, the tag
+# branch fired on a leaf and did not fire on a non-leaf.
+expect "the phase K drained leaves patch is still decayed leaves" "$(block_name "$LX" "$LY" "$LZ")" "naturesaura:decayed_leaves"
+if [ "$SELFTEST" = leaftag ]; then
+    expect "the drained stone patch (selftest: must fail)" "$(block_name "$NX" "$NY" "$NZ")" "naturesaura:decayed_leaves"
+else
+    expect "the drained stone patch stays stone" "$(block_name "$NX" "$NY" "$NZ")" "minecraft:stone"
+fi
+expect "the undrained control stone patch stays stone" "$(block_name "$PX" "$PY" "$PZ")" "minecraft:stone"
+echo "  spot $SPOT, area $AREA: stone at the drained spot stayed stone while the drained oak leaves of phase K are decayed leaves"
+
+echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, both carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all eight carried items read back, all five carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, and stone at a drained spot stays stone"

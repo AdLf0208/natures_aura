@@ -33,9 +33,9 @@ use mod_api::{
 };
 use runtime::{
     ALTAR_CHECK_TICKS, ALTAR_MAX_AURA, ALTAR_RADIUS, ALTAR_RECIPES, Altar, AltarPart,
-    BLOOM_GENERATED_AURA, ChunkAura, DEFAULT_AURA, GENERATE_RADIUS, GRASS_DIE_RADIUS, LEVEL_ADMINS,
-    altar_complete, altar_parts, altar_recipe, grass_die, grass_die_replacement, grass_die_targets,
-    may_inspect, recipe_at, transfer_is_complete,
+    BLOOM_GENERATED_AURA, ChunkAura, DEFAULT_AURA, GENERATE_RADIUS, GRASS_DIE_RADIUS, LEAVES_TAG,
+    LEVEL_ADMINS, altar_complete, altar_parts, altar_recipe, grass_die, grass_die_replacement,
+    grass_die_targets, may_inspect, recipe_at, transfer_is_complete,
 };
 
 /// The aura bloom (`BlockAuraBloom("aura_bloom", …)`).
@@ -584,10 +584,15 @@ fn grass_die_at(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], amoun
         return;
     };
     for target in grass_die_targets(pos, &params) {
-        let Some(id) = block_id(host, level, target) else {
+        let Some(block_key) = level.block(host, target) else {
             continue;
         };
-        let Some(replacement) = grass_die_replacement(&id) else {
+        let id = block_key.id(host);
+        // The installed game's merged leaves tag (datapacks and content mods
+        // included), not a baked id list; None before tags load is inert for
+        // the leaf branch in the runtime rule.
+        let in_leaves_tag = host.block_in_tag(block_key, LEAVES_TAG);
+        let Some(replacement) = grass_die_replacement(&id, in_leaves_tag) else {
             continue;
         };
         let Some(state) = host.block_state_id(replacement) else {
