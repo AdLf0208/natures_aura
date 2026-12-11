@@ -27,6 +27,12 @@
 #  L    the other half of the runtime tag test: a non-leaf (stone) at a drained
 #       spot stays stone while the drained oak leaves of phase K decayed.
 #       SELFTEST=leaftag inverts the stone assertion and must FAIL.
+#  M    the moss generator: with the radius-35 area tuned to 1,995,000 it strips
+#       a mossy block to its clean block and generates exactly 5,000 aura; at
+#       2,000,000 without a limit remover below it still strips the moss but the
+#       parsed area is unchanged; with `generator_limit_remover` below it
+#       generates its 5,000 anyway. SELFTEST=generator-cap inverts the refused
+#       area assertion and must FAIL.
 #
 # The game is a launcher-built client that carries the flat `.hmod` (the SDK
 # format, 2026-11-18): no `--dev-mod`, because `assets/` and `data/` travel in
@@ -115,6 +121,15 @@ NZ=40
 PX=300
 PY=200
 PZ=-60
+# The moss generator's patch: 60 blocks from the phase-L stone spot (outside its
+# radius-35 area), with its own dirt floor. Seven blooms on that floor plus a
+# 55,000 drain tune the radius-35 area to exactly 1,995,000.
+OX=360
+OY=200
+OZ=40
+MOSS_AURA=5000
+CAP_AREA=2000000
+TUNED_AREA=1995000
 # The chunk base every area read starts from, and what the bloom adds.
 DEFAULT_AURA=1000000
 BLOOM_AURA=150000
@@ -482,7 +497,8 @@ ctl wait 3
 
 echo "== H: every carried item is give-able, every block places and drops, unknown ids are refused =="
 for id in naturesaura:aura_bloom naturesaura:nature_altar naturesaura:gold_brick \
-          naturesaura:infused_stone naturesaura:decayed_leaves naturesaura:infused_iron \
+          naturesaura:infused_stone naturesaura:decayed_leaves naturesaura:moss_generator \
+          naturesaura:generator_limit_remover naturesaura:infused_iron \
           naturesaura:tainted_gold naturesaura:gold_fiber; do
     ctl command "clear @s" >/dev/null
     ctl give "$id" 1 >/dev/null || fail "give $id failed"
@@ -490,21 +506,24 @@ for id in naturesaura:aura_bloom naturesaura:nature_altar naturesaura:gold_brick
     held=$(ctl inventory | jq -r --arg i "$id" '.counts[$i] // 0')
     [ "$held" -ge 1 ] || fail "$id is not in the inventory after give ($held)"
 done
-echo "  all eight carried items read back from the inventory"
-# Five blocks on the arena floor, each read back after placement.
+echo "  all ten carried items read back from the inventory"
+# Seven blocks on the arena floor, each read back after placement.
 ctl command "execute in minecraft:overworld run setblock $((AX - 6)) $AY $((AZ + 8)) naturesaura:aura_bloom" >/dev/null
 ctl command "execute in minecraft:overworld run setblock $((AX - 4)) $AY $((AZ + 8)) naturesaura:infused_stone" >/dev/null
 ctl command "execute in minecraft:overworld run setblock $((AX - 2)) $AY $((AZ + 8)) naturesaura:gold_brick" >/dev/null
 ctl command "execute in minecraft:overworld run setblock $AX $AY $((AZ + 8)) naturesaura:nature_altar" >/dev/null
 ctl command "execute in minecraft:overworld run setblock $((AX + 2)) $AY $((AZ + 8)) naturesaura:decayed_leaves" >/dev/null
+ctl command "execute in minecraft:overworld run setblock $((AX + 8)) $AY $((AZ + 8)) naturesaura:moss_generator" >/dev/null
+ctl command "execute in minecraft:overworld run setblock $((AX + 10)) $AY $((AZ + 8)) naturesaura:generator_limit_remover" >/dev/null
 ctl wait 6
 for pair in "naturesaura:aura_bloom $((AX - 6))" "naturesaura:infused_stone $((AX - 4))" \
             "naturesaura:gold_brick $((AX - 2))" "naturesaura:nature_altar $AX" \
-            "naturesaura:decayed_leaves $((AX + 2))"; do
+            "naturesaura:decayed_leaves $((AX + 2))" "naturesaura:moss_generator $((AX + 8))" \
+            "naturesaura:generator_limit_remover $((AX + 10))"; do
     set -- $pair
     [ "$(block_name "$2" "$AY" $((AZ + 8)))" = "$1" ] || fail "$1 did not place"
 done
-echo "  aura_bloom, infused_stone, gold_brick, nature_altar and decayed_leaves each placed and read back"
+echo "  aura_bloom, infused_stone, gold_brick, nature_altar, decayed_leaves, moss_generator and generator_limit_remover each placed and read back"
 unknown=$(ctl command "give @s naturesaura:not_an_item 1" | jq -r '.chat[]?' | tr '\n' ' ')
 echo "  give naturesaura:not_an_item: $unknown"
 case "$unknown" in
@@ -535,10 +554,11 @@ echo "  vanilla stone: $reply"
 # the break path reports *a* drop at all, so the differential proves the harness.
 got=$(jq '[.drops[]] | add // 0' <<<"$reply")
 [ "$got" -ge 1 ] || fail "the vanilla control block dropped nothing: $reply"
-# The four carried blocks; the bloom is hand-breakable, the other three need the
-# iron pickaxe held above.
+# The six carried blocks in the arena row; the bloom is hand-breakable, the
+# other five need the iron pickaxe held above.
 for pair in "naturesaura:aura_bloom $((AX - 6))" "naturesaura:infused_stone $((AX - 4))" \
-            "naturesaura:gold_brick $((AX - 2))" "naturesaura:nature_altar $AX"; do
+            "naturesaura:gold_brick $((AX - 2))" "naturesaura:nature_altar $AX" \
+            "naturesaura:moss_generator $((AX + 8))" "naturesaura:generator_limit_remover $((AX + 10))"; do
     set -- $pair
     reply=$(break_block "$2" "$AY" $((AZ + 8)))
     echo "  $1: $reply"
@@ -570,7 +590,7 @@ got=$(jq -r '.drops["naturesaura:decayed_leaves"] // 0' <<<"$reply")
     || fail "the silk-touch-broken decayed leaves are still there"
 ctl command "gamemode creative @s" >/dev/null
 ctl command "clear @s" >/dev/null
-echo "  all five carried loot tables dropped their block (decayed leaves only with silk touch)"
+echo "  all seven carried loot tables dropped their block (decayed leaves only with silk touch)"
 
 echo "== J: a drained spot kills grass; an undrained spot under grass does not =="
 # Two identical grass blocks 100 blocks apart, outside each other's influence.
@@ -656,4 +676,51 @@ fi
 expect "the undrained control stone patch stays stone" "$(block_name "$PX" "$PY" "$PZ")" "minecraft:stone"
 echo "  spot $SPOT, area $AREA: stone at the drained spot stayed stone while the drained oak leaves of phase K are decayed leaves"
 
-echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, both carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all eight carried items read back, all five carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, and stone at a drained spot stays stone"
+echo "== M: the moss generator converts and generates 5,000 until the cap; a limit remover below lifts it =="
+# Stand at the moss patch so its chunks stay loaded, lay a dirt floor, then tune
+# the radius-35 area with seven blooms (+150,000 each) minus a 55,000 drain on
+# one bloom spot: 1,000,000 + 7*150,000 - 55,000 = 1,995,000 exactly.
+ctl command "execute in minecraft:overworld run tp @s $((OX - 2)).5 $OY $OZ.5" >/dev/null
+ctl wait 40
+ctl command "execute in minecraft:overworld run fill $((OX - 10)) $((OY - 1)) $((OZ - 10)) $((OX + 14)) $((OY - 1)) $((OZ + 10)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run fill $((OX - 10)) $OY $((OZ - 10)) $((OX + 14)) $((OY + 3)) $((OZ + 10)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+for i in 1 2 3 4 5 6 7; do
+    ctl command "execute in minecraft:overworld run setblock $((OX + 5 + i)) $OY $OZ naturesaura:aura_bloom" >/dev/null
+done
+ctl wait 30 >/dev/null
+say "naturesaura drain $((OX + 6)) $OY $OZ 55000"
+ctl wait 10 >/dev/null
+aura "$OX" "$OY" "$OZ" 35
+expect "the tuned radius-35 area" "$AREA" "$TUNED_AREA"
+# Below the cap: one mossy block in the range-2 cube, then the generator itself.
+ctl command "execute in minecraft:overworld run setblock $((OX + 1)) $OY $OZ minecraft:mossy_cobblestone" >/dev/null
+ctl command "execute in minecraft:overworld run setblock $OX $OY $OZ naturesaura:moss_generator" >/dev/null
+ctl wait 50 >/dev/null
+expect "the mossy cobblestone became clean cobblestone" "$(block_name $((OX + 1)) $OY $OZ)" "minecraft:cobblestone"
+aura "$OX" "$OY" "$OZ" 35
+expect "the area after one capped-allowed generation" "$AREA" "$CAP_AREA"
+echo "  area $AREA: the moss generator stripped the mossy cobblestone and generated exactly $MOSS_AURA"
+# At the cap without a limit remover: the block still converts, the area does not move.
+ctl command "execute in minecraft:overworld run setblock $((OX - 1)) $OY $OZ minecraft:mossy_stone_bricks" >/dev/null
+ctl wait 50 >/dev/null
+expect "the capped mossy stone bricks still became clean stone bricks" "$(block_name $((OX - 1)) $OY $OZ)" "minecraft:stone_bricks"
+aura "$OX" "$OY" "$OZ" 35
+if [ "$SELFTEST" = generator-cap ]; then
+    expect "the capped area (selftest: must fail)" "$AREA" $((CAP_AREA + MOSS_AURA))
+else
+    expect "the capped area is unchanged" "$AREA" "$CAP_AREA"
+fi
+echo "  area $AREA: at the cap the block converted but no aura was generated"
+# With the limit remover directly below, the same generation goes through.
+ctl command "execute in minecraft:overworld run setblock $OX $((OY - 1)) $OZ naturesaura:generator_limit_remover" >/dev/null
+ctl command "execute in minecraft:overworld run setblock $OX $OY $((OZ + 1)) minecraft:mossy_cobblestone" >/dev/null
+ctl wait 50 >/dev/null
+expect "the limit-remover mossy cobblestone became clean cobblestone" "$(block_name $OX $OY $((OZ + 1)))" "minecraft:cobblestone"
+expect "the generator limit remover is still below the generator" "$(block_name $OX $((OY - 1)) $OZ)" "naturesaura:generator_limit_remover"
+aura "$OX" "$OY" "$OZ" 35
+expect "the area past the cap with a limit remover below" "$AREA" $((CAP_AREA + MOSS_AURA))
+echo "  area $AREA: with the generator limit remover below, the moss generator generated its $MOSS_AURA past the cap"
+
+echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, both carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all ten carried items read back, all seven carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it"

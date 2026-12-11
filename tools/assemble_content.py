@@ -34,7 +34,15 @@ MOD = "naturesaura"
 # The pack's Modrinth SHA-1 for NaturesAura-41.10.jar (version kJ1hHmK0).
 JAR_SHA1 = "58e4f9a07e5320432d11aaa3d876337edeeeb8db"
 
-BLOCKS = ["aura_bloom", "nature_altar", "gold_brick", "infused_stone", "decayed_leaves"]
+BLOCKS = [
+    "aura_bloom",
+    "nature_altar",
+    "gold_brick",
+    "infused_stone",
+    "decayed_leaves",
+    "moss_generator",
+    "generator_limit_remover",
+]
 ITEMS = ["infused_iron", "tainted_gold", "gold_fiber"]
 
 # Carried byte-for-byte from the jar: blockstates, block and item models, the
@@ -45,6 +53,8 @@ CARRIED = [
     *(f"assets/{MOD}/models/item/{name}.json" for name in BLOCKS + ITEMS),
     *(f"assets/{MOD}/textures/block/{name}.png" for name in BLOCKS),
     f"assets/{MOD}/textures/block/nature_altar_top.png",
+    # The limiter's cube_bottom_top model names a separate top/bottom texture.
+    f"assets/{MOD}/textures/block/generator_limit_remover_top.png",
     *(f"assets/{MOD}/textures/item/{name}.png" for name in ITEMS),
     f"assets/{MOD}/lang/en_us.json",
     *(f"data/{MOD}/tags/block/altar_{kind}.json" for kind in ("wood", "stone", "gold_brick", "fancy_brick")),
@@ -70,6 +80,16 @@ def item_definition(name: str) -> dict:
 #    waterlogged state).
 #  - `gold_brick` is `BlockImpl("gold_brick", ofFullCopy(STONE_BRICKS))`.
 #  - `infused_stone` is `BlockImpl("infused_stone", sound(STONE).strength(1.75F))`.
+#  - `moss_generator` is `BlockMossGenerator`: `Properties.of().strength(2.5F)
+#    .sound(SoundType.STONE)`, a single-state cube (`cube_all` model). Its block
+#    entity is the capped generator in `src/lib.rs`; the block itself is plain.
+#  - `generator_limit_remover` is `BlockGeneratorLimitRemover`:
+#    `Properties.of().strength(2F).sound(SoundType.STONE)`, a single-state cube
+#    (`cube_bottom_top` model). Upstream gives it an empty block entity for its
+#    renderer (`BlockEntityGeneratorLimitRemover` has no fields or tick); the
+#    port carries it as a plain block because only its id below a generator is
+#    gameplay. Neither block's crafting recipe is carried: both need `token_*`
+#    items this port does not carry.
 #  - `decayed_leaves` is `BlockDecayedLeaves`: `Properties.of().strength(0.2F)
 #    .sound(SoundType.GRASS).noOcclusion().randomTicks()`, a plain `BlockImpl` with
 #    one state (the jar's blockstate is a single `""` variant). It is the outcome
@@ -128,6 +148,24 @@ BLOCK_DECLARATIONS = {
             "requires_tool": False,
         },
     },
+    "moss_generator": {
+        "template": "minecraft:stone",
+        "properties": {
+            "hardness": 2.5,
+            "explosion_resistance": 2.5,
+            "sounds": "minecraft:stone",
+            "requires_tool": True,
+        },
+    },
+    "generator_limit_remover": {
+        "template": "minecraft:stone",
+        "properties": {
+            "hardness": 2.0,
+            "explosion_resistance": 2.0,
+            "sounds": "minecraft:stone",
+            "requires_tool": True,
+        },
+    },
 }
 
 # The three plain materials (`ModItems`: `new ItemBase("infused_iron")` …).
@@ -145,7 +183,15 @@ TAB = {
 # (the altar, gold brick and infused stone), small flowers (the bloom), and the
 # vanilla `leaves` tag (decayed leaves; the jar's golden/ancient leaves are not
 # carried, so a dangling value is not written).
-MINEABLE_PICKAXE = {"values": [f"{MOD}:nature_altar", f"{MOD}:gold_brick", f"{MOD}:infused_stone"]}
+MINEABLE_PICKAXE = {
+    "values": [
+        f"{MOD}:nature_altar",
+        f"{MOD}:gold_brick",
+        f"{MOD}:infused_stone",
+        f"{MOD}:moss_generator",
+        f"{MOD}:generator_limit_remover",
+    ]
+}
 SMALL_FLOWERS = {"values": [f"{MOD}:aura_bloom"]}
 LEAVES_TAG = {"values": [f"{MOD}:decayed_leaves"]}
 

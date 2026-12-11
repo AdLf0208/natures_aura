@@ -355,7 +355,7 @@ and `PacketAuraChunk` sync.
 | The altar's waterlogging | the slice's block templates have no waterlogged state | not carried (`BlockNatureAltar.hasWaterlogging`) |
 | The bloom's ground set | `minecraft:poppy` allows mycelium, moss, mud and rooted dirt too | upstream's five grounds are covered; the four extra ones are a template deviation |
 | Aura-container items | the altar's "fill the held item's aura" branch | not in the slice (no such items carried); the tick goes straight to the recipe |
-| The generators' cap (`area + toAdd <= 2 * DEFAULT_AURA`) | upstream `canGenerateRightNow` on generators | the bloom is **uncapped** upstream (it calls `generateAura` directly), so the slice's only generator needs no cap; the rule belongs to the moss/flower/oak generators of the next slice |
+| The generators' cap (`area + toAdd <= 2 * DEFAULT_AURA`) | upstream `canGenerateRightNow` on generators | **closed for the moss generator (0.2.8)** — the bloom stays uncapped upstream and in this port; the moss generator now carries the predicate `limit_remover_below || area + to_add <= 2 * DEFAULT_AURA` (see the moss generator section below). The flower and oak generators remain uncarried |
 | The altar's own recipe | upstream has none (the tree ritual makes it) | given by the harness in the e2e; a player gets it from the tree ritual, which is a later slice |
 | Block-entity writes in a tick | the altar writes its own state each tick | it writes the block entity's saved compound the tick part is handed (`event.entity.nbt`, the SDK's checked view) and leaves the reply `Changed`, so the chunk saves what the tick did; the 0.1.0 e2e proved the state survives across ticks and the ritual completes |
 
@@ -1259,3 +1259,255 @@ Skills: superpowers/using-superpowers,writing-plans,test-driven-development,syst
   full 150,000. A `SELFTEST=generator-cap` leg inverts the capped readout to `EXIT:1`.
   **Re-read the artefact's `canGenerateRightNow` at tag `41.10` before writing the
   brief** — the cap's exact comparison must come from the source, not from this note.
+
+## Generator cap derivation (2026-12-11) — blocked(no-gated-generator-call-site)
+
+**Pin `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** / mixins `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`.
+This slice re-derived the cap from upstream tag `41.10` (`70b93d37037f3559312834f0f42e824431090b64`,
+shallow clone read via `git show`; full excerpts in
+`ports/_shared/evidence/naturesaura/generatorcap-derivation.log`) before writing any
+code, and stopped: **the brief's bloom vehicle contradicts the artefact.** No code,
+version bump or package change was made; **0.2.7** (62,564 B, sha256
+`f8303690261870135c442ef780fdc3b7e5115e9246b6670c25dfb6dd5ef71005`) stands delivered.
+Changelog for this slice: none — there is no product change to publish.
+
+### Upstream semantics, cited
+
+- `IAuraChunk.DEFAULT_AURA = 1000000` (`api/aura/chunk/IAuraChunk.java:25`).
+- `BlockEntityImpl.canGenerateRightNow(int toAdd)` (`blocks/tiles/BlockEntityImpl.java:137-145`):
+  if `wantsLimitRemover()` and the block below is `ModBlocks.GENERATOR_LIMIT_REMOVER`,
+  return `true`; else `aura = IAuraChunk.getAuraInArea(level, worldPosition, 35)` and
+  return `aura + toAdd <= IAuraChunk.DEFAULT_AURA * 2`. So the comparison is
+  **allow-on-equal** (`<=`): generation landing exactly on `2 * DEFAULT_AURA` is
+  permitted, and any overshoot **refuses the whole generation** — it does not clamp
+  the area to the cap. The area is radius **35** around the generator, not one chunk.
+- `InternalHooks.getAuraInArea` (`InternalHooks.java:126-130`): `DEFAULT_AURA` plus the
+  spot sum over chunks with spots in the radius (`getAuraAndSpotAmount` left half) —
+  the same accounting as this port's `area_aura` (`src/lib.rs:160-169`).
+- `BlockEntityImpl.generateAura(int)` (`BlockEntityImpl.java:161-165` region) itself has
+  **no cap check**: it stores into the lowest spot in radius 35 until placed. Gating
+  is at the call sites.
+- Generators that **do** gate on `canGenerateRightNow`: moss (`toAdd = 5000`,
+  `BlockEntityMossGenerator.java:51-53`), flower (`addAmount = 25000`, diminished by
+  recent consumption, `:55-59`), oak (`toAdd = 100000`, `BlockEntityOakGenerator.java:26-29`),
+  and also animal, firework, potion, slime-split and projectile generators. Moss,
+  flower and oak (among others) override `wantsLimitRemover()` to `true`.
+- The **bloom does not gate**: `BlockEntityAuraBloom.tick` (`:23-28`) calls
+  `this.generateAura(150000)` unconditionally on its first tick and clears
+  `justGenerated`. Its class does not override `wantsLimitRemover()` (base default
+  `false`, `BlockEntityImpl.java:153` region).
+
+### Port side, gate verdict
+
+- The port's only generator path is the bloom: `generate_aura` (`src/lib.rs:250-263`,
+  the `BlockEntityImpl.generateAura` analogue, radius `GENERATE_RADIUS = 35`,
+  `src/runtime.rs:25`) called once from `BloomPart::block_entity_tick`
+  (`src/lib.rs:304`) with `BLOOM_GENERATED_AURA = 150_000` (`src/runtime.rs:21`).
+  There is **no moss, flower or oak generator in the port**: `BLOCKS` in
+  `tools/assemble_content.py` carries exactly five blocks (`aura_bloom`,
+  `nature_altar`, `gold_brick`, `infused_stone`, `decayed_leaves`), and the only
+  trace of the three generators is their lang keys in the carried `en_us.json`.
+- Verdict: **blocked(no-gated-generator-call-site)**. Capping the bloom would invent
+  a behaviour upstream does not have (the brief's in-game expectation — plant a bloom
+  that would overshoot and watch the area stop at exactly 2,000,000 — is also not the
+  upstream refusal shape, which leaves the area unchanged rather than clamped).
+  Per the campaign rule, the artefact wins over the brief. Ore-spawn and nether-grass
+  families stay `blocked(...)` untouched, as ordered.
+- The pure predicate is nevertheless fully specified above for the slice that carries
+  a gated generator: `can_generate(area, to_add, limit_remover_below) =
+  limit_remover_below || area + to_add <= 2 * DEFAULT_AURA`, with `saturating_add`
+  at the port's `i32` widths.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+- **Family:** carry the **moss generator** (`BlockEntityMossGenerator`, the cheapest
+  gated generator: `toAdd = 5000`, `wantsLimitRemover() = true`, tick every 20 ticks
+  over a range-2 cube) together with the cap predicate above. It comes from the
+  "Gaps and deviations" generator-cap row updated by this slice; flower (25,000
+  diminished) and oak (100,000, scheduled big trees) follow the same predicate.
+  Ore spawn and the nether-grass branch stay `blocked(...)` from slice 5.
+- **Why it fits:** `deep` tier logic shape — one carried block + item, one block-entity
+  Part, and the pure cap predicate this slice derived. The conversion table is
+  `NaturesAuraAPI.BOTANIST_PICKAXE_CONVERSIONS` (`api/NaturesAuraAPI.java:50`, filled
+  in `NaturesAuraAPI.init`); upstream converts the chosen block **even when generation
+  is refused** (`BlockEntityMossGenerator.java:60-61`, outside the gate), which the
+  in-game leg must assert rather than assume.
+- **In-game assertion:** tune a radius-35 area to exactly `2,000,000 - 5,000` (blooms
+  plus `/naturesaura drain` adjustments, read back with `/naturesaura aura <x> <y> <z> 35`),
+  place the moss generator over a convertible block below the cap and tick 20+: assert
+  the parsed area gains exactly 5,000 and the block converted; then at area
+  `2,000,000` (no limit remover below) tick again: assert the block still converted
+  but the parsed area is unchanged at 2,000,000 (refusal, not clamp), and with
+  `naturesaura:generator_limit_remover` below it the same generation gains its 5,000.
+  `SELFTEST=generator-cap` inverts the refused-area assertion to `EXIT:1`. Re-read
+  `BlockEntityMossGenerator` and the `BOTANIST_PICKAXE_CONVERSIONS` table at tag
+  `41.10` before writing the brief — do not guess the conversion set.
+
+## Slice — the moss generator and the generator cap (0.2.8, 2026-12-11)
+
+**Version 0.2.8.** Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** / mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, for 26.3. This slice carries the moss
+generator (the Swamp Homi) with the cap predicate derived in the previous section,
+closing the generator-cap gap for this one gated generator. It was not published by
+this job; the orchestrator appends it to PR #1859.
+
+### Upstream semantics, re-derived at tag 41.10 (evidence: `mossgenerator-derivation.log`)
+
+- `BlockEntityMossGenerator.tick`: server side, only when `gameTime % 20 == 0`.
+  It scans the range-2 cube (x, y, z each -2..2) in x-outer, y, z-inner order for
+  blocks whose state is a key of `BOTANIST_PICKAXE_CONVERSIONS.inverse()`, picks one
+  at random, then: `toAdd = 5000`; if `canGenerateRightNow(5000)` it generates the
+  aura, else it spawns cannot-generate particles; **either way it then converts the
+  chosen block** (`level.setBlockAndUpdate` outside the gate). `wantsLimitRemover()`
+  is true, so `naturesaura:generator_limit_remover` directly below bypasses the cap.
+- The conversions (`ModRecipes.init`, `api/NaturesAuraAPI.java:50` declaration):
+  cobblestone to mossy cobblestone, stone bricks to mossy stone bricks, cobblestone
+  wall to mossy cobblestone wall, stone brick wall to mossy stone brick wall (all
+  default states). The generator walks the map **backwards**: it strips mossy blocks
+  to their clean block and generates aura for doing so. Config-added pairs are not
+  carried.
+- `recentlyConvertedMossStones` only gains entries from the botanist's pickaxe (or a
+  chisel-like held item) converting a clean block to mossy. Neither item is carried,
+  so the exclusion list is always empty in this port; the generator's scan therefore
+  needs no recent-list. Recorded deviation, vacuous here.
+- `BlockMossGenerator`: strength 2.5, stone sounds, single-state cube.
+  `BlockGeneratorLimitRemover`: strength 2.0, stone sounds; its block entity is an
+  empty subclass used only by its renderer, so the port carries it as a plain block
+  whose id below a generator is the whole gameplay. Both blocks are in the jar's
+  pickaxe-mineable tag and drop themselves (survives_explosion loot). Their crafting
+  recipes need `token_*` items this port does not carry, so **neither recipe is
+  carried** (dead data otherwise).
+
+### Red, then green
+
+Red (new tests only, `moss-red.log`, slot exit 101): `can_generate`,
+`moss_conversion`, `moss_targets`, `MOSS_GENERATOR_AURA`, `MOSS_GENERATOR_RANGE`
+and `MOSS_GENERATOR_TICKS` did not exist (21 compile errors). Green: **29 passed**
+(26 before + cap equality/overshoot/saturation, the four mossy-to-clean pairs with
+clean-block negatives, and the range-2 scan order with out-of-range exclusion),
+`moss-green.log` and the post-glue `moss-lint.log` / `sdk-test.log`.
+
+Deviation recorded in `runtime.rs`: upstream picks a random candidate; the port
+takes the first in upstream scan order, so repeated ticks strip the cube in a fixed
+order and the end state is the same. Matching is by block id and the write is the
+clean block's default state, as upstream's table holds default states.
+
+### The change
+
+- `src/runtime.rs`: `can_generate(area, to_add, limit_remover_below)`,
+  `moss_conversion`, `moss_targets` and the three constants above.
+- `src/lib.rs`: `MossPart` (a block-entity Part on the new `moss_generator` type),
+  gated on `game_time % 20`, reading the area at radius 35 and the block below,
+  generating only through the predicate, and converting the chosen block either
+  way. The bloom is untouched and stays uncapped, as upstream.
+- `tools/assemble_content.py`: `moss_generator` and `generator_limit_remover`
+  carried from the kept jar (8 new asset files each side plus the limiter's `_top`
+  texture, both horizon block declarations, both loot tables, creative tab and
+  pickaxe tag entries; `moss-carry.log`, `data_shape.py` green on tree and package).
+- E2e phase M, and phases H/I extended from five blocks and eight items to seven
+  and ten. Version bumped 0.2.7 to 0.2.8 in `horizon-mod.toml` and `Cargo.toml`.
+
+### In-game proof (phase M, one run with A-L; evidence `naturesaura-e2e/e2e-launcher.log`)
+
+Tuning used only existing surfaces: seven blooms in radius 35 (+150,000 each) and
+one `/naturesaura drain` of 55,000 on a bloom spot, read back at radius 35.
+
+```
+Nature's Aura at 360, 200, 40 (radius 35): area=1995000 base=1000000 spots=995000 count=7
+Nature's Aura at 360, 200, 40 (radius 35): area=2000000 base=1000000 spots=1000000 count=8
+area 2000000: the moss generator stripped the mossy cobblestone and generated exactly 5000
+Nature's Aura at 360, 200, 40 (radius 35): area=2000000 base=1000000 spots=1000000 count=8
+area 2000000: at the cap the block converted but no aura was generated
+Nature's Aura at 360, 200, 40 (radius 35): area=2005000 base=1000000 spots=1005000 count=8
+area 2005000: with the generator limit remover below, the moss generator generated its 5000 past the cap
+```
+
+Below the cap the mossy cobblestone became `minecraft:cobblestone` and the parsed
+area gained exactly 5,000 (1,995,000 to 2,000,000). At exactly 2,000,000 without a
+remover the mossy stone bricks still became `minecraft:stone_bricks` while the
+parsed area stayed 2,000,000 (refusal, not a clamp). With
+`naturesaura:generator_limit_remover` below, the next mossy cobblestone converted
+and the area gained its 5,000 to 2,005,000. `SELFTEST=generator-cap` inverts the
+refused-area assertion to `FAIL: the capped area (selftest: must fail) is 2000000,
+expected 2005000` + `EXIT:1` (`e2e-selftest-generator-cap.log`); `SELFTEST=1`
+inverts the altar conservation to `EXIT:1`; the unmodded control leg shows no
+`/naturesaura` command and no bloom block (`e2e-launcher-control.log`). Phases
+A-L (bloom, altar, recipes, items/blocks/loot, grass death, leaf tag, stone tag)
+stayed green in the same default run.
+
+### Ladder (all through `build-slot.sh`; `BUILD_LOCAL=1` only for the scoped `check`/`fits` step)
+
+`check`/`fits` ran local because the remote runner cannot verify the signed SDK
+channel (`HORIZON_SDK_BASE=ports/_shared/sdk/11cd443/channel`, the recorded repin
+trap); every other step was forwarded with `BUILD_LOCAL` unset. The e2e leg stayed
+local through a leased `--step e2e` run (the script names absolute local paths and
+launches `--offscreen`).
+
+| Check | Result |
+|---|---|
+| `cargo test --offline` | **29 passed**, 0 failed, exit 0 (`moss-lint.log`, `sdk-test.log`) |
+| `cargo clippy --all-targets --offline -- -D warnings` | exit 0 (`sdk-clippy.log`) |
+| `cargo fmt --check` | clean, exit 0 (`moss-fmt.log`, `sdk-fmt.log`) |
+| Package twice (`rm -f Cargo.lock && cargo horizon-mod build` x2 in one lease) | `cmp`-identical, exit 0 (`moss-build.log`) |
+| `cargo horizon-mod check naturesaura.hmod` (local) | `naturesaura 0.2.8 (native-mod, format native-1/11cd4438f.../e59da90..., for 26.3)`, 70984 bytes, sha256 `f1de694c4308083a3a539233ee77d4ceb0503562fb89ddd0143760f9d56b7fdd`, exit 0 |
+| `cargo horizon-mod fits naturesaura.hmod --build 11cd443` (local) | `11cd443  made for`, exit 0 (`moss-check-fits.log`) |
+| `verify-sdk-package.py naturesaura` | **1/1**, including package matches the tree |
+| Game build | `Compiling naturesaura (1 of 1)`, tag `native-11cd443-b9e79bf9c726` (`moss-launcher-build.log`) |
+| E2e default | phases A-M, `PASS:` + `EXIT:0` (`naturesaura-e2e/e2e-launcher.log`) |
+| Can fail | `SELFTEST=generator-cap` and `SELFTEST=1` -> `FAIL` + `EXIT:1` |
+| Control | `CONTROL=1` -> unknown command/block in the unmodded game |
+
+Evidence trap worth recording: a forwarded run's evidence pull-back overwrote
+same-named canonical logs (`sdk-test.log` and friends) with stale remote copies, so
+a fresh forwarded run looked like a 0.2.5 tree. The remote tree itself was current
+(checked over ssh: 0.2.8, 29 tests); the slice's own `moss-*` logs were unaffected
+and are the cited evidence, with the canonical names restored from them.
+
+### Coverage moved by this slice
+
+| Family | In 0.2.8 | Status | Proof |
+|---|---|---|---|
+| moss generator (`BlockEntityMossGenerator`, range-2 moss stripping) | 20-tick Part, four inverse conversions, deterministic first-target pick | **tested** | 3 unit tests; phase M: mossy cobblestone and mossy stone bricks stripped to clean, limiter-assisted third conversion in the same run |
+| generator cap (`canGenerateRightNow`, moss call site) | `can_generate` predicate, radius-35 area, limit-remover-below bypass | **tested** | unit tests (equality allowed, overshoot refused, saturation, remover bypass); phase M parsed areas 1,995,000 -> 2,000,000 -> unchanged 2,000,000 -> 2,005,000 with remover; `SELFTEST=generator-cap` inverts the refused assertion |
+| carried `moss_generator` and `generator_limit_remover` blocks, items, loot tables | blockstate/models/textures (incl. the limiter `_top`), declarations, loot, pickaxe tag, creative tab | **tested** | phases H (give/place/read back, 10 items / 7 blocks), I (both drop themselves), M (generator ticks, limiter read below it) |
+| flower generator (25,000 diminished) and oak generator (100,000) | — | **not ported** | uncarried blocks; the cap predicate they share is now in `runtime.rs` and unit-tested, with no gated call site for them yet |
+| botanist's pickaxe conversions (forward direction) and the two new blocks' recipes | — | **not ported** | pickaxe and `token_*` items are uncarried; the conversions table's inverse is what the moss generator uses |
+| everything from slices 1-4 and the leaf-tag slice | unchanged code paths | **tested (unchanged)** | phases A-L green in the same default run; 29 unit tests green |
+
+### Delivery (0.2.8)
+
+`ports/naturesaura/naturesaura.hmod`: **70,984 B**, SHA-256
+`f1de694c4308083a3a539233ee77d4ceb0503562fb89ddd0143760f9d56b7fdd`, 85 entries, no
+`Cargo.lock` packed. Changelog for the PR append: the moss generator (Swamp Homi)
+now strips moss from a block in its range-2 cube every 20 ticks and generates
+5,000 aura for it, gated by the upstream cap — at a radius-35 area of 2,000,000 it
+still converts but generates nothing, and a generator limit remover below it lifts
+the cap. Proven in game in phase M at parsed areas 1,995,000, 2,000,000 (capped,
+unchanged) and 2,005,000 (remover below), with a `SELFTEST=generator-cap`
+inversion.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+- **Family:** the **flower generator** (`BlockEntityFlowerGenerator`, the cheapest
+  remaining gated generator after moss: `addAmount = 25000` diminished by recent
+  consumption, `wantsLimitRemover() = true`, gated on `canGenerateRightNow` at
+  `BlockEntityFlowerGenerator.java:55-59`) together with its flower block, reusing
+  the cap predicate this slice landed. It comes from the generator-cap gap row
+  above, whose flower/oak remainder this slice left open. Ore spawn and the
+  nether-grass branch stay `blocked(...)` from slice 5.
+- **Why it fits:** `deep` tier logic shape — one carried block + item and one
+  block-entity Part beside the moss precedent, with the cap predicate already
+  unit-tested. The diminishing rule (recent aura consumption in the area) must be
+  re-read at tag 41.10 before the brief; do not guess its window or factor.
+- **In-game assertion:** tune a radius-35 area to `2,000,000 - 25,000`, place the
+  flower generator over its flower(s) with no recent consumption, tick it, and
+  assert via `/naturesaura aura <x> <y> <z> 35` that the parsed area gains exactly
+  its diminished amount (25,000 on a fresh area) and the flower was consumed or
+  marked used as upstream does; at `2,000,000` without a limit remover assert the
+  parsed area is unchanged; with `generator_limit_remover` below assert the gain.
+  A `SELFTEST=flower-cap` leg inverts the capped assertion to `EXIT:1`, and the
+  moss phase M stays green in the same run.

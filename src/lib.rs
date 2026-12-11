@@ -4,9 +4,12 @@
 //! behaviour read from the jar and the upstream repository, and `notes.md` for the hook map,
 //! the gaps and the migration to the SDK format.
 //!
-//! The two blocks are **block entities**, so their moments are Parts attached to the types
-//! this mod declares, not global hooks: the aura bloom fills 150,000 aura at the emptiest
-//! drain spot in radius 35 once, when it appears; the nature's altar checks its 9x4x9
+//! The three generator blocks are **block entities**, so their moments are Parts attached to
+//! the types this mod declares, not global hooks: the aura bloom fills 150,000 aura at the
+//! emptiest drain spot in radius 35 once, when it appears; the moss generator strips moss from
+//! one block in its range-2 cube every 20 ticks and generates 5,000 aura for it unless the
+//! radius-35 area is at the 2,000,000 cap without a limit remover below (the block converts
+//! either way); the nature's altar checks its 9x4x9
 //! multiblock, pulls 300 aura a tick out of the area it stands in (only in the Overworld and
 //! the Nether, as upstream's `IAuraType` says), spends it on one of the three catalyst-free
 //! transmutations and puts the result in its one slot. The altar's click is a block Part
@@ -34,18 +37,25 @@ use mod_api::{
 use runtime::{
     ALTAR_CHECK_TICKS, ALTAR_MAX_AURA, ALTAR_RADIUS, ALTAR_RECIPES, Altar, AltarPart,
     BLOOM_GENERATED_AURA, ChunkAura, DEFAULT_AURA, GENERATE_RADIUS, GRASS_DIE_RADIUS, LEAVES_TAG,
-    LEVEL_ADMINS, altar_complete, altar_parts, altar_recipe, grass_die, grass_die_replacement,
-    grass_die_targets, may_inspect, recipe_at, transfer_is_complete,
+    LEVEL_ADMINS, MOSS_GENERATOR_AURA, MOSS_GENERATOR_TICKS, altar_complete, altar_parts,
+    altar_recipe, can_generate, grass_die, grass_die_replacement, grass_die_targets, may_inspect,
+    moss_targets, recipe_at, transfer_is_complete,
 };
 
 /// The aura bloom (`BlockAuraBloom("aura_bloom", …)`).
 const BLOOM: &str = "naturesaura:aura_bloom";
 /// The nature's altar (`BlockNatureAltar`).
 const ALTAR: &str = "naturesaura:nature_altar";
+/// The moss generator (`BlockMossGenerator`, the Swamp Homi).
+const MOSS_GENERATOR: &str = "naturesaura:moss_generator";
+/// The generator limit remover (`BlockGeneratorLimitRemover`, the Creational
+/// Catalyst): only its presence directly below a generator is gameplay.
+const LIMIT_REMOVER: &str = "naturesaura:generator_limit_remover";
 
 /// The block entity types this mod declares, one per block, in its own namespace.
 const BLOOM_TYPE: &str = "aura_bloom";
 const ALTAR_TYPE: &str = "nature_altar";
+const MOSS_TYPE: &str = "moss_generator";
 
 /// The altar's one item slot (`ItemStackHandlerNA(1, this, true)`).
 const ALTAR_SLOT: u32 = 0;
@@ -302,6 +312,67 @@ impl BlockEntityPart for BloomPart {
         let pos = event.pos;
         write_int(&mut event.entity.nbt, KEY_JUST_GENERATED, 0);
         generate_aura(host, pos, BLOOM_GENERATED_AURA);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The moss generator: a block entity Part
+// ---------------------------------------------------------------------------
+
+/// `BlockEntityMossGenerator`: every 20 ticks it strips the moss from one block
+/// in the range-2 cube around it, generating 5,000 aura for that block unless
+/// the radius-35 area is already at the cap and no limit remover sits below it.
+/// The conversion itself happens either way, exactly as upstream's tick writes
+/// the block outside the `canGenerateRightNow` gate.
+struct MossPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for MossPart {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for MossPart {
+    /// The generator keeps no saved state of its own.
+    fn block_entity(&self, _: LevelSide, _: &mut BlockEntityEvent<'_>) -> Option<Compound> {
+        Some(Compound::new())
+    }
+
+    fn block_entity_ticks(&self, _: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        let Some(level) = level_in_place(host) else {
+            *event.reply = mod_api::BlockEntityTickReply::Unchanged;
+            return;
+        };
+        if level.game_time(host).unwrap_or(0) % MOSS_GENERATOR_TICKS != 0 {
+            *event.reply = mod_api::BlockEntityTickReply::Unchanged;
+            return;
+        }
+        let pos = event.pos;
+        let targets = moss_targets(pos, |at| block_id(host, level, at).unwrap_or_default());
+        let Some(&(target, clean)) = targets.first() else {
+            *event.reply = mod_api::BlockEntityTickReply::Unchanged;
+            return;
+        };
+        let limit_remover_below =
+            block_id(host, level, [pos[0], pos[1] - 1, pos[2]]).as_deref() == Some(LIMIT_REMOVER);
+        if can_generate(
+            area_aura(host, pos, GENERATE_RADIUS),
+            MOSS_GENERATOR_AURA,
+            limit_remover_below,
+        ) {
+            generate_aura(host, pos, MOSS_GENERATOR_AURA);
+        }
+        let Some(state) = host.block_state_id(clean) else {
+            return;
+        };
+        let _ = level.set_block(
+            host,
+            target,
+            state,
+            BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS,
+        );
     }
 }
 
@@ -634,7 +705,7 @@ impl Hooks for Mod {
         }
     }
 
-    /// Declare the two block entity types (each held by its own block), their Parts, the
+    /// Declare the three block entity types (each held by its own block), their Parts, the
     /// altar's one item slot, the click Part and the recipe outputs.
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
         assert_eq!(
@@ -652,6 +723,12 @@ impl Hooks for Mod {
 
         let bloom_type = r.block_entity_type(BLOOM_TYPE).blocks(&[BLOOM]).build();
         let _ = r.block_entity_part(&bloom_type, BloomPart);
+
+        let moss_type = r
+            .block_entity_type(MOSS_TYPE)
+            .blocks(&[MOSS_GENERATOR])
+            .build();
+        let _ = r.block_entity_part(&moss_type, MossPart);
 
         let altar_type = r.block_entity_type(ALTAR_TYPE).blocks(&[ALTAR]).build();
         let _ = r.block_entity_part(&altar_type, AltarEntityPart);

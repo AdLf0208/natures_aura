@@ -2,6 +2,8 @@
   "values": [
     "naturesaura:nature_altar",
     "naturesaura:gold_brick",
-    "naturesaura:infused_stone"
+    "naturesaura:infused_stone",
+    "naturesaura:moss_generator",
+    "naturesaura:generator_limit_remover"
   ]
 }

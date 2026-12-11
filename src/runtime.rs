@@ -613,6 +613,72 @@ pub fn grass_die_replacement(block: &str, in_leaves_tag: Option<bool>) -> Option
     (block == "minecraft:grass_block").then_some("minecraft:coarse_dirt")
 }
 
+// ---------------------------------------------------------------------------
+// The moss generator (`BlockEntityMossGenerator`) and the generator cap
+// ---------------------------------------------------------------------------
+
+/// How much aura one moss conversion generates (`var toAdd = 5000`).
+pub const MOSS_GENERATOR_AURA: i32 = 5_000;
+
+/// The half-width of the cube the moss generator scans (`var range = 2`).
+pub const MOSS_GENERATOR_RANGE: i32 = 2;
+
+/// How often the moss generator ticks (`level.getGameTime() % 20 != 0` returns).
+pub const MOSS_GENERATOR_TICKS: i64 = 20;
+
+/// Whether a gated generator may generate now
+/// (`BlockEntityImpl.canGenerateRightNow`): a limit remover below the generator
+/// bypasses the cap; otherwise the radius-35 area plus `to_add` must stay at or
+/// below twice [`DEFAULT_AURA`] (allow-on-equal). The addition saturates at the
+/// port's `i32` widths.
+#[must_use]
+pub fn can_generate(area: i32, to_add: i32, limit_remover_below: bool) -> bool {
+    limit_remover_below || area.saturating_add(to_add) <= 2 * DEFAULT_AURA
+}
+
+/// What stripping the moss from one block leaves behind: the inverse of
+/// `NaturesAuraAPI.BOTANIST_PICKAXE_CONVERSIONS` as `ModRecipes.init` fills it at
+/// tag 41.10 (plain default state -> mossy default state). The botanist's pickaxe
+/// walks the map forwards; the moss generator walks it backwards, so every mossy
+/// variant names its clean block here. Matching is by block id and the write is
+/// the clean block's default state, as upstream's defaults are.
+#[must_use]
+pub fn moss_conversion(block: &str) -> Option<&'static str> {
+    match block {
+        "minecraft:mossy_cobblestone" => Some("minecraft:cobblestone"),
+        "minecraft:mossy_stone_bricks" => Some("minecraft:stone_bricks"),
+        "minecraft:mossy_cobblestone_wall" => Some("minecraft:cobblestone_wall"),
+        "minecraft:mossy_stone_brick_wall" => Some("minecraft:stone_brick_wall"),
+        _ => None,
+    }
+}
+
+/// Every convertible block in the range-[`MOSS_GENERATOR_RANGE`] cube around
+/// `center`, in upstream's scan order (x outer, then y, then z), each with the
+/// clean block it converts to. Upstream picks one at random; the caller takes
+/// the first, so repeated ticks strip the cube in a fixed order and the end
+/// state is the same (recorded deviation). Upstream also skips positions in
+/// `recentlyConvertedMossStones`, which only the botanist's pickaxe (or a
+/// chisel) populates; this port carries neither, so that list is always empty.
+#[must_use]
+pub fn moss_targets(
+    center: [i32; 3],
+    mut block_at: impl FnMut([i32; 3]) -> String,
+) -> Vec<([i32; 3], &'static str)> {
+    let mut targets = Vec::new();
+    for x in -MOSS_GENERATOR_RANGE..=MOSS_GENERATOR_RANGE {
+        for y in -MOSS_GENERATOR_RANGE..=MOSS_GENERATOR_RANGE {
+            for z in -MOSS_GENERATOR_RANGE..=MOSS_GENERATOR_RANGE {
+                let pos = [center[0] + x, center[1] + y, center[2] + z];
+                if let Some(clean) = moss_conversion(&block_at(pos)) {
+                    targets.push((pos, clean));
+                }
+            }
+        }
+    }
+    targets
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1067,5 +1133,68 @@ mod tests {
             grass_die_replacement("minecraft:grass_block", Some(false)),
             Some("minecraft:coarse_dirt")
         );
+    }
+
+    #[test]
+    fn the_generator_cap_allows_equality_and_refuses_overshoot() {
+        // `canGenerateRightNow`: area + toAdd <= 2 * DEFAULT_AURA, allow-on-equal.
+        assert_eq!(MOSS_GENERATOR_AURA, 5_000);
+        assert!(can_generate(1_995_000, MOSS_GENERATOR_AURA, false));
+        assert!(!can_generate(1_995_001, MOSS_GENERATOR_AURA, false));
+        assert!(!can_generate(2_000_000, MOSS_GENERATOR_AURA, false));
+        // A limit remover below bypasses the cap entirely.
+        assert!(can_generate(2_000_000, MOSS_GENERATOR_AURA, true));
+        assert!(can_generate(i32::MAX, MOSS_GENERATOR_AURA, true));
+        // The addition saturates instead of overflowing.
+        assert!(!can_generate(i32::MAX, MOSS_GENERATOR_AURA, false));
+    }
+
+    #[test]
+    fn the_moss_generator_strips_each_mossy_variant_to_its_clean_block() {
+        // The inverse of BOTANIST_PICKAXE_CONVERSIONS (ModRecipes.init at tag 41.10):
+        // mossy state -> the clean default state it came from.
+        for (mossy, clean) in [
+            ("minecraft:mossy_cobblestone", "minecraft:cobblestone"),
+            ("minecraft:mossy_stone_bricks", "minecraft:stone_bricks"),
+            (
+                "minecraft:mossy_cobblestone_wall",
+                "minecraft:cobblestone_wall",
+            ),
+            (
+                "minecraft:mossy_stone_brick_wall",
+                "minecraft:stone_brick_wall",
+            ),
+        ] {
+            assert_eq!(moss_conversion(mossy), Some(clean), "block {mossy}");
+        }
+        // Clean blocks are the pickaxe's inputs, not the generator's targets.
+        assert_eq!(moss_conversion("minecraft:cobblestone"), None);
+        assert_eq!(moss_conversion("minecraft:stone"), None);
+        assert_eq!(moss_conversion("naturesaura:moss_generator"), None);
+        assert_eq!(moss_conversion("naturesaura:generator_limit_remover"), None);
+    }
+
+    #[test]
+    fn moss_targets_scan_the_range_two_cube_in_upstream_order() {
+        let center = [100, 200, 100];
+        let block_at = |pos: [i32; 3]| -> String {
+            match pos {
+                [102, 198, 98] => "minecraft:mossy_stone_bricks".to_owned(),
+                [98, 200, 100] => "minecraft:mossy_cobblestone".to_owned(),
+                [103, 200, 100] => "minecraft:mossy_cobblestone".to_owned(),
+                [100, 197, 100] => "minecraft:mossy_cobblestone".to_owned(),
+                _ => "minecraft:stone".to_owned(),
+            }
+        };
+        // x outer, y, z inner (BlockEntityMossGenerator.tick's loops); y-3 and x+3 are out.
+        assert_eq!(
+            moss_targets(center, block_at),
+            vec![
+                ([98, 200, 100], "minecraft:cobblestone"),
+                ([102, 198, 98], "minecraft:stone_bricks"),
+            ]
+        );
+        assert_eq!(MOSS_GENERATOR_RANGE, 2);
+        assert_eq!(MOSS_GENERATOR_TICKS, 20);
     }
 }
