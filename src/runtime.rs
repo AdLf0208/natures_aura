@@ -614,6 +614,121 @@ pub fn grass_die_replacement(block: &str, in_leaves_tag: Option<bool>) -> Option
 }
 
 // ---------------------------------------------------------------------------
+// Drain-spot passive effect: plant boost (`PlantBoostEffect`)
+// ---------------------------------------------------------------------------
+
+/// The radius the plant-boost effect measures the area over
+/// (`getAuraAndSpotAmountInArea(level, pos, 30)`).
+pub const PLANT_BOOST_RADIUS: i32 = 30;
+
+/// The least radius-30 area aura at which the effect fires (`aura < 1500000` refuses).
+pub const PLANT_BOOST_MIN_AURA: i32 = 1_500_000;
+
+/// The radius around a bonemealed plant whose fullest spot pays for the growth
+/// (`IAuraChunk.getHighestSpot(level, plantPos, 25, pos)`).
+pub const PLANT_BOOST_DRAIN_RADIUS: i32 = 25;
+
+/// What one valid bonemeal target costs the area (`drainAura(closestSpot, 3500)`).
+pub const PLANT_BOOST_COST: i32 = 3_500;
+
+/// What one plant-boost pass derives from a spot (`PlantBoostEffect.calcValues`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlantBoost {
+    /// The ceiling of the per-pass attempt count (`amount`).
+    pub amount: i32,
+    /// The scatter radius, clamped to 5..=35 (`dist`).
+    pub dist: i32,
+}
+
+/// Whether a rich spot's plant-boost effect fires, and with what reach.
+///
+/// Upstream fires only at a *positive* spot whose radius-30 area aura
+/// (`1_000_000 + the spot sum`) is at least 1,500,000, and only when the amount
+/// `min(75, ceil(|aura| / 50000 / spotCount))` exceeds 1.
+#[must_use]
+pub fn plant_boost(spot: i32, area_aura: i32, spot_count: i32) -> Option<PlantBoost> {
+    if spot <= 0 || spot_count <= 0 || area_aura < PLANT_BOOST_MIN_AURA {
+        return None;
+    }
+    let magnitude = i64::from(area_aura.unsigned_abs());
+    // `Mth.ceil(abs(aura) / 50000F / spotCount)` — one division, so the rounding
+    // is on the whole quotient, not on `abs(aura) / 50000` first.
+    let denominator = 50_000_i64 * i64::from(spot_count);
+    let amount = ((magnitude + denominator - 1) / denominator).min(75);
+    if amount <= 1 {
+        return None;
+    }
+    // `Mth.clamp(abs(aura) / 150000, 5, 35)` — Java's integer division.
+    let dist = (magnitude / 150_000).clamp(5, 35);
+    Some(PlantBoost {
+        amount: amount as i32,
+        dist: dist as i32,
+    })
+}
+
+/// How many targets one pass tries. Upstream draws
+/// `amount / 2 + random.nextInt(amount / 2)`, so between `amount / 2 + 1` and
+/// `amount` attempts; the port takes the minimum, deterministically.
+#[must_use]
+pub fn plant_boost_attempts(params: &PlantBoost) -> i32 {
+    params.amount / 2 + 1
+}
+
+/// Where one plant-boost pass looks for plants: the spot itself first, then
+/// `attempts - 1` positions scattered within `dist` (halved on Y, as upstream's
+/// `dist / 2` does). Starting at the spot is the grass-die deviation: upstream's
+/// pure random scatter can miss the very spot that drives the effect.
+#[must_use]
+pub fn plant_boost_targets(pos: [i32; 3], params: &PlantBoost) -> Vec<[i32; 3]> {
+    let attempts = plant_boost_attempts(params).max(1);
+    let mut targets = Vec::with_capacity(attempts as usize);
+    targets.push(pos);
+    let mut seed = (pos[0] as u64 & 0xffff_ffff)
+        ^ ((pos[1] as u64 & 0xffff) << 32)
+        ^ ((pos[2] as u64 & 0xffff) << 48)
+        ^ 0x9e37_79b9_7f4a_7c15
+        ^ 0x51ab_3c9d_27e4_f08a;
+    let (span, yspan) = (params.dist.max(1), (params.dist / 2).max(1));
+    for _ in 1..attempts {
+        let x = pos[0] + (next_offset(&mut seed) % (2 * span as u64 + 1)) as i32 - span;
+        let y = pos[1] + (next_offset(&mut seed) % (2 * yspan as u64 + 1)) as i32 - yspan;
+        let z = pos[2] + (next_offset(&mut seed) % (2 * span as u64 + 1)) as i32 - span;
+        targets.push([x, y, z]);
+    }
+    targets
+}
+
+/// Whether the artefact refuses to bonemeal this block id (`PlantBoostEffect`
+/// `EXCEPTIONS`, plus its `DoublePlantBlock`/`TallGrassBlock` exclusions).
+///
+/// The glue asks the pin's `LevelRef::bone_meal` handle afterwards, which itself
+/// refuses a block that is not a valid bonemeal target; this rule is upstream's
+/// first gate, so an exempt block (grass block above all) is never even asked.
+#[must_use]
+pub fn plant_boost_exempt(block: &str) -> bool {
+    matches!(
+        block,
+        "minecraft:grass_block"
+            | "minecraft:moss_block"
+            | "minecraft:glow_lichen"
+            | "minecraft:small_dripleaf"
+            | "minecraft:big_dripleaf"
+            | "minecraft:big_dripleaf_stem"
+            | "minecraft:pink_petals"
+            | "minecraft:azalea"
+            | "minecraft:flowering_azalea"
+            | "minecraft:tall_grass"
+            | "minecraft:large_fern"
+            | "minecraft:sunflower"
+            | "minecraft:lilac"
+            | "minecraft:rose_bush"
+            | "minecraft:peony"
+            | "minecraft:pitcher_plant"
+            | "minecraft:tall_dry_grass"
+    )
+}
+
+// ---------------------------------------------------------------------------
 // The moss generator (`BlockEntityMossGenerator`) and the generator cap
 // ---------------------------------------------------------------------------
 
@@ -1393,6 +1508,128 @@ mod tests {
             grass_die_replacement("minecraft:grass_block", Some(false)),
             Some("minecraft:coarse_dirt")
         );
+    }
+
+    #[test]
+    fn plant_boost_fires_only_at_a_positive_spot_with_a_high_area() {
+        // `PlantBoostEffect.calcValues` at tag 41.10: spot > 0, radius-30 area
+        // >= 1,500,000, amount = min(75, ceil(aura / 50000 / spotCount)) > 1,
+        // dist = clamp(aura / 150000, 5, 35).
+        assert_eq!(PLANT_BOOST_RADIUS, 30);
+        assert_eq!(PLANT_BOOST_MIN_AURA, 1_500_000);
+        assert_eq!(PLANT_BOOST_DRAIN_RADIUS, 25);
+        assert_eq!(PLANT_BOOST_COST, 3_500);
+        // One 600,000 spot: area 1,600,000, count 1 -> ceil(1.6M / 50,000) = 32, dist 10.
+        assert_eq!(
+            plant_boost(600_000, 1_600_000, 1),
+            Some(PlantBoost {
+                amount: 32,
+                dist: 10
+            })
+        );
+        // A spot at or below zero, a low area, or no spots: nothing fires, and a
+        // control spot (the e2e's undrained sapling) is never a plant-boost spot.
+        assert_eq!(plant_boost(0, 1_600_000, 1), None);
+        assert_eq!(plant_boost(-1, 1_600_000, 1), None);
+        assert_eq!(plant_boost(600_000, 1_499_999, 1), None);
+        assert_eq!(plant_boost(600_000, 1_600_000, 0), None);
+        // The amount <= 1 refusal: a huge spot count dilutes the share to one.
+        assert_eq!(plant_boost(600_000, 1_500_000, 1_000_000), None);
+    }
+
+    #[test]
+    fn plant_boost_concentrates_the_area_over_the_spot_count_and_clamps() {
+        // Two spots share 1,600,000: ceil(1.6M / 50,000 / 2) = 16.
+        assert_eq!(
+            plant_boost(300_000, 1_600_000, 2),
+            Some(PlantBoost {
+                amount: 16,
+                dist: 10
+            })
+        );
+        // The amount clamps at 75 and the distance at 35 on a huge area.
+        assert_eq!(
+            plant_boost(99_000_000, 100_000_000, 1),
+            Some(PlantBoost {
+                amount: 75,
+                dist: 35
+            })
+        );
+        // A just-over-the-line area rounds the amount up (ceil on the whole quotient).
+        assert_eq!(
+            plant_boost(500_001, 1_500_001, 1),
+            Some(PlantBoost {
+                amount: 31,
+                dist: 10
+            })
+        );
+    }
+
+    #[test]
+    fn plant_boost_attempts_are_the_upstream_minimum_and_start_at_the_spot() {
+        let params = PlantBoost {
+            amount: 32,
+            dist: 10,
+        };
+        // Upstream draws between amount/2+1 and amount attempts; the port takes
+        // the minimum, deterministically (recorded deviation, grass-die precedent).
+        assert_eq!(plant_boost_attempts(&params), 17);
+        assert_eq!(plant_boost_attempts(&PlantBoost { amount: 2, dist: 5 }), 2);
+        assert_eq!(
+            plant_boost_attempts(&PlantBoost {
+                amount: 75,
+                dist: 35
+            }),
+            38
+        );
+        let targets = plant_boost_targets([600, 200, 40], &params);
+        assert_eq!(targets.len(), 17);
+        assert_eq!(targets[0], [600, 200, 40]);
+        for target in &targets {
+            assert!(target[0].abs_diff(600) <= 10, "x out of dist: {target:?}");
+            assert!(target[2].abs_diff(40) <= 10, "z out of dist: {target:?}");
+            assert!(target[1].abs_diff(200) <= 5, "y out of dist/2: {target:?}");
+        }
+        // Reproducible from the spot alone, and different spots scatter differently.
+        assert_eq!(targets, plant_boost_targets([600, 200, 40], &params));
+        assert_ne!(targets, plant_boost_targets([601, 200, 40], &params));
+    }
+
+    #[test]
+    fn plant_boost_never_targets_its_exceptions_or_double_plants() {
+        // `PlantBoostEffect.EXCEPTIONS` at tag 41.10, plus the DoublePlantBlock and
+        // TallGrassBlock exclusions in `update`. The glue still asks the pin's
+        // bone_meal handle, which itself refuses a non-bonemealable block; this rule
+        // is the artefact's own first gate (grass block would otherwise spread).
+        for exempt in [
+            "minecraft:grass_block",
+            "minecraft:moss_block",
+            "minecraft:glow_lichen",
+            "minecraft:small_dripleaf",
+            "minecraft:big_dripleaf",
+            "minecraft:big_dripleaf_stem",
+            "minecraft:pink_petals",
+            "minecraft:azalea",
+            "minecraft:flowering_azalea",
+            "minecraft:tall_grass",
+            "minecraft:large_fern",
+            "minecraft:sunflower",
+            "minecraft:lilac",
+            "minecraft:rose_bush",
+            "minecraft:peony",
+            "minecraft:pitcher_plant",
+            "minecraft:tall_dry_grass",
+        ] {
+            assert!(plant_boost_exempt(exempt), "exempt id {exempt}");
+        }
+        for target in [
+            "minecraft:oak_sapling",
+            "minecraft:wheat",
+            "minecraft:short_grass",
+            "minecraft:stone",
+        ] {
+            assert!(!plant_boost_exempt(target), "target id {target}");
+        }
     }
 
     #[test]

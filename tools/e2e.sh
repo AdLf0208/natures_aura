@@ -50,6 +50,13 @@
 #       grower's weights), so each leg bonemeals fresh saplings until its
 #       fancy growth lands. SELFTEST=oak-cap inverts the refused area
 #       assertion and must FAIL.
+#  P    the plant-boost drain-spot effect: a positive spot whose radius-30
+#       area is 1,600,000 bonemeals the sapling on that spot (through the
+#       pin's public LevelRef::bone_meal handle) and drains exactly 3,500
+#       aura per charged pass from the fullest spot in radius 25, until the
+#       sapling has grown into an oak log and further passes charge nothing;
+#       a sapling 100 blocks away at spot 0 stays a sapling.
+#       SELFTEST=effect-plant inverts the grown assertion and must FAIL.
 #
 # The game is a launcher-built client that carries the flat `.hmod` (the SDK
 # format, 2026-11-18): no `--dev-mod`, because `assets/` and `data/` travel in
@@ -174,6 +181,19 @@ OAK_AURA=100000
 OAK_TUNED_AREA=1900000
 OAK_PAST_CAP=$((CAP_AREA + OAK_AURA))
 OAK_MAX_ATTEMPTS=60
+# The plant-boost patch: 80 blocks east of the oak patch (outside its
+# radius-30 area and radius-25 drain search), with its control sapling
+# another 100 blocks east. Four blooms in the sapling's own cell put a
+# single 600,000 spot there: radius-30 area 1,600,000, count 1, so
+# amount = ceil(1,600,000 / 50,000) = 32 and dist = 10.
+PLX=600
+PLY=200
+PLZ=40
+PCX=700
+PLANT_BOOST_COST=3500
+PLANT_BOOST_SPOT=600000
+PLANT_BOOST_AREA=1600000
+PLANT_MAX_POLLS=80
 # The chunk base every area read starts from, and what the bloom adds.
 DEFAULT_AURA=1000000
 BLOOM_AURA=150000
@@ -916,4 +936,86 @@ done
 expect "the generator limit remover is still below the oak generator" "$(block_name "$EX" $((EY - 1)) "$EZ")" "naturesaura:generator_limit_remover"
 echo "  area $AREA: with the generator limit remover below, a fancy oak grew on attempt $oak_attempts and generated its $OAK_AURA past the cap"
 
-echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, both carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all twelve carried items read back, all nine carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout"
+echo "== P: plant boost bonemeals the sapling on a rich spot for 3,500 aura a pass; the control sapling stays =="
+# Plant the control sapling first, while its chunk is loaded, then stand at
+# the plant patch and tune its spot with four blooms in the sapling's cell.
+ctl command "execute in minecraft:overworld run tp @s $((PCX - 2)).5 $PLY $PLZ.5" >/dev/null
+ctl wait 40
+ctl command "execute in minecraft:overworld run fill $((PCX - 10)) $((PLY - 1)) $((PLZ - 10)) $((PCX + 10)) $((PLY - 1)) $((PLZ + 10)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run fill $((PCX - 10)) $PLY $((PLZ - 10)) $((PCX + 10)) $((PLY + 12)) $((PLZ + 10)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run setblock $PCX $PLY $PLZ minecraft:oak_sapling" >/dev/null
+ctl wait 6 >/dev/null
+expect "the control sapling was planted" "$(block_name "$PCX" "$PLY" "$PLZ")" "minecraft:oak_sapling"
+echo "  control sapling block: $(ctl block "$PCX" "$PLY" "$PLZ")"
+ctl command "execute in minecraft:overworld run tp @s $((PLX - 2)).5 $PLY $PLZ.5" >/dev/null
+ctl wait 40
+ctl command "execute in minecraft:overworld run fill $((PLX - 10)) $((PLY - 1)) $((PLZ - 10)) $((PLX + 14)) $((PLY - 1)) $((PLZ + 10)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run fill $((PLX - 10)) $PLY $((PLZ - 10)) $((PLX + 14)) $((PLY + 12)) $((PLZ + 10)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+for i in 1 2 3 4; do
+    ctl command "execute in minecraft:overworld run setblock $PLX $PLY $PLZ minecraft:air" >/dev/null
+    ctl wait 6 >/dev/null
+    ctl command "execute in minecraft:overworld run setblock $PLX $PLY $PLZ naturesaura:aura_bloom" >/dev/null
+    ctl wait 30 >/dev/null
+    spot "$PLX" "$PLY" "$PLZ"
+    expect "the plant spot after bloom $i in its cell" "$SPOT" $((i * BLOOM_AURA))
+done
+aura "$PLX" "$PLY" "$PLZ" 30
+expect "the tuned plant radius-30 area" "$AREA" "$PLANT_BOOST_AREA"
+expect "the tuned plant radius-30 spot count" "$COUNT" 1
+# The sapling takes the bloom's cell (and its spot): the effect's own spot.
+ctl command "execute in minecraft:overworld run setblock $PLX $PLY $PLZ minecraft:oak_sapling" >/dev/null
+ctl wait 6 >/dev/null
+expect "the boosted sapling was planted" "$(block_name "$PLX" "$PLY" "$PLZ")" "minecraft:oak_sapling"
+echo "  boosted sapling block: $(ctl block "$PLX" "$PLY" "$PLZ")"
+spot "$PLX" "$PLY" "$PLZ"
+PLANT_SPOT0=$SPOT
+aura "$PLX" "$PLY" "$PLZ" 30
+PLANT_AREA0=$AREA
+expect "the plant spot count after planting the sapling" "$COUNT" 1
+# Poll one effect cadence at a time: every interval's area drop must be an
+# exact multiple of the 3,500 jar cost (0 when no pass fell in the interval),
+# until the sapling position holds oak log instead of a sapling.
+plant_polls=0
+plant_prev_area=$PLANT_AREA0
+while [ "$(block_name "$PLX" "$PLY" "$PLZ")" = "minecraft:oak_sapling" ] && [ "$plant_polls" -lt "$PLANT_MAX_POLLS" ]; do
+    ctl wait 25 >/dev/null
+    aura "$PLX" "$PLY" "$PLZ" 30
+    plant_drop=$((plant_prev_area - AREA))
+    [ "$plant_drop" -ge 0 ] || fail "the plant area rose by $((-plant_drop)) during plant boost"
+    [ $((plant_drop % PLANT_BOOST_COST)) -eq 0 ] || fail "the plant area dropped $plant_drop in one poll, not a multiple of the $PLANT_BOOST_COST jar cost"
+    echo "  poll $plant_polls: area $AREA (drop $plant_drop this poll), block $(block_name "$PLX" "$PLY" "$PLZ")"
+    plant_prev_area=$AREA
+    plant_polls=$((plant_polls + 1))
+done
+echo "  grown sapling block: $(ctl block "$PLX" "$PLY" "$PLZ")"
+if [ "$SELFTEST" = effect-plant ]; then
+    expect "the boosted sapling (selftest: must fail)" "$(block_name "$PLX" "$PLY" "$PLZ")" "minecraft:oak_sapling"
+else
+    expect "the boosted sapling grew into an oak log" "$(block_name "$PLX" "$PLY" "$PLZ")" "minecraft:oak_log"
+fi
+aura "$PLX" "$PLY" "$PLZ" 30
+plant_total_drop=$((PLANT_AREA0 - AREA))
+[ "$plant_total_drop" -gt 0 ] || fail "plant boost grew the sapling but charged no aura (area still $AREA)"
+[ $((plant_total_drop % PLANT_BOOST_COST)) -eq 0 ] || fail "the total plant-boost drain $plant_total_drop is not an exact multiple of the $PLANT_BOOST_COST jar cost"
+plant_charged=$((plant_total_drop / PLANT_BOOST_COST))
+# With the sapling gone there is no valid target left: further effect
+# seconds charge nothing.
+plant_area_grown=$AREA
+ctl wait 45 >/dev/null
+aura "$PLX" "$PLY" "$PLZ" 30
+expect "the plant area after growth, further effect seconds charge nothing" "$AREA" "$plant_area_grown"
+echo "  area $AREA: the boosted sapling grew into oak log after $plant_charged charged passes of exactly $PLANT_BOOST_COST (spot $PLANT_SPOT0 at planting, area $PLANT_AREA0 -> $plant_area_grown)"
+# The control: a sapling 100 blocks east at spot 0 was never in the drained
+# spot's radius-30 area or dist-10 scatter, and stays a sapling.
+ctl command "execute in minecraft:overworld run tp @s $((PCX - 2)).5 $PLY $PLZ.5" >/dev/null
+ctl wait 40
+expect "the control sapling stays a sapling" "$(block_name "$PCX" "$PLY" "$PLZ")" "minecraft:oak_sapling"
+echo "  control sapling block at the end: $(ctl block "$PCX" "$PLY" "$PLZ")"
+spot "$PCX" "$PLY" "$PLZ"
+expect "the control sapling's spot" "$SPOT" 0
+
+echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, both carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all twelve carried items read back, all nine carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling"

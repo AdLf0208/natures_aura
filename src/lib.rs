@@ -19,7 +19,10 @@
 //! the Nether, as upstream's `IAuraType` says), spends it on one of the three catalyst-free
 //! transmutations and puts the result in its one slot. The altar's click is a block Part
 //! (`use_item_on`/`use_without_item`), and the `/naturesaura` commands are the port's
-//! harness surface. The chunk aura store is a typed attachment on the chunk.
+//! harness surface; at a positive spot whose radius-30 area reaches 1,500,000 the
+//! plant-boost effect bonemeals plants near it through `LevelRef::bone_meal` and drains
+//! 3,500 aura per valid growth from the fullest spot in radius 25 (Overworld only).
+//! The chunk aura store is a typed attachment on the chunk.
 //!
 //! The numbers, and every rule that decides aura, live in [`runtime`], which has no
 //! `mod_api` type and is unit-tested by `cargo test` alone.
@@ -43,10 +46,11 @@ use runtime::{
     ALTAR_CHECK_TICKS, ALTAR_MAX_AURA, ALTAR_RADIUS, ALTAR_RECIPES, Altar, AltarPart,
     BLOOM_GENERATED_AURA, ChunkAura, DEFAULT_AURA, FLOWER_GENERATOR_TICKS, FlowerConsumed,
     GENERATE_RADIUS, GRASS_DIE_RADIUS, LEAVES_TAG, LEVEL_ADMINS, LOGS_TAG, MOSS_GENERATOR_AURA,
-    MOSS_GENERATOR_TICKS, OAK_GENERATOR_AURA, OakQueue, SMALL_FLOWERS_TAG, altar_complete,
-    altar_parts, altar_recipe, can_generate, flower_diminished, flower_targets, grass_die,
-    grass_die_replacement, grass_die_targets, is_sapling_block, may_inspect, moss_targets,
-    oak_generator_search, oak_replacement, recipe_at, transfer_is_complete,
+    MOSS_GENERATOR_TICKS, OAK_GENERATOR_AURA, OakQueue, PLANT_BOOST_COST, PLANT_BOOST_DRAIN_RADIUS,
+    PLANT_BOOST_RADIUS, SMALL_FLOWERS_TAG, altar_complete, altar_parts, altar_recipe, can_generate,
+    flower_diminished, flower_targets, grass_die, grass_die_replacement, grass_die_targets,
+    is_sapling_block, may_inspect, moss_targets, oak_generator_search, oak_replacement,
+    plant_boost, plant_boost_exempt, plant_boost_targets, recipe_at, transfer_is_complete,
 };
 
 /// The aura bloom (`BlockAuraBloom("aura_bloom", …)`).
@@ -811,17 +815,17 @@ const EFFECT_TICKS: u64 = 20;
 /// wider than the effect's own 75-block scatter and 50-block area radius.
 const EFFECT_CHUNKS: i32 = 8;
 
-/// One passing second: apply the grass-die effect at every drained spot the port
-/// can see. Upstream walks `LevelData.auraChunksWithSpots` and calls each
-/// effect's `update` per spot; here the spots live in chunk attachments and a
-/// loaded chunk is one a player keeps in memory.
-fn grass_die_second(host: &mut dyn ServerHost) {
+/// One passing second: apply the grass-die and plant-boost effects at every
+/// spot the port can see. Upstream walks `LevelData.auraChunksWithSpots` and
+/// calls each effect's `update` per spot; here the spots live in chunk
+/// attachments and a loaded chunk is one a player keeps in memory.
+fn effects_second(host: &mut dyn ServerHost) {
     let players = host.players().server_players();
     for level in host.levels().list_levels() {
         // `GrassDieEffect.appliesHere`: overworld or nether only.
-        if host.level("minecraft:overworld") != Some(level)
-            && host.level("minecraft:nether") != Some(level)
-        {
+        // `PlantBoostEffect.appliesHere`: overworld only.
+        let in_overworld = host.level("minecraft:overworld") == Some(level);
+        if !in_overworld && host.level("minecraft:nether") != Some(level) {
             continue;
         }
         let centers = players
@@ -842,6 +846,9 @@ fn grass_die_second(host: &mut dyn ServerHost) {
                     };
                     for (pos, amount) in store.spots().collect::<Vec<_>>() {
                         grass_die_at(host, level, pos, amount);
+                        if in_overworld {
+                            plant_boost_at(host, level, pos, amount);
+                        }
                     }
                 }
             }
@@ -881,6 +888,72 @@ fn grass_die_at(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], amoun
     }
 }
 
+/// Whether the block at `pos` is empty, for the `Helper.getClosestAirAboveGround` scan.
+fn block_is_empty(host: &dyn Host, level: LevelRef, pos: [i32; 3]) -> bool {
+    match level.block(host, pos) {
+        None => true,
+        Some(key) => matches!(
+            key.id(host).as_str(),
+            "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
+        ),
+    }
+}
+
+/// `Helper.getClosestAirAboveGround(level, raw, dist / 2).below()`: the first
+/// empty block whose below neighbour is not empty, scanning above then below
+/// (`i = 0..radius`), and the block under it — the plant a scatter point lands on.
+fn plant_pos_for(host: &dyn Host, level: LevelRef, raw: [i32; 3], dist: i32) -> [i32; 3] {
+    for i in 0..dist / 2 {
+        for candidate in [[raw[0], raw[1] + i, raw[2]], [raw[0], raw[1] - i, raw[2]]] {
+            let below = [candidate[0], candidate[1] - 1, candidate[2]];
+            if block_is_empty(host, level, candidate) && !block_is_empty(host, level, below) {
+                return below;
+            }
+        }
+    }
+    [raw[0], raw[1] - 1, raw[2]]
+}
+
+/// One spot's plant-boost pass (`PlantBoostEffect.update`). The threshold, the
+/// target choice and the exemption list live in [`runtime`]; this function only
+/// resolves plants, asks the pin's public `LevelRef::bone_meal` handle to grow
+/// one, and drains exactly [`PLANT_BOOST_COST`] from the fullest spot in radius
+/// [`PLANT_BOOST_DRAIN_RADIUS`] of it (the effect spot when none holds aura),
+/// as upstream does after a valid bonemeal target.
+fn plant_boost_at(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], amount: i32) {
+    let (sum, count) = area_spots(host, pos, PLANT_BOOST_RADIUS);
+    let area = DEFAULT_AURA.saturating_add(sum);
+    let Some(params) = plant_boost(amount, area, count as i32) else {
+        return;
+    };
+    let limit = i64::from(params.dist) * i64::from(params.dist);
+    // One bonemeal (and one 3,500 drain) per plant per pass: upstream's random
+    // attempts can re-hit a plant within a pass, but the port's deterministic
+    // scatter starting at the spot would always re-hit it — recorded deviation.
+    let mut seen: Vec<[i32; 3]> = Vec::new();
+    for raw in plant_boost_targets(pos, &params) {
+        let plant_pos = plant_pos_for(host, level, raw, params.dist);
+        let dx = i64::from(plant_pos[0]) - i64::from(pos[0]);
+        let dy = i64::from(plant_pos[1]) - i64::from(pos[1]);
+        let dz = i64::from(plant_pos[2]) - i64::from(pos[2]);
+        if dx * dx + dy * dy + dz * dz > limit || seen.contains(&plant_pos) {
+            continue;
+        }
+        seen.push(plant_pos);
+        let Some(block_key) = level.block(host, plant_pos) else {
+            continue;
+        };
+        if plant_boost_exempt(&block_key.id(host)) {
+            continue;
+        }
+        if !level.bone_meal(host, plant_pos) {
+            continue;
+        }
+        let drain_pos = highest_spot(host, plant_pos, PLANT_BOOST_DRAIN_RADIUS).unwrap_or(pos);
+        drain_at(host, drain_pos, PLANT_BOOST_COST);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The one impl Hooks
 // ---------------------------------------------------------------------------
@@ -904,7 +977,7 @@ impl Hooks for Mod {
         };
         let tick = self.tick.fetch_add(1, Ordering::Relaxed) + 1;
         if tick.is_multiple_of(EFFECT_TICKS) {
-            grass_die_second(host);
+            effects_second(host);
         }
     }
 

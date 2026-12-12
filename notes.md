@@ -1877,30 +1877,191 @@ bloom stays uncapped as upstream.
 
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
 
+## Slice — the plant-boost drain-spot effect (0.2.11, 2026-12-12)
+
+**Version 0.2.11.** Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** / mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, for 26.3. This slice re-measures and
+carries `PlantBoostEffect`, the family slice 3 recorded blocked on the hidden
+`level_bone_meal`. It was not published by this job; the orchestrator appends it
+to PR #1859.
+
+### Derivation first (evidence: `plantboost-derivation.log`)
+
+Re-measured at tag `41.10` (`70b93d37037f3559312834f0f42e824431090b64`) before any
+code, against the pin's own surface — not inherited from slice 3:
+
+- `PlantBoostEffect.calcValues`: fires only at a **positive** spot whose
+  radius-30 area aura is at least 1,500,000;
+  `amount = min(75, ceil(aura / 50000 / spotCount))` (refused at `<= 1`),
+  `dist = clamp(aura / 150000, 5, 35)`.
+- `update`: `amount/2 + random(amount/2)` attempts (inclusive loop), each a random
+  point within `dist` (halved on Y) resolved through
+  `Helper.getClosestAirAboveGround(level, pos, dist/2).below()`. A target must be a
+  `BonemealableBlock`, not in `EXCEPTIONS` (grass block, moss block, glow lichen,
+  small/big dripleaf and its stem, pink petals, azalea, flowering azalea), not a
+  `DoublePlantBlock` or `TallGrassBlock`, and must pass `isValidBonemealTarget`.
+  Then `performBonemeal`, and — reached on every valid target, throw or not — the
+  fullest spot within radius 25 of the plant (else the effect spot) is drained
+  exactly **3,500** aura. `appliesHere`: config on (default true) and Overworld only.
+- Pin verdict per piece: **nothing blocked.** `LevelRef::bone_meal(host, pos)` is a
+  public generated handle at this pin
+  (`generated/mod_api_generated_host.rs:2748`); its world `grow_crop` returns true
+  exactly for a valid target (the upstream drain point), then applies. The part
+  contrasts are recorded below.
+
+### Red, then green
+
+Red (tests only, `plantboost-red.log`, slot exit 101): `plant_boost`,
+`PlantBoost`, `plant_boost_attempts`, `plant_boost_targets`,
+`plant_boost_exempt` and the four constants did not exist (28 errors).
+Green: **43 passed** (39 before + the threshold with its 600,000-spot tune
+(amount 32, dist 10), the spot-count dilution to the `amount <= 1` refusal, the
+75/35 clamps, attempts = amount/2 + 1 with spot-first bounded targets, and the
+17-id exemption set against sapling/wheat/short-grass targets),
+`plantboost-green.log` and the post-glue `plantboost-lint.log`. One glue compile
+error on the way (`String` matched against `&str` in the air scan), fixed singly.
+
+### The change and its deviations
+
+- `src/runtime.rs`: `plant_boost`, `PlantBoost`, `plant_boost_attempts`,
+  `plant_boost_targets`, `plant_boost_exempt`, and the constants
+  (`PLANT_BOOST_RADIUS = 30`, `PLANT_BOOST_MIN_AURA = 1_500_000`,
+  `PLANT_BOOST_DRAIN_RADIUS = 25`, `PLANT_BOOST_COST = 3_500`).
+- `src/lib.rs`: the 20-tick second is now `effects_second` (grass death in
+  Overworld/Nether, plant boost in the Overworld only). `plant_boost_at` resolves
+  each scatter point through the `Helper.getClosestAirAboveGround` scan (air by
+  block id), dedupes plants per pass, skips exempt ids, calls
+  `level.bone_meal(host, plant_pos)`, and on `true` drains exactly 3,500 from
+  `highest_spot(plant, 25)` defaulting to the effect spot — the port already owned
+  both aura helpers.
+- Deviations, recorded: attempts take upstream's minimum count deterministically,
+  spot first (grass-die precedent); one bonemeal and drain per plant per pass
+  (upstream's random scatter can re-hit a plant — the port's spot-first scatter
+  would always); the pin's handle applies vanilla's `isBonemealSuccess` draw
+  (a sapling advances on 45% of attempts) where upstream calls `performBonemeal`
+  directly, and falls through to `growWaterPlant` where upstream only grows
+  `BonemealableBlock`s — the drain point (valid target) is identical either way;
+  the pin's handle fires vanilla level event 1505 in place of upstream's
+  `PLANT_BOOST` particles packet (moss/flower/oak particle precedent);
+  `plantBoostExceptions` config additions, the `plant_boost` effect powder and
+  the `isActiveHere` visualization are not ported (no config, powder item or
+  client surface in this port).
+
+### In-game proof (phase P, one run with A-O)
+
+Tuning used only existing surfaces: four blooms in the sapling's own cell
+(replaced between placements so each generates a fresh 150,000 at that spot)
+put a single 600,000 spot there — radius-30 area 1,600,000, count 1, so
+`amount = 32`, `dist = 10`. The sapling then takes the bloom's cell and spot.
+No screenshot claimed: the leg is `--offscreen` and asserts parsed values.
+
+```
+  boosted sapling block: {"block":"minecraft:oak_sapling","loaded":true,"pos":[600,200,40],"state":"minecraft:oak_sapling[stage=0]"}
+  Aura spot at 600, 200, 40: 600000
+  Nature's Aura at 600, 200, 40 (radius 30): area=1596500 base=1000000 spots=596500 count=1
+  Nature's Aura at 600, 200, 40 (radius 30): area=1589500 base=1000000 spots=589500 count=1
+  poll 0: area 1589500 (drop 7000 this poll), block minecraft:oak_sapling
+  Nature's Aura at 600, 200, 40 (radius 30): area=1586000 base=1000000 spots=586000 count=1
+  poll 1: area 1586000 (drop 3500 this poll), block minecraft:oak_log
+  grown sapling block: {"block":"minecraft:oak_log","loaded":true,"pos":[600,200,40],"state":"minecraft:oak_log[axis=y]"}
+  area 1582500: the boosted sapling grew into oak log after 4 charged passes of exactly 3500 (spot 600000 at planting, area 1596500 -> 1582500)
+  control sapling block at the end: {"block":"minecraft:oak_sapling","loaded":true,"pos":[700,200,40],"state":"minecraft:oak_sapling[stage=0]"}
+  Aura spot at 700, 200, 40: 0
+```
+
+One charged pass (3,500) fell between planting the sapling and the baseline
+readback, so the baseline area is 1,596,500 against the tuned 1,600,000; from
+there every poll's parsed drop is an exact multiple of the 3,500 jar cost
+(7,000, then 3,500), the total charged drain to growth is 14,000 = 4 passes, and
+the 45-tick stability wait after growth charges nothing (area stays
+1,582,500). The control sapling 100 blocks east reads
+`minecraft:oak_sapling[stage=0]` at spot 0 before and after. Fail-capable
+legs: `SELFTEST=effect-plant` inverts the grown assertion —
+`FAIL: the boosted sapling (selftest: must fail) is minecraft:oak_log,
+expected minecraft:oak_sapling` + `EXIT:1` (`e2e-selftest-effect-plant.log`);
+`SELFTEST=1` inverts the altar conservation to `EXIT:1`; the unmodded control
+leg shows `Unknown or incomplete command` / `Unknown block type
+'naturesaura:aura_bloom'`, then all phases pass modded in the same log,
+`EXIT:0`. Phases A-O (bloom, altar, recipes, items/blocks/loot, grass death,
+leaf tag, stone tag, moss M, flower N, oak O) stayed green in the same
+default run.
+
+### Ladder (all through `build-slot.sh`; `BUILD_LOCAL=1` only for the scoped `check`/`fits` step)
+
+`check`/`fits` ran local because the remote runner cannot verify the signed SDK
+channel (`HORIZON_SDK_BASE=ports/_shared/sdk/11cd443/channel`); every other cargo
+step was forwarded with `BUILD_LOCAL` unset. The e2e legs stayed **local through
+leased `--step e2e` runs** (the script names absolute local paths and launches
+`--offscreen`, so the runner keeps it on this box and says why).
+
+| Check | Result |
+|---|---|
+| `cargo test --offline` | **43 passed**, 0 failed, exit 0 (`plantboost-lint.log`) |
+| `cargo clippy --all-targets --offline -- -D warnings` | exit 0 (`plantboost-lint.log`) |
+| `cargo fmt --check` | clean, exit 0 (`plantboost-lint.log`, after three manual formatting fixes from its first diff) |
+| Package twice (`rm -f Cargo.lock && cargo horizon-mod build` x2 in one lease) | `cmp`-identical, exit 0 (`plantboost-build.log`) |
+| `cargo horizon-mod check naturesaura.hmod` (local) | `naturesaura 0.2.11 (native-mod, format native-1/11cd4438f.../e59da90..., for 26.3)`, 89382 bytes, sha256 `db7131576582d0efc1d3c8d74803b375d3058f8f5f4fe357717339e9ff535950`, exit 0 (`plantboost-check-fits.log`) |
+| `cargo horizon-mod fits naturesaura.hmod --build 11cd443` (local) | `11cd443  made for`, exit 0 (`plantboost-check-fits.log`) |
+| `verify-sdk-package.py naturesaura` | **1/1**, including package matches the tree (`plantboost-verify-package.log`) |
+| `data_shape.py` on tree and package | 11 recipe/loot files in the 26.3 dialect, exit 0 (`plantboost-data-shape.log`) |
+| Game build | `Compiling naturesaura (1 of 1)`, tag `native-11cd443-33dc0e7fd647` (`plantboost-launcher-build.log`) |
+| E2e default | phases A-P, `PASS:` + `EXIT:0` (`naturesaura-e2e/e2e-launcher.log`) |
+| Can fail | `SELFTEST=effect-plant` -> `FAIL: the boosted sapling (selftest: must fail) is minecraft:oak_log, expected minecraft:oak_sapling` + `EXIT:1`; `SELFTEST=1` -> conservation `FAIL` + `EXIT:1` |
+| Control | `CONTROL=1` -> `Unknown or incomplete command` / `Unknown block type` in the unmodded game, then all phases pass modded in the same log, `EXIT:0` |
+
+Evidence trap handled (moss/flower/oak precedent, re-verified this slice): a
+forwarded run's evidence pull-back can overwrite same-named canonical logs with
+stale remote copies. The `plantboost-*` logs are the cited evidence; the canonical
+`sdk-test.log`/`sdk-clippy.log`/`sdk-fmt.log` were restored from
+`plantboost-lint.log` after the last forwarded run, and the canonical e2e logs
+were re-read after every leg (both `--strict` gates below read them directly).
+
+### Coverage moved by this slice
+
+| Family | In 0.2.11 | Status | Proof |
+|---|---|---|---|
+| plant-boost effect (`PlantBoostEffect`) | positive-spot/radius-30 threshold, deterministic spot-first scatter with the Helper ground scan, exempt/double-plant gate, pin `bone_meal` handle, 3,500 drain from the fullest spot in radius 25, Overworld only | **tested** | 4 unit tests; phase P (sapling on a 600,000 spot grows to oak log, each poll's area drop an exact multiple of 3,500, no charge after growth, control sapling at spot 0 untouched); `SELFTEST=effect-plant` inverts the grown assertion |
+| slice-3 row "plant boost" | superseded: the handle is public at `11cd443` (see derivation) | **tested (was blocked)** | derivation log + phase P |
+| configured exceptions, effect powder, `PLANT_BOOST` particles, `isActiveHere` visualization | — | **not ported** | deviations above |
+| ore spawn, nether-grass branch of grass death | — | **blocked(no-carried-naturesaura-ore)** / **blocked(no-carried-naturesaura:nether_grass)** | unchanged from slice 5 |
+| everything from slices 1-5, leaf-tag, moss, flower and oak slices | unchanged code paths | **tested (unchanged)** | phases A-O green in the same default run; 43 unit tests green |
+
+### Delivery (0.2.11)
+
+`ports/naturesaura/naturesaura.hmod`: **89,382 B**, SHA-256
+`db7131576582d0efc1d3c8d74803b375d3058f8f5f4fe357717339e9ff535950`, 103
+entries, no packed `Cargo.lock`. Changelog for the PR append: at a positive
+drain spot whose radius-30 area reaches 1,500,000, plants near the spot are
+bonemealed in the Overworld and each valid growth drains exactly 3,500 aura
+from the fullest spot in radius 25 — through the pin's public
+`LevelRef::bone_meal` handle, which slice 3's pin did not expose. Proven in
+game in phase P (a sapling on a 600,000 spot, radius-30 area 1,600,000, grew
+to oak log with every poll's parsed area drop an exact multiple of 3,500 and
+no charge after growth, while the control sapling 100 blocks east at spot 0
+stayed a sapling), with a `SELFTEST=effect-plant` inversion.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
+
 ## Next slice
 
-- **Family:** the **plant-boost drain-spot effect**
-  (`chunk/effect/PlantBoostEffect`, from `FINDINGS.md` §3.1's remaining
-  `chunk/effect/*` families). Slice 3 recorded it blocked because
-  `level_bone_meal` sat on the hidden `LevelsBackendMut`; at this pin the
-  generated handle `LevelRef::bone_meal(host, pos)`
-  (`sdk/11cd443/crates/horizon-mod-vocab/generated/mod_api_generated_host.rs:2748`,
-  "apply bone meal to the block at pos as a dispenser does, with no player
-  and no item") is public, so the gate that stopped it needs re-measuring
-  before the brief, not repeating. Ore spawn and the nether-grass branch
-  stay `blocked(...)` from slice 5 (no carried ore / nether-grass block).
+- **Family:** the **nether-decay drain-spot effect**
+  (`chunk/effect/NetherDecayEffect`, from `FINDINGS.md` §3.1's remaining
+  `chunk/effect/*` families; slice 5 already measured it as all-vanilla:
+  glowstone to netherrack, nylium/netherrack to soul soil, soul soil to
+  soul sand, plus fire). Ore spawn and the nether-grass branch stay
+  `blocked(...)` from slice 5 (no carried ore / nether-grass block), and
+  the grass-die bush branch has no faithful target set at this pin.
 - **Why it fits:** `deep`-tier logic shape on infrastructure this port
-  already owns — the negative-spot driver (`grass_die_second`, every 20
-  ticks), the deterministic target set, and a block write through the
-  level handle. One pure rule plus one glue call beside the grass/leaf
-  branches; no new block, item, machine or API.
-- **In-game assertion:** re-read `PlantBoostEffect.calcValues`/`update` at
-  tag `41.10` first (its threshold, scatter and bonemeal target set), then
-  drain a spot (`/naturesaura drain … 2500000`, radius-50 area negative),
-  plant the effect's target block (e.g. a crop/sapling the effect accepts)
-  at the spot plus an undrained control of the same block 100 blocks
-  away, tick past one effect second, and assert via `ctl block` that the
-  drained target grew/changed exactly as upstream's `performBonemeal`
-  outcome while the control is untouched; `/naturesaura spot`/`aura`
-  prove the threshold crossing. A `SELFTEST=effect-plant` leg inverts the
-  drained outcome to `EXIT:1`. Phases A-O stay green in the same run.
+  already owns — the 20-tick `effects_second` driver, the deterministic
+  target set, and a block write through the level handle. It needs no
+  uncarried block, item or entity: every source and outcome id is vanilla.
+- **In-game assertion:** re-read `NetherDecayEffect.calcValues`/`update` at
+  tag `41.10` first (its threshold, scatter and exact block mapping), then
+  in the Nether drain a spot (`/naturesaura drain …`) until its area crosses
+  the effect's threshold, put its source block (e.g. glowstone) at the spot
+  plus the same block at an undrained control 100 blocks away, tick past
+  one effect second, and assert via `ctl block` that the drained source
+  became the artefact's outcome id while the control is untouched;
+  `/naturesaura spot`/`aura` prove the threshold crossing. A
+  `SELFTEST=effect-netherdecay` leg inverts the drained outcome to
+  `EXIT:1`. Phases A-P stay green in the same run.
