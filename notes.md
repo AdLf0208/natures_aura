@@ -2741,3 +2741,236 @@ Skills: superpowers/using-superpowers,writing-plans,test-driven-development,syst
   gate still fires — state the sequencing). A `SELFTEST=effect-breathless`
   leg inverts the inside-cow assertion to `EXIT:1`. Phases A-S stay green
   in the same run.
+
+## Slice — the breathless drain-spot effect (0.2.15, 2026-12-12)
+
+**Version 0.2.15.** Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** / mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, for 26.3. This slice carries
+`BreathlessEffect` and the `naturesaura:breathless` mob effect. It was not
+published by this job; the orchestrator appends it to PR #1859.
+
+### Derivation and gate first (evidence: `breathless-derivation.log`)
+
+`BreathlessEffect.java` (79 lines) and `PotionBreathless.java` re-read in full
+at tag `41.10` (`70b93d37037f3559312834f0f42e824431090b64`) before any code:
+
+- `calcValues`: `spot >= 0` refuses; radius-50 area aura `> 0` refuses (an
+  area of exactly 0 passes, then refuses on `dist`);
+  `dist = min(|area| / 50000, 75)` refused below 10;
+  `amp = min(floor(|area| / 2500000), 3)`; the box is
+  `new AABB(pos).inflate(dist)`.
+- `update`: every 100 ticks, each `LivingEntity` in the box gets
+  `MobEffectInstance(BREATHLESS, 300, amp)`. `appliesHere` is the
+  `breathlessEffect` config (default true; no config surface here, as every
+  landed effect slice). Registered sixth, between explosion and spread.
+- `PotionBreathless`: harmful, colour 0 (`ModRegistry.java:258`). Its tick
+  acts when `200 >> amplifier` divides the ticks left and a coin lands,
+  dealing 1 magic damage; its heal hook quarters a heal with chance
+  `(amp+1)/15`.
+
+Per-part gate verdicts at `11cd443` (fresh greps, in the derivation log):
+mob-effect content registration **present** (`data/<id>/horizon/mob_effect/
+<name>.json`, category + colour; the declaration supplies no tick behaviour
+or modifiers, which the two effect hooks carry); the public apply helper
+**present** (`LivingRef::add_effect` with an `ActiveEffect`, key from
+`Registrar::effect_key`; actuallyadditions/rootsclassic precedents); the
+in-mod read (`living_effects`/`living_effect`) **present**; the box scan
+(`LevelRef::entities_in` + `host.living`) **present**; the tick hooks
+(`should_apply_effect_tick_this_tick`, `apply_effect_tick` with queued
+`hurt("minecraft:magic", 1.0)`) **present**. Two parts are absent or shaped
+differently, recorded below: the heal-quartering branch is
+`blocked(no-living-heal-effect-read)` (`living_heal` receives only a
+`LoopContext` and the amount — no living/effect read), and the ctl readback
+surface is not `ctl entities`/`ctl state` (mob rows carry no effects;
+state effects are the local player's): the pin's mob save key is
+`active_effects`, and `/data get entity … active_effects` through
+`ctl command` reads a mob's effects back — probed in game with a
+command-given breathless (`[{duration: 194, show_icon: 1b, id:
+"naturesaura:breathless"}]`, amplifier omitted at 0) before phase T asserted
+on it.
+
+### Red, then green
+
+Red (tests only, `breathless-red.log`, slot exit 101): `breathless`,
+`Breathless`, `breathless_due`, `breathless_tick_mod`,
+`breathless_should_tick` and the constants did not exist (29 errors).
+Green: **65 passed** (62 before + the gate with its −2,500,000/−1,500,000
+tune (dist 30, amp 0), the sign refusals, the dist floor at −500,000, the
+amp steps and caps including `i32::MIN`, the 100-tick due gate, and the
+tick period table — 200/100/50/25/1, 0 at amplifier 8, and the preserved
+Java masked-shift quirk at 32 — with the coin rule), `breathless-lint.log`
+(one forwarded lease: fmt, clippy, test; exit 0 after three hand-applied
+rustfmt reflows).
+
+### The change and its deviations
+
+- `src/runtime.rs`: `breathless`, `Breathless`, `breathless_due`,
+  `breathless_tick_mod`, `breathless_should_tick`, and the constants
+  (`BREATHLESS_RADIUS = 50`, `BREATHLESS_DURATION = 300`,
+  `BREATHLESS_TICKS = 100`).
+- `src/lib.rs`: the effect key requested once at registration;
+  `breathless_at` in `effects_second` (due every fifth second, before
+  spread in registration order) inflates the spot's block box by `dist`
+  and gives every living entity in it 300 ticks through
+  `LivingRef::add_effect`; `should_apply_effect_tick_this_tick` answers
+  with the runtime rule for our effect only, and `apply_effect_tick`
+  queues 1 magic damage. Deviations, recorded: the 100-tick gate rides the
+  running-tick counter (balance precedent: period identical, phase
+  arbitrary); upstream's unseeded `Random` coin becomes a splitmix64
+  counter in the glue (the period rule is exact, the coin sequence is the
+  port's own); the amplifier's f32 floor becomes integer division (the
+  spread slice's exact-total precedent); the `breathlessEffect` config
+  gate and the `isActiveHere` editor visualization are not ported; the
+  heal-quartering branch is `blocked(no-living-heal-effect-read)` above.
+- `tools/assemble_content.py`: the `breathless` declaration (`harmful`,
+  colour 0 — `PotionBreathless`'s own) and its 18×18 icon carried from the
+  kept jar; the lang line was already carried (`breathless-carry.log`,
+  `data_shape.py` green on tree and package). Version bumped 0.2.14 to
+  0.2.15 in `horizon-mod.toml` and `Cargo.toml`, with the description
+  gaining the breathless sentences (the package was re-cut after that edit;
+  `src/` and content are byte-identical to the game-built tree).
+
+### Harness interactions (phases A-S stayed green by design)
+
+Two pre-existing harness races surfaced under the box's load and were fixed
+in the harness, without touching any asserted value: the `aura()`/`spot()`/
+`altar()` chat readers now snapshot the reply-line count and poll for a NEW
+occurrence (chat delivery lags its command by seconds when busy, and
+`ctl messages` lists newest first — the first-match read returned the
+previous identical command's line); and phase P's baseline is now the
+asserted tuned area (1,600,000) instead of a post-planting read, since
+charged passes can land between planting and the baseline (measured once:
+the sapling grew before the baseline read, leaving a zero drop to assert).
+Phase P in the delivered run: spot 600,000 at planting reads 596,500 after
+one charged pass inside the read, polls drop exactly 7,000/7,000/3,500 to
+1,582,500 as the sapling grows — the same exact multiples as before.
+
+### In-game proof (phase T, one run with A-S)
+
+Debt spot −2,500,000 at (1180, 200, 40), NoAI cows on the spot and 100
+blocks east at spot 0. Balance-proof by geometry: the nearest spot at or
+above balance's 100,000 floor is phase S's 400,000 control at x=1080,
+exactly 100 blocks west — outside balance's radius-80 reach — so no
+200-tick boundary moves the debt in the read window. Spread-proof by
+sequencing: spread fills the debt twice (−2,500,000 → −700,000, read back →
+−196,000) but every recipient sits within radius 50 of the spot, so the
+radius-50 area stays −1,500,000 and the gate (dist 30, amp 0, 300 ticks) is
+identical after both fills.
+
+```
+  ctl entities cows near the two cells: {"inside":1,"control":1}
+  Aura spot at 1180, 200, 40: -700000
+  Nature's Aura at 1180, 200, 40 (radius 50): area=-1500000 base=1000000 spots=-2500000 count=7
+  Aura spot at 1280, 200, 40: 0
+  data get entity cow at 1180,200,40: {"chat":["Cow has the following entity data: [{duration: 282, show_icon: 1b, id: \"naturesaura:breathless\"}]"],"ok":true}
+  poll 0: inside cow breathless amp=0 duration=282
+  data get entity cow at 1280,200,40: {"chat":["Found no elements matching active_effects"],"ok":true}
+  inside cow breathless amp 0 duration 282, control cow none: breathless applied 300 ticks at amp min(floor(|area|/2500000),3) inside the box inflated by dist=min(|area|/50000,75)=30, every 100 ticks, whatever spread's fills did to the spot itself
+```
+
+The inside cow's parsed amplifier is 0 (the save entry omits the key at 0,
+probed) and its duration stays in (200, 300] between 100-tick refreshes
+(282 at the first read). The control cow carries no `active_effects` at
+all. Fail-capable legs: `SELFTEST=effect-breathless` inverts the amplifier
+assertion — `FAIL: the inside cow's breathless amplifier (selftest: must
+fail) is 0, expected -1` + `EXIT:1` (`e2e-selftest-effect-breathless.log`);
+`SELFTEST=1` inverts the altar conservation to `EXIT:1`; `CONTROL=1` shows
+the unmodded game refusing `/naturesaura aura` (`Unknown or incomplete
+command`) and `naturesaura:aura_bloom` (`Unknown block type`), then phases
+A-T pass modded in the same log + `EXIT:0`. No screenshot claimed: the leg
+is `--offscreen` and asserts parsed values.
+
+### Ladder (all through `build-slot.sh`; `BUILD_LOCAL=1` only for the scoped `check`/`fits` step)
+
+`check`/`fits` ran local because the remote runner cannot verify the signed
+SDK channel (`HORIZON_SDK_BASE=ports/_shared/sdk/11cd443/channel`); every
+other cargo step was forwarded with `BUILD_LOCAL` unset. The e2e legs stayed
+**local through leased `--step e2e` runs** (the script names absolute local
+paths and launches `--offscreen`, so the runner keeps it on this box and
+says why). Job `breathless-na`.
+
+| Check | Result |
+|---|---|
+| `cargo test --offline` (red) | exit 101, 29 errors: the new breathless API did not exist (`breathless-red.log`) |
+| `cargo fmt --check` + clippy + test (green) | exit 0, **65 passed** (`breathless-lint.log`) |
+| Package twice (`rm -f Cargo.lock && cargo horizon-mod build` x2 in one lease) | `cmp`-identical, exit 0 (`breathless-build.log`) |
+| `cargo horizon-mod check naturesaura.hmod` (local) | `naturesaura 0.2.15 (native-mod, format native-1/11cd4438f.../e59da90..., for 26.3)`, 105685 bytes, sha256 `d4c49612cf4720dde30d6d648a2608ff5b93a7d953fe8435e80e78f944e31c38`, exit 0 (`breathless-check-fits.log`) |
+| `cargo horizon-mod fits naturesaura.hmod --build 11cd443` (local) | `11cd443  made for`, exit 0 (`breathless-check-fits.log`) |
+| `verify-sdk-package.py naturesaura` | **1/1**, including package matches the tree (`breathless-verify-package.log`) |
+| `data_shape.py` on tree and package | 11 recipe/loot files in the 26.3 dialect, exit 0 (`breathless-data-shape.log`) |
+| Game build | `Compiling naturesaura (1 of 1)`, tag `native-11cd443-d5de51e21d8c` (`breathless-launcher-build.log`) |
+| E2e default | phases A-T, `PASS:` + `EXIT:0` (`naturesaura-e2e/e2e-launcher.log`) |
+| Can fail | `SELFTEST=effect-breathless` → `FAIL: the inside cow's breathless amplifier (selftest: must fail) is 0, expected -1` + `EXIT:1`; `SELFTEST=1` → conservation `FAIL` + `EXIT:1` |
+| Control | `CONTROL=1` → unmodded game refuses `/naturesaura` and `naturesaura:aura_bloom`, then all phases pass modded in the same log, `EXIT:0` |
+
+Evidence trap handled (moss/flower/oak/plant-boost/nether-decay/balance/
+spread precedent, re-verified this slice): a forwarded run's evidence
+pull-back overwrote the canonical `sdk-test.log` with a stale remote copy.
+The `breathless-*` logs are the cited evidence; the canonical
+`sdk-test.log`/`sdk-clippy.log`/`sdk-fmt.log` were restored from
+`breathless-lint.log` after the last forwarded cargo run,
+`sdk-check-fits.log` from `breathless-check-fits.log`, and
+`verify-sdk-package.py` re-read 65 passed from the restored log. Canonical
+e2e logs in `naturesaura-e2e/` were re-read after every leg (both
+`--strict` gates below read them directly).
+
+### Coverage moved by this slice
+
+| Family | In 0.2.15 | Status | Proof |
+|---|---|---|---|
+| breathless effect (`BreathlessEffect`) | negative-spot/radius-50 gate (dist floor 10, cap 75), amp steps capped at 3, 100-tick cadence, inflated-box living scan, 300-tick application through `add_effect`, every dimension | **tested** | 3 unit tests; phase T (inside cow amp 0 / duration in (200, 300], control cow none, area −1,500,000 conserved under spread fills); `SELFTEST=effect-breathless` inverts the amplifier |
+| breathless mob effect (`naturesaura:breathless`, `PotionBreathless`) | carried declaration (harmful, colour 0) + icon + lang; tick rule (`200 >> amp` period, coin) through the two effect hooks, 1 magic damage queued | **tested** (tick rule unit-tested; damage itself not asserted in game — the coin makes it stochastic) | unit tests (period table incl. the masked-shift quirk, coin rule); phase T readback proves the registration |
+| breathless heal-quartering (`onHeal`) | — | **blocked(no-living-heal-effect-read)** | derivation log: `living_heal`'s context exposes no living/effect read |
+| harness chat-reader race (load) | snapshot-and-poll fresh-line reads in `aura()`/`spot()`/`altar()`; phase P baseline from the asserted tune | **tested (unchanged values)** | phases A-S green in the same default run under load |
+| everything from slices 1-5, leaf-tag, moss, flower, oak, plant-boost, nether-decay, balance and spread slices | unchanged code paths (plus the new due gate) | **tested (unchanged)** | phases A-S green in the same default run; 65 unit tests green |
+| standing blocks | — | **blocked(no-public-fire-helper)** / **blocked(no-faithful-bush-target-set)** / **blocked(no-carried-\*)** | unchanged; re-verified in the derivation log |
+
+### Delivery (0.2.15)
+
+`ports/naturesaura/naturesaura.hmod`: **105,685 B**, SHA-256
+`d4c49612cf4720dde30d6d648a2608ff5b93a7d953fe8435e80e78f944e31c38`, 105
+entries, no packed `Cargo.lock`. Changelog for the PR append: every 100
+ticks, at a negative drain spot whose radius-50 area is not positive, the
+breathless effect now gives every living entity in the spot's inflated box
+(reach |area|/50000 capped at 75, amplifier one per 2,500,000 of area debt
+capped at 3) 300 ticks of the carried `naturesaura:breathless` effect,
+which stings for 1 magic damage on its `200 >> amplifier` period ticks; its
+heal-quartering branch stays blocked on the missing effect read in the heal
+hook. Proven in game in phase T (inside cow amp 0, duration 282 of the
+(200, 300] refresh band, control cow 100 blocks east carrying none, the
+radius-50 area conserved at −1,500,000 through spread's two fills), with a
+`SELFTEST=effect-breathless` inversion.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
+
+## Next slice
+
+- **Family:** the **explosion drain-spot effect** (`chunk/effect/
+  ExplosionEffect`, from `FINDINGS.md` §3.1's remaining `chunk/effect/*`
+  families; skimmed at tag `41.10`: fires every 40 ticks when `spot < 0`
+  and the radius-85 area is at most −5,000,000, `strength =
+  min(|area|/5000000, 5)`, `dist = clamp(|area|/200000, 25, 100)`, a
+  gaussian-scattered surface position within `dist` explodes with
+  `BlockInteraction.DESTROY`; the random gate `chance = 140 −
+  |area|/200000` refuses unless `nextInt(chance) == 0` when `chance > 1`).
+  Re-read it fully at tag `41.10` before the brief.
+- **Why it fits:** `deep`-tier logic on owned infrastructure (threshold,
+  driver, scatter), gated first on two pin questions — a public explosion
+  helper a mod can call at a position, and a public heightmap/surface read.
+  Either absent is `blocked(<symbol>)` for that part. Anger (same box and
+  cadence as breathless, but `NeutralMob` class test + `setTarget`) queues
+  behind it on the same gate-first terms; replenishing/cache-recharge stay
+  blocked on uncarried container blocks, and the standing blocks
+  (`no-public-fire-helper`, `no-faithful-bush-target-set`, `no-carried-*`)
+  are untouched.
+- **In-game assertion:** drain a spot so the radius-85 area reaches
+  −28,000,000 (a lone −29,000,000 spot in empty ground, ≥200 blocks from
+  every other spot: `chance` 0 so the random gate always passes,
+  `strength` 5, `dist` 100; spread's two fills conserve the radius-85 area
+  since every recipient sits within 29 blocks), tick past one 40-tick
+  boundary, and assert via `ctl block` that floor cells within the blast's
+  reach of the surface position parsed from the explosion outcome are
+  destroyed while a control patch 200 blocks east is untouched;
+  `/naturesaura spot`/`aura` prove the threshold. A
+  `SELFTEST=effect-explosion` leg inverts the destroyed-cell assertion to
+  `EXIT:1`. Phases A-T stay green in the same run.

@@ -887,6 +887,91 @@ pub fn nether_decay_replacement(block: &str, in_nylium_tag: Option<bool>) -> Opt
 }
 
 // ---------------------------------------------------------------------------
+// Drain-spot passive effect: breathless (`BreathlessEffect` + `PotionBreathless`)
+// ---------------------------------------------------------------------------
+
+/// The radius the breathless effect measures the area over
+/// (`getAuraInArea(level, pos, 50)`).
+pub const BREATHLESS_RADIUS: i32 = 50;
+
+/// How long each application lasts (`new MobEffectInstance(BREATHLESS, 300, amp)`).
+pub const BREATHLESS_DURATION: i32 = 300;
+
+/// How often the effect re-applies (`level.getGameTime() % 100 != 0` returns).
+/// The port's effects driver is a running-tick counter, so the period is the
+/// same 100 ticks at an arbitrary phase (balance precedent).
+pub const BREATHLESS_TICKS: i64 = 100;
+
+/// The least inflated-box reach the effect fires at (`dist < 10` returns).
+pub const BREATHLESS_MIN_DIST: i32 = 10;
+
+/// The cap on the inflated-box reach (`Math.min(|aura| / 50000, 75)`).
+pub const BREATHLESS_MAX_DIST: i32 = 75;
+
+/// What one breathless pass derives from a spot (`BreathlessEffect.calcValues`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Breathless {
+    /// The amount the spot's block box is inflated by on every side (`dist`).
+    pub dist: i32,
+    /// The effect amplifier (`min(floor(|aura| / 2500000), 3)`).
+    pub amp: i32,
+}
+
+/// Whether a breathless pass fires, and with what reach and strength.
+///
+/// Upstream fires only at a *negative* spot whose radius-50 area aura is
+/// not positive (`aura > 0` returns; an area of exactly 0 then refuses on
+/// `dist`). `dist = min(|aura| / 50000, 75)` (Java integer division) must
+/// reach 10, and `amp` rises one per 2,500,000 of area debt, capped at 3.
+/// Upstream computes the amplifier through an f32 division; integer
+/// division is the intended floor (spread-slice defect precedent).
+#[must_use]
+pub fn breathless(spot: i32, area_aura: i32) -> Option<Breathless> {
+    if spot >= 0 || area_aura > 0 {
+        return None;
+    }
+    let magnitude = i64::from(area_aura.unsigned_abs());
+    let dist = (magnitude / 50_000).min(i64::from(BREATHLESS_MAX_DIST));
+    if dist < i64::from(BREATHLESS_MIN_DIST) {
+        return None;
+    }
+    let amp = (magnitude / 2_500_000).min(3);
+    Some(Breathless {
+        dist: dist as i32,
+        amp: amp as i32,
+    })
+}
+
+/// Whether the breathless pass is due on this tick (`gameTime % 100 == 0`).
+#[must_use]
+pub fn breathless_due(tick: i64) -> bool {
+    tick % BREATHLESS_TICKS == 0
+}
+
+/// The effect tick's period for an amplifier (`200 >> amplifier`).
+///
+/// Java masks the shift distance to five bits, so amplifiers 8..31 divide
+/// the period to 0 (the tick never acts) and 32 starts again at 200. That
+/// quirk is preserved: an amplifier that arrives here came from
+/// `addEffect`, which accepts 0..=255.
+#[must_use]
+pub fn breathless_tick_mod(amplifier: i32) -> i32 {
+    200_i32.wrapping_shr(amplifier.max(0) as u32)
+}
+
+/// Whether the breathless effect acts this tick
+/// (`PotionBreathless.shouldApplyEffectTickThisTick`): the period divides
+/// the ticks left and the drawn coin lands. Upstream draws an unseeded
+/// `Random` coin; the glue supplies an LCG coin (recorded deviation in
+/// `notes.md`), which leaves the period rule — the observable shape —
+/// exact.
+#[must_use]
+pub fn breathless_should_tick(duration: i32, amplifier: i32, coin: bool) -> bool {
+    let period = breathless_tick_mod(amplifier);
+    period > 0 && duration % period == 0 && coin
+}
+
+// ---------------------------------------------------------------------------
 // Drain-spot passive effect: balance (`BalanceEffect`)
 // ---------------------------------------------------------------------------
 
@@ -2738,6 +2823,90 @@ mod tests {
         assert_eq!(oak_generator_search(center, probe), Some([90, 200, 100]));
         let none_probe = |_pos: [i32; 3]| "minecraft:stone".to_owned();
         assert_eq!(oak_generator_search(center, none_probe), None);
+    }
+
+    #[test]
+    fn breathless_fires_only_below_zero_with_dist_and_amp_from_the_area() {
+        // Phase T's tune: spot -2,500,000, radius-50 area -1,500,000.
+        assert_eq!(
+            breathless(-2_500_000, -1_500_000),
+            Some(Breathless { dist: 30, amp: 0 })
+        );
+        // The gate is the spot's sign and the area's sign, nothing else: a
+        // shallow negative spot over a deep area still fires.
+        assert_eq!(
+            breathless(-1, -1_500_000),
+            Some(Breathless { dist: 30, amp: 0 })
+        );
+        for (spot, area) in [
+            (0, -1_500_000),
+            (100_000, -1_500_000),
+            (-2_500_000, 1),
+            (-2_500_000, 0),
+            (-2_500_000, -499_999),
+        ] {
+            assert_eq!(breathless(spot, area), None, "spot {spot}, area {area}");
+        }
+        // dist floor: |area| / 50000 reaches 10 exactly at -500,000.
+        assert_eq!(
+            breathless(-500_000, -500_000),
+            Some(Breathless { dist: 10, amp: 0 })
+        );
+        // amp steps each 2,500,000 of area debt; dist caps at 75 from 3,750,000.
+        assert_eq!(
+            breathless(-1, -2_500_000),
+            Some(Breathless { dist: 50, amp: 1 })
+        );
+        assert_eq!(
+            breathless(-1, -5_000_000),
+            Some(Breathless { dist: 75, amp: 2 })
+        );
+        assert_eq!(
+            breathless(-1, -7_500_000),
+            Some(Breathless { dist: 75, amp: 3 })
+        );
+        assert_eq!(
+            breathless(-1, i32::MIN),
+            Some(Breathless { dist: 75, amp: 3 })
+        );
+        assert_eq!(BREATHLESS_RADIUS, 50);
+        assert_eq!(BREATHLESS_DURATION, 300);
+        assert_eq!(BREATHLESS_TICKS, 100);
+    }
+
+    #[test]
+    fn breathless_is_due_every_hundred_ticks() {
+        for tick in [0_i64, 100, 200, 1_000] {
+            assert!(breathless_due(tick), "tick {tick}");
+        }
+        for tick in [1_i64, 20, 99, 101, 250] {
+            assert!(!breathless_due(tick), "tick {tick}");
+        }
+    }
+
+    #[test]
+    fn breathless_tick_acts_on_the_java_shifted_period_with_a_coin() {
+        // `200 >> amplifier` with Java's masked shift distance (preserved
+        // quirk: amplifier 32 shifts by 0 again, 8..31 divide to 0).
+        for (amplifier, period) in [
+            (0, 200),
+            (1, 100),
+            (2, 50),
+            (3, 25),
+            (7, 1),
+            (8, 0),
+            (32, 200),
+        ] {
+            assert_eq!(breathless_tick_mod(amplifier), period, "amp {amplifier}");
+        }
+        assert!(breathless_should_tick(200, 0, true));
+        assert!(!breathless_should_tick(200, 0, false));
+        assert!(!breathless_should_tick(199, 0, true));
+        assert!(breathless_should_tick(100, 1, true));
+        assert!(breathless_should_tick(25, 3, true));
+        assert!(!breathless_should_tick(26, 3, true));
+        assert!(!breathless_should_tick(200, 8, true));
+        assert!(breathless_should_tick(0, 0, true));
     }
 
     #[test]

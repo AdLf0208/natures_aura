@@ -25,8 +25,12 @@
 //! in the Nether, at a negative spot whose radius-50 area is negative, the
 //! nether-decay effect degrades glowstone to netherrack, nylium and netherrack
 //! to soul soil, and soul soil to soul sand (its fire branch has no public pin
-//! helper and is not ported); every 200 ticks the balance effect moves a
-//! fiftieth of any spot of at least 100,000 aura into the deepest indebted
+//! helper and is not ported); every 100 ticks, at a negative spot whose
+//! radius-50 area is not positive, the breathless effect gives every living
+//! entity in the inflated box (reach |area|/50000 capped at 75, amplifier
+//! one per 2,500,000 of area debt capped at 3) 300 ticks of breathlessness,
+//! which stings for 1 magic damage on its period ticks; every 200 ticks the
+//! balance effect moves a fiftieth of any spot of at least 100,000 aura into the deepest indebted
 //! spot in its radius, in every dimension, conserving the area's aura; and
 //! the spread effect moves 72% of any spot of at least 500,000 whose
 //! radius-25 area deviates by at least 1,000,000 toward the emptiest or
@@ -44,27 +48,30 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use mod_api::{
-    self, AttachmentCodec, AttachmentError, AttachmentType, BlockClick, BlockEntityEvent,
-    BlockEntityPart, BlockEntityTickEvent, BlockEntityTicksEvent, BlockGrowFeatureEvent, BlockKey,
-    BlockPart, BlockUpdateFlags, Command, CommandArgumentValue, CommandSource, Compound, Flow,
-    Hooks, Host, HostTransaction, InteractionResult, ItemKey, ItemPlace, ItemResource, ItemStack,
-    LevelDimension, LevelRandomHost, LevelRef, LevelSide, ModBlockEntityView, ModContainer,
-    RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ServerHost,
-    ServerTickEvent, ServerTickPhase, Tag, Text, UseItemOnEvent, UseWithoutItemEvent,
+    self, ActiveEffect, ApplyEffectTickEvent, AttachmentCodec, AttachmentError, AttachmentType,
+    BlockClick, BlockEntityEvent, BlockEntityPart, BlockEntityTickEvent, BlockEntityTicksEvent,
+    BlockGrowFeatureEvent, BlockKey, BlockPart, BlockUpdateFlags, Command, CommandArgumentValue,
+    CommandSource, Compound, EffectKey, Flow, Hooks, Host, HostTransaction, InteractionResult,
+    ItemKey, ItemPlace, ItemResource, ItemStack, LevelDimension, LevelRandomHost, LevelRef,
+    LevelSide, ModBlockEntityView, ModContainer, RegisterCommandsEvent, Registrar,
+    RegistrationContext, RunModCommandEvent, ServerHost, ServerTickEvent, ServerTickPhase,
+    ShouldApplyEffectTickThisTickEvent, Tag, Text, UseItemOnEvent, UseWithoutItemEvent,
 };
 use runtime::{
     ALTAR_CHECK_TICKS, ALTAR_MAX_AURA, ALTAR_RADIUS, ALTAR_RECIPES, Altar, AltarPart,
-    BLOOM_GENERATED_AURA, ChunkAura, DEFAULT_AURA, FLOWER_GENERATOR_TICKS, FlowerConsumed,
-    GENERATE_RADIUS, GRASS_DIE_RADIUS, LEAVES_TAG, LEVEL_ADMINS, LOGS_TAG, MOSS_GENERATOR_AURA,
-    MOSS_GENERATOR_TICKS, NETHER_DECAY_RADIUS, NYLIUM_TAG, OAK_GENERATOR_AURA, OakQueue,
-    PLANT_BOOST_COST, PLANT_BOOST_DRAIN_RADIUS, PLANT_BOOST_RADIUS, SMALL_FLOWERS_TAG,
-    SPREAD_AREA_RADIUS, SPREAD_MAX_INSTALLMENTS, SPREAD_TARGET_RADIUS, altar_complete, altar_parts,
-    altar_recipe, balance_amount, balance_due, balance_radius, balance_search_radius, can_generate,
-    flower_diminished, flower_targets, grass_die, grass_die_replacement, grass_die_targets,
-    is_sapling_block, may_inspect, moss_targets, nether_decay, nether_decay_replacement,
-    nether_decay_targets, oak_generator_search, oak_replacement, plant_boost, plant_boost_exempt,
-    plant_boost_targets, pos_as_long, pos_of_long, recipe_at, spread_choice, spread_fizzles,
-    spread_gate, spread_installment, spread_offsets, spread_origin_for, transfer_is_complete,
+    BLOOM_GENERATED_AURA, BREATHLESS_DURATION, BREATHLESS_RADIUS, ChunkAura, DEFAULT_AURA,
+    FLOWER_GENERATOR_TICKS, FlowerConsumed, GENERATE_RADIUS, GRASS_DIE_RADIUS, LEAVES_TAG,
+    LEVEL_ADMINS, LOGS_TAG, MOSS_GENERATOR_AURA, MOSS_GENERATOR_TICKS, NETHER_DECAY_RADIUS,
+    NYLIUM_TAG, OAK_GENERATOR_AURA, OakQueue, PLANT_BOOST_COST, PLANT_BOOST_DRAIN_RADIUS,
+    PLANT_BOOST_RADIUS, SMALL_FLOWERS_TAG, SPREAD_AREA_RADIUS, SPREAD_MAX_INSTALLMENTS,
+    SPREAD_TARGET_RADIUS, altar_complete, altar_parts, altar_recipe, balance_amount, balance_due,
+    balance_radius, balance_search_radius, breathless, breathless_due, breathless_should_tick,
+    can_generate, flower_diminished, flower_targets, grass_die, grass_die_replacement,
+    grass_die_targets, is_sapling_block, may_inspect, moss_targets, nether_decay,
+    nether_decay_replacement, nether_decay_targets, oak_generator_search, oak_replacement,
+    plant_boost, plant_boost_exempt, plant_boost_targets, pos_as_long, pos_of_long, recipe_at,
+    spread_choice, spread_fizzles, spread_gate, spread_installment, spread_offsets,
+    spread_origin_for, transfer_is_complete,
 };
 
 /// The aura bloom (`BlockAuraBloom("aura_bloom", …)`).
@@ -80,6 +87,9 @@ const OAK_GENERATOR: &str = "naturesaura:oak_generator";
 /// The generator limit remover (`BlockGeneratorLimitRemover`, the Creational
 /// Catalyst): only its presence directly below a generator is gameplay.
 const LIMIT_REMOVER: &str = "naturesaura:generator_limit_remover";
+/// The breathless mob effect (`ModPotions.BREATHLESS`, declared in content as
+/// harmful with colour 0; its tick behaviour is the two effect hooks below).
+const BREATHLESS_ID: &str = "naturesaura:breathless";
 
 /// The block entity types this mod declares, one per block, in its own namespace.
 const BLOOM_TYPE: &str = "aura_bloom";
@@ -114,6 +124,24 @@ static ALTAR_KEY: OnceLock<BlockKey> = OnceLock::new();
 /// `register` keeps this count equal to `ALTAR_RECIPES.len()`.
 const RECIPE_COUNT: usize = 3;
 static RECIPE_OUTPUTS: OnceLock<[ItemKey; RECIPE_COUNT]> = OnceLock::new();
+/// The breathless effect's key, requested once at registration: the tick
+/// hooks compare it per event instead of resolving the id each time.
+static BREATHLESS_KEY: OnceLock<EffectKey> = OnceLock::new();
+/// The coin upstream draws from an unseeded `Random` in
+/// `shouldApplyEffectTickThisTick`; the port advances a splitmix64 counter
+/// instead (a recorded deviation: the period rule is exact, the coin
+/// sequence is the port's own).
+static BREATHLESS_COIN: AtomicU64 = AtomicU64::new(0x2545_F491_4F6C_DD1D);
+
+/// One pseudo-random coin flip for the breathless effect tick.
+fn breathless_coin() -> bool {
+    let mut z = BREATHLESS_COIN
+        .fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed)
+        .wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (z ^ (z >> 31)) >> 63 == 1
+}
 
 // ---------------------------------------------------------------------------
 // The chunk aura store (a typed attachment)
@@ -870,20 +898,21 @@ const EFFECT_TICKS: u64 = 20;
 /// wider than the effect's own 75-block scatter and 50-block area radius.
 const EFFECT_CHUNKS: i32 = 8;
 
-/// One passing second: apply the grass-die, plant-boost, balance, spread and
-/// nether-decay effects at every spot the port can see, in the artefact's
-/// registration order, then the spot's fizzle-out check. Upstream walks
-/// `LevelData.auraChunksWithSpots` and calls each effect's `update` per spot;
-/// here the spots live in chunk attachments and a loaded chunk is one a
+/// One passing second: apply the grass-die, plant-boost, balance, breathless,
+/// spread and nether-decay effects at every spot the port can see, in the
+/// artefact's registration order, then the spot's fizzle-out check. Upstream
+/// walks `LevelData.auraChunksWithSpots` and calls each effect's `update` per
+/// spot; here the spots live in chunk attachments and a loaded chunk is one a
 /// player keeps in memory. `balance` is the 200-tick gate: only every tenth
-/// second passes it.
-fn effects_second(host: &mut dyn ServerHost, balance: bool) {
+/// second passes it. `breathless` is the 100-tick gate: every fifth second.
+fn effects_second(host: &mut dyn ServerHost, balance: bool, breathless_due_now: bool) {
     let players = host.players().server_players();
     for level in host.levels().list_levels() {
         // `GrassDieEffect.appliesHere`: overworld or nether only.
         // `PlantBoostEffect.appliesHere`: overworld only.
-        // `BalanceEffect.appliesHere` and `SpreadEffect.appliesHere`:
-        // unconditional — every dimension.
+        // `BalanceEffect.appliesHere`, `BreathlessEffect.appliesHere` (its
+        // config aside) and `SpreadEffect.appliesHere`: unconditional —
+        // every dimension.
         // `NetherDecayEffect.appliesHere`: nether only. The pin's Nether
         // dimension id is `minecraft:the_nether`, not `minecraft:nether`.
         let in_overworld = host.level("minecraft:overworld") == Some(level);
@@ -913,6 +942,9 @@ fn effects_second(host: &mut dyn ServerHost, balance: bool) {
                         }
                         if balance {
                             balance_at(host, pos);
+                        }
+                        if breathless_due_now {
+                            breathless_at(host, level, pos, amount);
                         }
                         // `SpreadEffect.appliesHere`: unconditional.
                         spread_at(host, level, pos);
@@ -1124,6 +1156,44 @@ fn spread_fizzle_at(host: &mut dyn ServerHost, pos: [i32; 3]) {
     }
 }
 
+/// One spot's breathless pass (`BreathlessEffect.update`), due every 100
+/// ticks in every dimension. The threshold, reach and amplifier live in
+/// [`runtime`]; this function inflates the spot block's box by `dist` on
+/// every side (upstream's `new AABB(pos).inflate(dist)`), scans the living
+/// entities whose bounds meet it, and gives each the effect for
+/// [`BREATHLESS_DURATION`] ticks through `LivingRef::add_effect` — the
+/// game's own `addEffect` path, past `canBeAffected` for mobs. The
+/// artefact's `breathlessEffect` config gate is not ported (no config
+/// surface here, as every landed effect slice).
+fn breathless_at(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], amount: i32) {
+    let Some(params) = breathless(amount, area_aura(host, pos, BREATHLESS_RADIUS)) else {
+        return;
+    };
+    let Some(key) = BREATHLESS_KEY.get().copied() else {
+        return;
+    };
+    let dist = f64::from(params.dist);
+    let min = [
+        f64::from(pos[0]) - dist,
+        f64::from(pos[1]) - dist,
+        f64::from(pos[2]) - dist,
+    ];
+    let max = [
+        f64::from(pos[0]) + 1.0 + dist,
+        f64::from(pos[1]) + 1.0 + dist,
+        f64::from(pos[2]) + 1.0 + dist,
+    ];
+    let Some(entities) = level.entities_in(host, min, max) else {
+        return;
+    };
+    let effect = ActiveEffect::new(key, BREATHLESS_DURATION, params.amp, false, true, true);
+    for entity in entities {
+        if let Some(living) = host.living(entity) {
+            let _ = living.add_effect(host, &effect);
+        }
+    }
+}
+
 /// One spot's plant-boost pass (`PlantBoostEffect.update`). The threshold, the
 /// target choice and the exemption list live in [`runtime`]; this function only
 /// resolves plants, asks the pin's public `LevelRef::bone_meal` handle to grow
@@ -1187,7 +1257,36 @@ impl Hooks for Mod {
         };
         let tick = self.tick.fetch_add(1, Ordering::Relaxed) + 1;
         if tick.is_multiple_of(EFFECT_TICKS) {
-            effects_second(host, balance_due(tick.cast_signed()));
+            effects_second(
+                host,
+                balance_due(tick.cast_signed()),
+                breathless_due(tick.cast_signed()),
+            );
+        }
+    }
+
+    /// `PotionBreathless.shouldApplyEffectTickThisTick`: the breathlessness
+    /// tick acts when the ticks left divide by `200 >> amplifier` and the
+    /// coin lands. The period and coin rules live in [`runtime`]; this hook
+    /// only answers for our own effect (vanilla's base answer is no, and
+    /// other mods' effects keep it).
+    fn should_apply_effect_tick_this_tick(
+        &self,
+        _host: &dyn Host,
+        event: &mut ShouldApplyEffectTickThisTickEvent,
+    ) {
+        if BREATHLESS_KEY.get() == Some(&event.effect) {
+            event.apply =
+                breathless_should_tick(event.tick_count, event.amplifier, breathless_coin());
+        }
+    }
+
+    /// `PotionBreathless.applyEffectTick`: one point of magic damage on the
+    /// holder, queued through the event's own hurt change (the game applies
+    /// it after the hook, as vanilla applies the hurt inside its tick).
+    fn apply_effect_tick(&self, _host: &dyn Host, event: &mut ApplyEffectTickEvent<'_>) {
+        if BREATHLESS_KEY.get() == Some(&event.effect) {
+            event.hurt("minecraft:magic", 1.0);
         }
     }
 
@@ -1252,6 +1351,7 @@ impl Hooks for Mod {
         let _ = RECIPE_OUTPUTS.set(array::from_fn(|index| {
             r.item_key(ALTAR_RECIPES[index].output)
         }));
+        let _ = BREATHLESS_KEY.set(r.effect_key(BREATHLESS_ID));
 
         let bloom_type = r.block_entity_type(BLOOM_TYPE).blocks(&[BLOOM]).build();
         let _ = r.block_entity_part(&bloom_type, BloomPart);

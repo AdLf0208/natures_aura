@@ -63,6 +63,8 @@ CARRIED = [
     f"assets/{MOD}/textures/block/oak_generator_bottom.png",
     f"assets/{MOD}/textures/block/oak_generator_top.png",
     *(f"assets/{MOD}/textures/item/{name}.png" for name in ITEMS),
+    # The breathless effect's icon (`PotionBreathless`'s sprite, 18x18).
+    f"assets/{MOD}/textures/mob_effect/breathless.png",
     f"assets/{MOD}/lang/en_us.json",
     *(f"data/{MOD}/tags/block/altar_{kind}.json" for kind in ("wood", "stone", "gold_brick", "fancy_brick")),
 ]
@@ -216,6 +218,15 @@ BLOCK_DECLARATIONS = {
 # The three plain materials (`ModItems`: `new ItemBase("infused_iron")` …).
 ITEM_DECLARATIONS = {name: {"template": "minecraft:iron_ingot"} for name in ITEMS}
 
+# The breathless mob effect (`PotionBreathless extends MobEffect` via
+# `PotionImpl("breathless", HARMFUL, 0)`): the content declaration carries its
+# category and colour; its tick behaviour is code (the two effect hooks in
+# `src/lib.rs`), as the declaration schema supplies neither tick behaviour
+# nor attribute modifiers.
+EFFECT_DECLARATIONS = {
+    "breathless": {"category": "harmful", "color": 0},
+}
+
 # Upstream's own item group (`itemGroup.naturesaura`), listing the slice's
 # items only.
 TAB = {
@@ -323,6 +334,8 @@ def main() -> None:
         write(f"data/{MOD}/horizon/block/{name}.json", declaration)
     for name, declaration in ITEM_DECLARATIONS.items():
         write(f"data/{MOD}/horizon/item/{name}.json", declaration)
+    for name, declaration in EFFECT_DECLARATIONS.items():
+        write(f"data/{MOD}/horizon/mob_effect/{name}.json", declaration)
     write(f"data/{MOD}/horizon/creative_tab/natures_aura.json", TAB)
     write("data/minecraft/tags/block/mineable/pickaxe.json", MINEABLE_PICKAXE)
     write("data/minecraft/tags/block/mineable/axe.json", MINEABLE_AXE)

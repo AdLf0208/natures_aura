@@ -168,7 +168,13 @@ the spot list, the altar's container, the slot's item).
   (`blocked(no-faithful-bush-target-set)`), the nether-decay fire branch has no
   public pin helper (`blocked(no-public-fire-helper)`), and ore spawn and the
   nether-grass branches stay blocked on uncarried blocks. The
-  replenishing, explosion, breathless, anger, animal, cache-recharge
+  breathless (0.2.15: every 100 ticks at a negative spot whose radius-50
+  area is not positive, living entities in the box inflated by
+  `min(|area|/50000, 75)` gain 300 ticks of `naturesaura:breathless` at
+  amplifier `min(floor(|area|/2500000), 3)`; the effect ticks 1 magic
+  damage on `200 >> amplifier` periods, its heal-quartering branch is
+  `blocked(no-living-heal-effect-read)`).
+  The replenishing, explosion, anger, animal, cache-recharge
   and nether-grass effects remain later slices.
 - **The other natural sources** (oak/moss/flower/potion/firework/chorus/animal
   generators), the **aura detector/timer**, the **aura containers for items**

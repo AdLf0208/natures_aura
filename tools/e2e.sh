@@ -78,6 +78,15 @@
 #       inside the read window (and the reads poll every few ticks, so the
 #       first changed read is the one-pass outcome).
 #       SELFTEST=effect-spread inverts the rich-spot assertion and must FAIL.
+#  T    the breathless drain-spot effect: at a -2,500,000 spot (radius-50
+#       area -1,500,000: dist 30, amp 0) the living cow inside the inflated
+#       box gains naturesaura:breathless (parsed amplifier 0, duration in
+#       (200, 300]) through `/data get entity … active_effects`, while the
+#       cow 100 blocks east at spot 0 carries none. Balance cannot reach
+#       the spot (nearest rich spot 100 west, outside radius 80); spread
+#       fills the debt twice but conserves the radius-50 area.
+#       SELFTEST=effect-breathless inverts the inside-cow assertion and
+#       must FAIL.
 #
 # The game is a launcher-built client that carries the flat `.hmod` (the SDK
 # format, 2026-11-18): no `--dev-mod`, because `assets/` and `data/` travel in
@@ -251,6 +260,21 @@ SPREAD_RICH_AFTER=$((SPREAD_RICH - SPREAD_MOVED))
 SPREAD_DOWN=144000
 SPREAD_SIDE=72000
 SPREAD_MAX_POLLS=40
+# The breathless patch: a -2,500,000 spot at BRX (radius-50 area -1,500,000,
+# so dist 30 and amp 0), with a NoAI cow on the spot and a control cow 100
+# blocks east at spot 0. Balance-proof by geometry: the nearest spot at or
+# above balance's 100,000 floor is phase S's 400,000 control at SCX=1080,
+# exactly 100 blocks west of BRX — outside balance's radius-80 reach, and
+# BRX's own spot is negative, so no 200-tick boundary can move the debt
+# inside the read window. Spread-proof by sequencing: spread fills the
+# debt twice (-2,500,000 -> -700,000 -> -196,000) but every recipient sits
+# within radius 50 of BRX, so the radius-50 area stays -1,500,000 and the
+# gate (dist 30, amp 0) is unchanged after both fills.
+BRX=1180
+BRY=200
+BRZ=40
+BRCX=1280
+BREATHLESS_MAX_POLLS=40
 # The nether-decay patch: in the Nether at negative x, so its chunk coords share
 # no radius-50 area with any Overworld spot above (all at x >= 150). One
 # -2,500,000 spot: radius-50 area -1,500,000, count 1, so the artefact's
@@ -360,13 +384,38 @@ arena() {
     [ "$(block_name "$AX" "$AY" "$AZ")" = "minecraft:air" ] || fail "the arena air above the floor is not air"
 }
 
+# Chat delivery lags its command by seconds when the box is busy, so a
+# fixed wait reads the previous identical command's reply line. The read
+# helpers snapshot the match count for their line's prefix BEFORE sending,
+# then poll until a NEW occurrence appears (or the poll budget runs out
+# and the newest line is taken — the window can slide under load, letting
+# a fresh identical reply replace the stale one without the count growing).
+# The poll budget is iterations, not ticks: delivery lags in wall time.
+# `ctl messages` lists newest first, so the freshest match is `head -1`.
+snap_count() { # snap_count PREFIX — occurrences in the chat window
+    ctl messages 40 | jq -r '.chat[]' | grep -c -F "$1" || true
+}
+wait_line() { # wait_line PREFIX BEFORE — the newest matching line
+    local pat=$1 before=$2 now msgs line="" tries=0
+    while [ "$tries" -lt 120 ]; do
+        ctl wait 2 >/dev/null
+        msgs=$(ctl messages 40 | jq -r '.chat[]')
+        line=$(grep -F "$pat" <<<"$msgs" | head -1 || true)
+        now=$(grep -c -F "$pat" <<<"$msgs" || true)
+        [ "$now" -gt "$before" ] && break
+        tries=$((tries + 1))
+    done
+    echo "$line"
+}
+
 # `/naturesaura aura X Y Z R`: the line, then AREA, BASE, SPOTS, COUNT.
 aura() { # aura X Y Z [R]
     local radius=${4:-20}
+    local pat="Nature's Aura at $1, $2, $3 (radius $radius):"
+    local before line
+    before=$(snap_count "$pat")
     say "naturesaura aura $1 $2 $3 $radius"
-    ctl wait 8 >/dev/null
-    local line
-    line=$(ctl messages 12 | jq -r '.chat[]' | grep -m1 "Nature's Aura at" || true)
+    line=$(wait_line "$pat" "$before")
     [ -n "$line" ] || fail "no /naturesaura aura reply"
     AREA=$(sed -n 's/.* area=\(-\{0,1\}[0-9]\{1,\}\).*/\1/p' <<<"$line")
     BASE=$(sed -n 's/.* base=\(-\{0,1\}[0-9]\{1,\}\).*/\1/p' <<<"$line")
@@ -378,10 +427,11 @@ aura() { # aura X Y Z [R]
 
 # `/naturesaura spot X Y Z`: SPOT.
 spot() { # spot X Y Z
+    local pat="Aura spot at $1, $2, $3:"
+    local before line
+    before=$(snap_count "$pat")
     say "naturesaura spot $1 $2 $3"
-    ctl wait 8 >/dev/null
-    local line
-    line=$(ctl messages 12 | jq -r '.chat[]' | grep -m1 'Aura spot at' || true)
+    line=$(wait_line "$pat" "$before")
     [ -n "$line" ] || fail "no /naturesaura spot reply"
     SPOT=$(sed -n 's/.*: \(-\{0,1\}[0-9]\{1,\}\)$/\1/p' <<<"$line")
     [ -n "$SPOT" ] || fail "the spot line did not parse: $line"
@@ -390,10 +440,11 @@ spot() { # spot X Y Z
 
 # `/naturesaura altar X Y Z`: COMPLETE, ALTAR_AURA, TIMER, RECIPE, SLOT, AREA.
 altar() { # altar X Y Z
+    local pat="Nature's Altar at $1, $2, $3:"
+    local before line
+    before=$(snap_count "$pat")
     say "naturesaura altar $1 $2 $3"
-    ctl wait 8 >/dev/null
-    local line
-    line=$(ctl messages 12 | jq -r '.chat[]' | grep -m1 "Nature's Altar at" || true)
+    line=$(wait_line "$pat" "$before")
     [ -n "$line" ] || fail "no /naturesaura altar reply"
     COMPLETE=$(sed -n 's/.* complete=\([0-9]\{1,\}\).*/\1/p' <<<"$line")
     ALTAR_AURA=$(sed -n 's/.* aura=\([0-9]\{1,\}\)\/[0-9]\{1,\}.*/\1/p' <<<"$line")
@@ -1111,8 +1162,14 @@ expect "the boosted sapling was planted" "$(block_name "$PLX" "$PLY" "$PLZ")" "m
 echo "  boosted sapling block: $(ctl block "$PLX" "$PLY" "$PLZ")"
 spot "$PLX" "$PLY" "$PLZ"
 PLANT_SPOT0=$SPOT
+# Baseline is the asserted tuned area, not a post-planting read: charged
+# passes can land between planting and any read taken after it (measured:
+# the sapling grew before the baseline read under load, leaving a zero
+# drop to assert). No pass can charge before the sapling exists — the
+# bloom in the cell is not a bonemeal target — so the tune above is the
+# last uncharged area.
+PLANT_AREA0=$PLANT_BOOST_AREA
 aura "$PLX" "$PLY" "$PLZ" 30
-PLANT_AREA0=$AREA
 expect "the plant spot count after planting the sapling" "$COUNT" 1
 # Poll one effect cadence at a time: every interval's area drop must be an
 # exact multiple of the 3,500 jar cost (0 when no pass fell in the interval),
@@ -1424,4 +1481,94 @@ spot "$SX" $((SY - 15)) "$SZ"
 expect "the down offset spot is stable after the spread pass" "$SPOT" "$SPREAD_DOWN"
 echo "  rich $SPREAD_RICH -> $SPREAD_RICH_AFTER, down $SPREAD_DOWN, up/north/south/west $SPREAD_SIDE each, east 0, partner $SPREAD_PARTNER, control $SPREAD_CONTROL, radius-25 area 2000000 conserved: spread moved exactly $SPREAD_MOVED (72% of the spot, perSide $SPREAD_SIDE) within one effect second toward the emptiest offsets, while the 400,000 control stayed below the floor untouched"
 
-echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, both carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all twelve carried items read back, all nine carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone, and balance moves exactly spot/50 from a rich spot into the deepest debt in its radius-80 area while conserving the area's aura and leaving a sub-100,000 control spot untouched, and spread moves exactly 72% (432,000) out of a 600,000 spot whose radius-25 area deviates by 1,000,000 into its offset spots within one effect second while conserving the radius-25 area and leaving a 400,000 control below its floor untouched"
+echo "== T: breathless gives the cow inside a drained spot's box the breathless effect at amp 0; the cow 100 blocks east gains none =="
+# Balance/spread-proof setup is derived in the constants block above: the
+# debt is 100 blocks from the nearest rich spot (outside balance's radius
+# 80), and spread's two fills conserve the radius-50 area, so the gate —
+# dist 30, amp 0, duration 300 — is the same at every poll. `ctl entities`
+# carries no mob effects and `ctl state` effects are the player's own, so
+# the parsed readback is `/data get entity … active_effects` (the pin's mob
+# save key) through `ctl command` — probed in game before asserting on it.
+# The NoAI rig is the campaign's cow precedent.
+effects_of() { # effects_of X Y Z — REPLY holds the /data get reply
+    # The pin's mob NBT carries effects under `active_effects` (its save
+    # shape), entries {id, amplifier, duration, …} — probed in game: a
+    # command-given breathless reads back there, not under ActiveEffects.
+    REPLY=$(ctl command "execute in minecraft:overworld run data get entity @e[type=minecraft:cow,x=$1,y=$2,z=$3,distance=..3,limit=1,sort=nearest] active_effects" 2>&1 || true)
+    echo "  data get entity cow at $1,$2,$3: $REPLY" >&2
+}
+breathless_of() { # breathless_of REPLY — BREATH_AMP/BREATH_DUR, empty when absent
+    # The entry carries its keys in save order ({duration, …, id}) and omits
+    # `amplifier` at 0 (probed), so capture the whole compound and read an
+    # absent amplifier as 0.
+    local entry
+    entry=$(grep -o '{[^}]*naturesaura:breathless[^}]*}' <<<"$1" | head -1 || true)
+    BREATH_AMP=""
+    BREATH_DUR=""
+    if [ -n "$entry" ]; then
+        BREATH_AMP=$(sed -n 's/.*amplifier: *\(-\{0,1\}[0-9]\{1,\}\).*/\1/p' <<<"$entry")
+        [ -n "$BREATH_AMP" ] || BREATH_AMP=0
+        BREATH_DUR=$(sed -n 's/.*duration: *\([0-9]\{1,\}\).*/\1/p' <<<"$entry")
+    fi
+}
+ctl command "execute in minecraft:overworld run tp @s $((BRX - 2)).5 $BRY $BRZ.5" >/dev/null
+ctl wait 40
+ctl command "execute in minecraft:overworld run fill $((BRX - 20)) $((BRY - 1)) $((BRZ - 20)) $((BRCX + 10)) $((BRY - 1)) $((BRZ + 20)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run fill $((BRX - 20)) $BRY $((BRZ - 20)) $((BRCX + 10)) $((BRY + 3)) $((BRZ + 20)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+for cell in "$BRX" "$BRCX"; do
+    ctl command "execute in minecraft:overworld run kill @e[type=minecraft:cow,x=$cell,y=$BRY,z=$BRZ,distance=..10]" >/dev/null
+done
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run summon minecraft:cow $BRX.5 $BRY $BRZ.5 {NoAI:1b,Silent:1b,PersistenceRequired:1b}" >/dev/null
+ctl command "execute in minecraft:overworld run summon minecraft:cow $BRCX.5 $BRY $BRZ.5 {NoAI:1b,Silent:1b,PersistenceRequired:1b}" >/dev/null
+ctl wait 20 >/dev/null
+COWS=$(ctl entities 220 minecraft:cow | jq -c --argjson bx "$BRX" --argjson cx "$BRCX" '[.entities[] | select(.type == "minecraft:cow")] | {inside: ([.[] | select(((.pos[0] - ($bx + 0.5)) | fabs) < 2 and ((.pos[2] - 40.5) | fabs) < 2)] | length), control: ([.[] | select(((.pos[0] - ($cx + 0.5)) | fabs) < 2 and ((.pos[2] - 40.5) | fabs) < 2)] | length)}')
+echo "  ctl entities cows near the two cells: $COWS" >&2
+expect "cows parsed within 2 blocks of the drained cell" "$(jq -r '.inside' <<<"$COWS")" 1
+expect "cows parsed within 2 blocks of the control cell" "$(jq -r '.control' <<<"$COWS")" 1
+say "naturesaura drain $BRX $BRY $BRZ 2500000"
+ctl wait 10 >/dev/null
+spot "$BRX" "$BRY" "$BRZ"
+case "$SPOT" in
+    -2500000 | -700000) ;;
+    *) fail "the drained spot read $SPOT, expected -2500000 (or -700000 after one spread fill inside the read)" ;;
+esac
+aura "$BRX" "$BRY" "$BRZ" 50
+expect "the radius-50 area at the drained spot (conserved under spread fills)" "$AREA" -1500000
+spot "$BRCX" "$BRY" "$BRZ"
+expect "the control cell's spot" "$SPOT" 0
+# Poll the inside cow: application lands on the next 100-tick boundary, so
+# the first read carrying the effect is within one boundary of the drain.
+breath_polls=0
+BREATH_AMP=""
+BREATH_DUR=""
+while [ "$breath_polls" -lt "$BREATHLESS_MAX_POLLS" ]; do
+    effects_of "$BRX" "$BRY" "$BRZ"
+    breathless_of "$REPLY"
+    if [ -n "$BREATH_AMP" ] && [ -n "$BREATH_DUR" ]; then
+        break
+    fi
+    ctl wait 5 >/dev/null
+    breath_polls=$((breath_polls + 1))
+done
+[ -n "$BREATH_AMP" ] && [ -n "$BREATH_DUR" ] || fail "the inside cow never gained breathlessness within $breath_polls polls: $REPLY"
+echo "  poll $breath_polls: inside cow breathless amp=$BREATH_AMP duration=$BREATH_DUR"
+if [ "$SELFTEST" = effect-breathless ]; then
+    expect "the inside cow's breathless amplifier (selftest: must fail)" "$BREATH_AMP" -1
+else
+    expect "the inside cow's breathless amplifier (floor(|area| / 2500000) at area -1,500,000)" "$BREATH_AMP" 0
+    { [ "$BREATH_DUR" -gt 200 ] && [ "$BREATH_DUR" -le 300 ]; } \
+        || fail "the inside cow's breathless duration is $BREATH_DUR, expected in (200, 300] (300 re-applied every 100 ticks)"
+fi
+BREATH_IN_AMP=$BREATH_AMP
+BREATH_IN_DUR=$BREATH_DUR
+effects_of "$BRCX" "$BRY" "$BRZ"
+breathless_of "$REPLY"
+[ -z "$BREATH_AMP" ] && [ -z "$BREATH_DUR" ] \
+    || fail "the control cow 100 blocks east gained breathlessness (amp $BREATH_AMP): $REPLY"
+echo "  control cow 100 blocks east carries no breathless effect: $REPLY"
+echo "  inside cow breathless amp $BREATH_IN_AMP duration $BREATH_IN_DUR, control cow none: breathless applied 300 ticks at amp min(floor(|area|/2500000),3) inside the box inflated by dist=min(|area|/50000,75)=30, every 100 ticks, whatever spread's fills did to the spot itself"
+
+echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, both carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all twelve carried items read back, all nine carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone, and balance moves exactly spot/50 from a rich spot into the deepest debt in its radius-80 area while conserving the area's aura and leaving a sub-100,000 control spot untouched, and spread moves exactly 72% (432,000) out of a 600,000 spot whose radius-25 area deviates by 1,000,000 into its offset spots within one effect second while conserving the radius-25 area and leaving a 400,000 control below its floor untouched, and breathless gives the cow inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) 300 ticks of naturesaura:breathless at amplifier 0 every 100 ticks while the cow 100 blocks east at spot 0 carries none"
