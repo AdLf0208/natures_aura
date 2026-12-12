@@ -155,9 +155,15 @@ the spot list, the altar's container, the slot's item).
 - **The other 33 altar recipes** (31 with a catalyst, 2 that produce an item with
   components): the catalyst blocks (`crushing_catalyst`, `conversion_catalyst`)
   and the item-component outputs are a later slice.
-- **The aura drain-spot passive effects** (`chunk/effect/*`: plant boost, grass
-  death, ore spawn, nether decay …): they change the world each second at every
-  drained spot and are a slice of their own.
+- **The aura drain-spot passive effects** (`chunk/effect/*`): carried so far are
+  grass death's grass and leaf branches (0.2.4/0.2.5, leaf tag at runtime in
+  0.2.7), plant boost (0.2.11) and nether decay's degrade branch (0.2.12). The
+  grass-die bush branch has no faithful target set at the pin
+  (`blocked(no-faithful-bush-target-set)`), the nether-decay fire branch has no
+  public pin helper (`blocked(no-public-fire-helper)`), and ore spawn and the
+  nether-grass branches stay blocked on uncarried blocks. The balance,
+  replenishing, spread, explosion, breathless, anger, animal, cache-recharge
+  and nether-grass effects remain later slices.
 - **The other natural sources** (oak/moss/flower/potion/firework/chorus/animal
   generators), the **aura detector/timer**, the **aura containers for items**
   (`aura_bottle`, `aura_cache`, `aura_trove`), the **RF converter**, the **tree

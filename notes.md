@@ -2065,3 +2065,213 @@ Skills: superpowers/using-superpowers,writing-plans,test-driven-development,syst
   `/naturesaura spot`/`aura` prove the threshold crossing. A
   `SELFTEST=effect-netherdecay` leg inverts the drained outcome to
   `EXIT:1`. Phases A-P stay green in the same run.
+
+## Slice — the nether-decay drain-spot effect (0.2.12, 2026-12-12)
+
+**Version 0.2.12.** Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** / mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, for 26.3. This slice carries
+`NetherDecayEffect`'s degrade branch in the Nether. It was not published by
+this job; the orchestrator appends it to PR #1859.
+
+### Derivation first (evidence: `netherdecay-derivation.log`)
+
+Re-read at tag `41.10` (`70b93d37037f3559312834f0f42e824431090b64`) before any
+code, thresholds and map included:
+
+- `calcValues`: `spot >= 0` refuses; radius-50 area aura (`1,000,000 + the spot
+  sum`, count = spot count) `>= 0` refuses;
+  `amount = min(300, ceil(|aura| / 50000 / spotCount))`, refused at `<= 1`;
+  `dist = clamp(|aura| / 50000, 5, 75)` — half the grass-die divisors, so it
+  reacts to half the debt. No aura is drained by a pass: the debt is the
+  trigger, not the price.
+- `update`: `amount/2 + random(amount/2)` down to 0 inclusive (between
+  `amount/2 + 1` and `amount` attempts), each a gaussian scatter within
+  `dist` (full on Y in the artefact; the port's precedents halve Y), skipped
+  beyond `dist` or in an unloaded chunk. Degrade branch, in order:
+  glowstone to netherrack; nylium-tag or netherrack to soul soil; soul soil
+  to soul sand. Then a fire branch at the same position.
+- `appliesHere`: the `netherDecayEffect` config (default true) and the Nether
+  aura type only. Cadence is `AuraChunk.update`'s once-a-second driver, the
+  port's 20-tick `effects_second`.
+
+Per-piece pin verdicts: the threshold, the degrade writes and the nylium tag
+test are all present at `11cd443` (the merged `minecraft:nylium` tag through
+`Host::block_in_tag`, as the leaf branch does). Two pieces are **blocked**,
+not silently approximated:
+
+- **Fire branch: `blocked(no-public-fire-helper)`.** A grep for
+  `fire_can_be_placed|fire_state|can_be_placed_at` over the whole 11cd443 SDK
+  returns nothing: the game crates carry `fire_can_be_placed_at` and
+  `fire_state_for`, but no public mod-facing handle exists at this pin
+  (contrast `bone_meal`, which unblocked plant boost). Reimplementing fire
+  survival and neighbour shaping in the mod would invent states. Note the
+  branch could never ignite a just-degraded block in the same attempt anyway:
+  `canBePlacedAt` needs air at the target. The level-event flashes (2001,
+  1009) are not fired either (grass-die precedent: write the block only).
+- **Grass-die bush branch: `blocked(no-faithful-bush-target-set)`** (explicit
+  verdict, re-read with this slice). `instanceof BushBlock` covers saplings,
+  crops, short grass, dead bush, every flower and double plant and every
+  modded subclass; no single 26.3 tag covers that class (`minecraft:flowers`
+  is flowers only), and the pin exposes no block-class test in a tick. Any id
+  set would be a different, narrower effect than the jar's. Ore spawn and the
+  nether-grass branch stay `blocked(no-carried-*)` from slice 5.
+
+One port defect found and fixed by this slice: the Nether legs compared
+`host.level("minecraft:nether")`, but the pin's Nether dimension id is
+`minecraft:the_nether` (its vanilla dimension-type table; `Game::level`
+matches the id exactly), so the Nether level was skipped by `effects_second`
+entirely and the altar never pulled aura there. Both sites now use
+`minecraft:the_nether`; grass death in the Nether and the altar's Nether
+pull are the same fix's beneficiaries.
+
+### Red, then green
+
+Red (tests only, `netherdecay-red.log`, slot exit 101): `nether_decay`,
+`NetherDecay`, `nether_decay_attempts`, `nether_decay_targets`,
+`nether_decay_replacement` and the constants did not exist (33 errors).
+Green: **47 passed** (43 before + the threshold with the -2,500,000 tune
+(amount 30, dist 30), the spot-count dilution to the `amount <= 1` refusal
+and the 300/75 and 5 clamps, attempts = amount/2 + 1 with spot-first bounded
+targets, and every row of the degrade map including the runtime nylium tag
+and the `None`-inert case), `netherdecay-green.log` and the post-glue
+`netherdecay-lint.log`. Two first-run failures were harness/test defects, not
+production: three fmt hunks in the new tests (fixed by hand), and one
+assertion using `abs_diff(400)` on the negative-x spot (the production
+target `[-400, 120, 40]` was the spot itself, correct).
+
+### The change and its deviations
+
+- `src/runtime.rs`: `nether_decay`, `NetherDecay`, `nether_decay_attempts`,
+  `nether_decay_targets`, `nether_decay_replacement`, and the constants
+  (`NETHER_DECAY_RADIUS = 50`, `NYLIUM_TAG = "minecraft:nylium"`).
+- `src/lib.rs`: `nether_decay_at` beside `grass_die_at`, called from
+  `effects_second` in the Nether only; the nylium test is the installed
+  game's merged tag. The dimension id fix above (`altar_pulls_here` and
+  `effects_second`).
+- Deviations, recorded: minimum attempts deterministically, spot first
+  (grass-die precedent), Y halved as both landed precedents do; the fire
+  branch and level-event flashes are blocked/not fired as above; the
+  `netherDecayEffect` config gate is not ported (no config surface in this
+  port, as every landed effect slice).
+
+### In-game proof (phase Q, one run with A-P)
+
+In the Nether at negative x (so no chunk coords share a radius-50 area with
+any Overworld spot), glowstone on the spot and the same glowstone 100 blocks
+east at spot 0, drained by 2,500,000. The leg polls every 5 ticks from just
+after the drain: passes fall every 20 ticks, so at most one pass lands
+between reads and the first changed read is the one-second outcome. A fixed
+45-tick wait was tried first and failed honestly (`is minecraft:soul_sand,
+expected minecraft:netherrack`) because the spot-first pass chains one step
+per second (glowstone, netherrack, soul soil, soul sand); the poll catches
+the first step, then polls to the terminal soul sand and waits 45 more
+ticks for stability.
+
+```
+  poll 0: drained block minecraft:glowstone, control minecraft:glowstone
+  poll 1: drained block minecraft:netherrack, control minecraft:glowstone
+  Aura spot at -400, 120, 40: -2500000
+  Nature's Aura at -400, 120, 40 (radius 50): area=-1500000 base=1000000 spots=-2500000 count=1
+  Aura spot at -300, 120, 40: 0
+  spot 0 (control), drained spot -2500000, area -1500000: the drained glowstone became netherrack on the first pass and reached terminal soul sand, while the undrained glowstone 100 blocks east stayed glowstone
+```
+
+Fail-capable legs: `SELFTEST=effect-netherdecay` inverts the first-pass
+assertion —
+`FAIL: the drained nether patch (selftest: must fail) is minecraft:netherrack,
+expected minecraft:glowstone` + `EXIT:1`
+(`e2e-selftest-effect-netherdecay.log`); `SELFTEST=1` inverts the altar
+conservation to `EXIT:1`; the unmodded control leg shows
+`Unknown or incomplete command` / `Unknown block type 'naturesaura:aura_bloom'`,
+then all phases pass modded in the same log, `EXIT:0`. Phases A-P (bloom,
+altar, recipes, items/blocks/loot, grass death, leaf tag, stone tag, moss M,
+flower N, oak O, plant boost P) stayed green in the same default run. No
+screenshot claimed: the leg is `--offscreen` and asserts parsed values.
+
+### Ladder (all through `build-slot.sh`; `BUILD_LOCAL=1` only for the scoped `check`/`fits` step)
+
+`check`/`fits` ran local because the remote runner cannot verify the signed
+SDK channel (`HORIZON_SDK_BASE=ports/_shared/sdk/11cd443/channel`); every
+other cargo step was forwarded with `BUILD_LOCAL` unset. The e2e legs stayed
+**local through leased `--step e2e` runs** (the script names absolute local
+paths and launches `--offscreen`, so the runner keeps it on this box and
+says why). Job `nether-na`.
+
+| Check | Result |
+|---|---|
+| `cargo test --offline` | **47 passed**, 0 failed, exit 0 (`netherdecay-lint.log`) |
+| `cargo clippy --all-targets --offline -- -D warnings` | exit 0 (`netherdecay-lint.log`) |
+| `cargo fmt --check` | clean, exit 0 (`netherdecay-lint.log`, after three manual formatting fixes from its first diff) |
+| Package twice (`rm -f Cargo.lock && cargo horizon-mod build` x2 in one lease) | `cmp`-identical, exit 0 (`netherdecay-build.log`) |
+| `cargo horizon-mod check naturesaura.hmod` (local) | `naturesaura 0.2.12 (native-mod, format native-1/11cd4438f.../e59da90..., for 26.3)`, 91687 bytes, sha256 `72fce33888068e49b93a61ef2c1ca02a9d3019e60692a69766a8ed81308a12b7`, exit 0 (`netherdecay-check-fits.log`) |
+| `cargo horizon-mod fits naturesaura.hmod --build 11cd443` (local) | `11cd443  made for`, exit 0 (`netherdecay-check-fits.log`) |
+| `verify-sdk-package.py naturesaura` | **1/1**, including package matches the tree (`netherdecay-verify-package.log`) |
+| `data_shape.py` on tree and package | 11 recipe/loot files in the 26.3 dialect, exit 0 (`netherdecay-data-shape.log`) |
+| Game build | `Compiling naturesaura (1 of 1)`, tag `native-11cd443-6e29c959ec09` (`netherdecay-launcher-build.log`) |
+| E2e default | phases A-Q, `PASS:` + `EXIT:0` (`naturesaura-e2e/e2e-launcher.log`) |
+| Can fail | `SELFTEST=effect-netherdecay` -> `FAIL: the drained nether patch (selftest: must fail) is minecraft:netherrack, expected minecraft:glowstone` + `EXIT:1`; `SELFTEST=1` -> conservation `FAIL` + `EXIT:1` |
+| Control | `CONTROL=1` -> `Unknown or incomplete command` / `Unknown block type` in the unmodded game, then all phases pass modded in the same log, `EXIT:0` |
+
+Evidence trap handled (moss/flower/oak/plant-boost precedent, re-verified
+this slice): a forwarded run's evidence pull-back overwrote the canonical
+`sdk-test.log` with a stale 26-test remote copy. The `netherdecay-*` logs are
+the cited evidence; the canonical `sdk-test.log`/`sdk-clippy.log`/
+`sdk-fmt.log` were restored from `netherdecay-lint.log` after the last
+forwarded run and re-verified (`verify-sdk-package.py` then reads
+`47 passed` from `sdk-test.log`), and the canonical e2e logs in
+`naturesaura-e2e/` were re-read after every leg (both `--strict` gates below
+read them directly).
+
+### Coverage moved by this slice
+
+| Family | In 0.2.12 | Status | Proof |
+|---|---|---|---|
+| nether-decay effect (`NetherDecayEffect`, degrade branch) | negative-spot/radius-50 threshold (50000 divisors), deterministic spot-first scatter, glowstone to netherrack, runtime-tagged nylium and netherrack to soul soil, soul soil to soul sand, Nether only | **tested** | 4 unit tests; phase Q (first pass glowstone to netherrack at spot -2,500,000 / area -1,500,000, chain to terminal soul sand, control glowstone at spot 0 untouched); `SELFTEST=effect-netherdecay` inverts the first-pass assertion |
+| nether-decay fire branch and level-event flashes | — | **blocked(no-public-fire-helper)** | derivation log: no fire handle in the 11cd443 SDK |
+| grass-die bush branch | — | **blocked(no-faithful-bush-target-set)** | derivation log: `BushBlock` spans crops/saplings/grass/flowers/modded subclasses, no single tag or class test at the pin |
+| ore spawn, nether-grass branch of grass death | — | **blocked(no-carried-naturesaura-ore)** / **blocked(no-carried-naturesaura:nether_grass)** | unchanged from slice 5 |
+| Nether dimension gating (existing port defect) | `minecraft:the_nether` at both sites (was `minecraft:nether`, which never matched) | **tested (fix)** | phase Q runs in the Nether at all only with the fix; derivation log cites the pin's dimension table |
+| everything from slices 1-5, leaf-tag, moss, flower, oak and plant-boost slices | unchanged code paths | **tested (unchanged)** | phases A-P green in the same default run; 47 unit tests green |
+
+### Delivery (0.2.12)
+
+`ports/naturesaura/naturesaura.hmod`: **91,687 B**, SHA-256
+`72fce33888068e49b93a61ef2c1ca02a9d3019e60692a69766a8ed81308a12b7`, 103
+entries, no packed `Cargo.lock`. Changelog for the PR append: in the Nether,
+at a negative drain spot whose radius-50 area is negative, nether decay now
+degrades glowstone to netherrack, nylium (through the installed game's
+merged tag) and netherrack to soul soil, and soul soil to soul sand, once a
+second, with no aura charged; its fire branch stays blocked on the missing
+public fire helper. The slice also fixes the port's Nether dimension id
+(`minecraft:the_nether`, was `minecraft:nether` at both gate sites), which
+had silently disabled every Nether leg. Proven in game in phase Q (first
+pass glowstone to netherrack at spot -2,500,000, area -1,500,000, chain to
+terminal soul sand, control glowstone 100 blocks east at spot 0 untouched),
+with a `SELFTEST=effect-netherdecay` inversion.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
+
+## Next slice
+
+- **Family:** the **balance drain-spot effect** (`chunk/effect/BalanceEffect`,
+  from `FINDINGS.md` §3.1's remaining `chunk/effect/*` families; skimmed at
+  tag `41.10` for this proposal: `appliesHere` is unconditional, `update`
+  returns below spot 100,000 and off the 200-tick cadence, takes
+  `searchRadius = min(45, spot / 10000)`, sums positive spots in that radius,
+  then stores `spot / 50` into the lowest spot within
+  `radius = min(80, positiveAura / 5000)` and drains the stored amount from
+  the effect spot). Re-read it fully at tag `41.10` before the brief.
+- **Why it fits:** `deep`-tier logic shape on owned infrastructure — pure spot
+  arithmetic over the port's existing `lowest_spot`/`drain_at`/`store_at`
+  helpers, no uncarried block, item or entity, no new API expected. The only
+  shape question is the 200-tick cadence against the 20-tick
+  `effects_second` driver (a seconds counter gate, no new hook).
+- **In-game assertion:** place a rich spot (a 600,000 spot from four blooms,
+  spot sum 600,000) and a poorer spot within its balance radius, tick past
+  the 200-tick cadence, and assert via `/naturesaura spot` that the rich
+  spot fell by exactly the stored amount (12,000 for a 600,000 spot, if the
+  lowest spot takes it whole) and the lowest spot rose by the same, with a
+  control spot below the 100,000 floor untouched; `/naturesaura aura` proves
+  the area sum is conserved by the transfer. A `SELFTEST=effect-balance`
+  leg inverts the transfer assertion to `EXIT:1`. Phases A-Q stay green in
+  the same run.

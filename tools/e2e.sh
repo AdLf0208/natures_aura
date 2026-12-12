@@ -57,6 +57,11 @@
 #       sapling has grown into an oak log and further passes charge nothing;
 #       a sapling 100 blocks away at spot 0 stays a sapling.
 #       SELFTEST=effect-plant inverts the grown assertion and must FAIL.
+#  Q    the nether-decay drain-spot effect, in the Nether: a negative spot
+#       whose radius-50 area is negative degrades the glowstone on that spot
+#       to netherrack within one effect second, while the same glowstone at
+#       an undrained spot 100 blocks away stays glowstone.
+#       SELFTEST=effect-netherdecay inverts the drained assertion and must FAIL.
 #
 # The game is a launcher-built client that carries the flat `.hmod` (the SDK
 # format, 2026-11-18): no `--dev-mod`, because `assets/` and `data/` travel in
@@ -194,6 +199,15 @@ PLANT_BOOST_COST=3500
 PLANT_BOOST_SPOT=600000
 PLANT_BOOST_AREA=1600000
 PLANT_MAX_POLLS=80
+# The nether-decay patch: in the Nether at negative x, so its chunk coords share
+# no radius-50 area with any Overworld spot above (all at x >= 150). One
+# -2,500,000 spot: radius-50 area -1,500,000, count 1, so the artefact's
+# nether-decay values are amount 30 and dist 30 (divisors 50,000, not grass
+# death's 100,000/75,000). The control glowstone is 100 blocks east at spot 0.
+NDX=-400
+NDY=120
+NDZ=40
+NDCX=-300
 # The chunk base every area read starts from, and what the bloom adds.
 DEFAULT_AURA=1000000
 BLOOM_AURA=150000
@@ -1018,4 +1032,80 @@ echo "  control sapling block at the end: $(ctl block "$PCX" "$PLY" "$PLZ")"
 spot "$PCX" "$PLY" "$PLZ"
 expect "the control sapling's spot" "$SPOT" 0
 
-echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, both carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all twelve carried items read back, all nine carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling"
+echo "== Q: nether decay degrades glowstone at a drained Nether spot to netherrack; the control glowstone stays =="
+# Stand in the Nether so its chunks stay loaded, lay the netherrack floor, then
+# put glowstone on the spot itself and on the undrained control.
+ctl command "execute in minecraft:the_nether run tp @s $NDX.5 $NDY $NDZ.5" >/dev/null
+ctl wait 40
+nd_loaded=false
+for _ in $(seq 1 120); do
+    ctl wait 5 >/dev/null
+    if [ "$(ctl block "$NDX" $((NDY - 1)) "$NDZ" | jq -r '.loaded // false')" = true ]; then
+        nd_loaded=true
+        break
+    fi
+done
+[ "$nd_loaded" = true ] || fail "the nether-decay chunk never loaded"
+ctl command "execute in minecraft:the_nether run fill $((NDX - 10)) $((NDY - 1)) $((NDZ - 10)) $((NDCX + 10)) $((NDY - 1)) $((NDZ + 10)) minecraft:netherrack" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:the_nether run fill $((NDX - 10)) $NDY $((NDZ - 10)) $((NDCX + 10)) $((NDY + 3)) $((NDZ + 10)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:the_nether run kill @e[type=!player]" >/dev/null
+ctl command "execute in minecraft:the_nether run tp @s $NDX.5 $NDY $NDZ.5" >/dev/null
+ctl wait 20
+[ "$(block_name "$NDX" $((NDY - 1)) "$NDZ")" = "minecraft:netherrack" ] || fail "the nether floor is not netherrack"
+[ "$(block_name "$NDX" "$NDY" "$NDZ")" = "minecraft:air" ] || fail "the nether air above the floor is not air"
+ctl command "execute in minecraft:the_nether run setblock $NDX $NDY $NDZ minecraft:glowstone" >/dev/null
+ctl command "execute in minecraft:the_nether run setblock $NDCX $NDY $NDZ minecraft:glowstone" >/dev/null
+ctl wait 6 >/dev/null
+expect "the drained nether patch was glowstone" "$(block_name "$NDX" "$NDY" "$NDZ")" "minecraft:glowstone"
+expect "the control nether patch was glowstone" "$(block_name "$NDCX" "$NDY" "$NDZ")" "minecraft:glowstone"
+spot "$NDX" "$NDY" "$NDZ"
+expect "the nether patch's spot before draining" "$SPOT" 0
+say "naturesaura drain $NDX $NDY $NDZ 2500000"
+ctl wait 4 >/dev/null
+# Poll one effect cadence at a time and catch the FIRST changed read: passes
+# fall every 20 ticks and polls every 5, so at most one pass lands between
+# reads and the first outcome is the artefact's one-second result (netherrack).
+# A fixed 45-tick wait instead lands 3 passes deep, by which the chain stands
+# at its terminal soul sand; the second poll loop below proves that chain too.
+nd_polls=0
+nd_first=""
+while [ "$nd_polls" -lt 12 ]; do
+    ctl wait 5 >/dev/null
+    nd_now=$(block_name "$NDX" "$NDY" "$NDZ")
+    echo "  poll $nd_polls: drained block $nd_now, control $(block_name "$NDCX" "$NDY" "$NDZ")"
+    if [ "$nd_now" != "minecraft:glowstone" ]; then
+        nd_first=$nd_now
+        break
+    fi
+    nd_polls=$((nd_polls + 1))
+done
+[ -n "$nd_first" ] || fail "the drained glowstone never degraded within $nd_polls polls"
+if [ "$SELFTEST" = effect-netherdecay ]; then
+    expect "the drained nether patch (selftest: must fail)" "$nd_first" "minecraft:glowstone"
+else
+    expect "the drained nether patch became netherrack on the first pass" "$nd_first" "minecraft:netherrack"
+fi
+spot "$NDX" "$NDY" "$NDZ"
+expect "the nether patch's spot" "$SPOT" -2500000
+aura "$NDX" "$NDY" "$NDZ" 50
+expect "the nether area crossed zero" "$AREA" -1500000
+# The chain continues on later passes (netherrack -> soul soil -> soul sand)
+# and soul sand is terminal: poll until the spot holds it, then stability.
+nd_polls=0
+while [ "$(block_name "$NDX" "$NDY" "$NDZ")" != "minecraft:soul_sand" ] && [ "$nd_polls" -lt 24 ]; do
+    ctl wait 5 >/dev/null
+    nd_polls=$((nd_polls + 1))
+done
+expect "the drained nether patch reached the chain's terminal soul sand" "$(block_name "$NDX" "$NDY" "$NDZ")" "minecraft:soul_sand"
+ctl wait 45 >/dev/null
+expect "the terminal soul sand is stable on further passes" "$(block_name "$NDX" "$NDY" "$NDZ")" "minecraft:soul_sand"
+spot "$NDX" "$NDY" "$NDZ"
+expect "the nether patch's spot after the effect" "$SPOT" -2500000
+expect "the undrained control glowstone stays glowstone" "$(block_name "$NDCX" "$NDY" "$NDZ")" "minecraft:glowstone"
+spot "$NDCX" "$NDY" "$NDZ"
+expect "the control nether patch's spot" "$SPOT" 0
+echo "  spot $SPOT (control), drained spot -2500000, area $AREA: the drained glowstone became netherrack on the first pass and reached terminal soul sand, while the undrained glowstone 100 blocks east stayed glowstone"
+
+echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, both carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all twelve carried items read back, all nine carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone"

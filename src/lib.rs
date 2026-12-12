@@ -21,7 +21,11 @@
 //! (`use_item_on`/`use_without_item`), and the `/naturesaura` commands are the port's
 //! harness surface; at a positive spot whose radius-30 area reaches 1,500,000 the
 //! plant-boost effect bonemeals plants near it through `LevelRef::bone_meal` and drains
-//! 3,500 aura per valid growth from the fullest spot in radius 25 (Overworld only).
+//! 3,500 aura per valid growth from the fullest spot in radius 25 (Overworld only);
+//! in the Nether, at a negative spot whose radius-50 area is negative, the
+//! nether-decay effect degrades glowstone to netherrack, nylium and netherrack
+//! to soul soil, and soul soil to soul sand (its fire branch has no public pin
+//! helper and is not ported).
 //! The chunk aura store is a typed attachment on the chunk.
 //!
 //! The numbers, and every rule that decides aura, live in [`runtime`], which has no
@@ -46,11 +50,13 @@ use runtime::{
     ALTAR_CHECK_TICKS, ALTAR_MAX_AURA, ALTAR_RADIUS, ALTAR_RECIPES, Altar, AltarPart,
     BLOOM_GENERATED_AURA, ChunkAura, DEFAULT_AURA, FLOWER_GENERATOR_TICKS, FlowerConsumed,
     GENERATE_RADIUS, GRASS_DIE_RADIUS, LEAVES_TAG, LEVEL_ADMINS, LOGS_TAG, MOSS_GENERATOR_AURA,
-    MOSS_GENERATOR_TICKS, OAK_GENERATOR_AURA, OakQueue, PLANT_BOOST_COST, PLANT_BOOST_DRAIN_RADIUS,
-    PLANT_BOOST_RADIUS, SMALL_FLOWERS_TAG, altar_complete, altar_parts, altar_recipe, can_generate,
-    flower_diminished, flower_targets, grass_die, grass_die_replacement, grass_die_targets,
-    is_sapling_block, may_inspect, moss_targets, oak_generator_search, oak_replacement,
-    plant_boost, plant_boost_exempt, plant_boost_targets, recipe_at, transfer_is_complete,
+    MOSS_GENERATOR_TICKS, NETHER_DECAY_RADIUS, NYLIUM_TAG, OAK_GENERATOR_AURA, OakQueue,
+    PLANT_BOOST_COST, PLANT_BOOST_DRAIN_RADIUS, PLANT_BOOST_RADIUS, SMALL_FLOWERS_TAG,
+    altar_complete, altar_parts, altar_recipe, can_generate, flower_diminished, flower_targets,
+    grass_die, grass_die_replacement, grass_die_targets, is_sapling_block, may_inspect,
+    moss_targets, nether_decay, nether_decay_replacement, nether_decay_targets,
+    oak_generator_search, oak_replacement, plant_boost, plant_boost_exempt, plant_boost_targets,
+    recipe_at, transfer_is_complete,
 };
 
 /// The aura bloom (`BlockAuraBloom("aura_bloom", …)`).
@@ -294,8 +300,11 @@ fn generate_aura(host: &mut dyn ServerHost, pos: [i32; 3], amount: i32) {
 /// Whether the altar may pull aura here: upstream pulls only when the level's aura type is
 /// the overworld's or the nether's (`IAuraType.forLevel`).
 fn altar_pulls_here(host: &dyn Host, level: LevelRef) -> bool {
+    // The pin's Nether dimension id is `minecraft:the_nether` (its vanilla
+    // dimension-type table); `minecraft:nether` never matched a level, which
+    // left every Nether leg of this port dead until the nether-decay slice.
     host.level("minecraft:overworld") == Some(level)
-        || host.level("minecraft:nether") == Some(level)
+        || host.level("minecraft:the_nether") == Some(level)
 }
 
 // ---------------------------------------------------------------------------
@@ -815,17 +824,21 @@ const EFFECT_TICKS: u64 = 20;
 /// wider than the effect's own 75-block scatter and 50-block area radius.
 const EFFECT_CHUNKS: i32 = 8;
 
-/// One passing second: apply the grass-die and plant-boost effects at every
-/// spot the port can see. Upstream walks `LevelData.auraChunksWithSpots` and
-/// calls each effect's `update` per spot; here the spots live in chunk
-/// attachments and a loaded chunk is one a player keeps in memory.
+/// One passing second: apply the grass-die, plant-boost and nether-decay
+/// effects at every spot the port can see. Upstream walks
+/// `LevelData.auraChunksWithSpots` and calls each effect's `update` per spot;
+/// here the spots live in chunk attachments and a loaded chunk is one a
+/// player keeps in memory.
 fn effects_second(host: &mut dyn ServerHost) {
     let players = host.players().server_players();
     for level in host.levels().list_levels() {
         // `GrassDieEffect.appliesHere`: overworld or nether only.
         // `PlantBoostEffect.appliesHere`: overworld only.
+        // `NetherDecayEffect.appliesHere`: nether only. The pin's Nether
+        // dimension id is `minecraft:the_nether`, not `minecraft:nether`.
         let in_overworld = host.level("minecraft:overworld") == Some(level);
-        if !in_overworld && host.level("minecraft:nether") != Some(level) {
+        let in_nether = host.level("minecraft:the_nether") == Some(level);
+        if !in_overworld && !in_nether {
             continue;
         }
         let centers = players
@@ -848,6 +861,9 @@ fn effects_second(host: &mut dyn ServerHost) {
                         grass_die_at(host, level, pos, amount);
                         if in_overworld {
                             plant_boost_at(host, level, pos, amount);
+                        }
+                        if in_nether {
+                            nether_decay_at(host, level, pos, amount);
                         }
                     }
                 }
@@ -874,6 +890,43 @@ fn grass_die_at(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], amoun
         // the leaf branch in the runtime rule.
         let in_leaves_tag = host.block_in_tag(block_key, LEAVES_TAG);
         let Some(replacement) = grass_die_replacement(&id, in_leaves_tag) else {
+            continue;
+        };
+        let Some(state) = host.block_state_id(replacement) else {
+            continue;
+        };
+        let _ = level.set_block(
+            host,
+            target,
+            state,
+            BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS,
+        );
+    }
+}
+
+/// One spot's nether-decay pass (`NetherDecayEffect.update`'s degrade branch).
+/// The threshold, the target choice and the block mapping live in [`runtime`];
+/// this function only reads and writes blocks. The artefact's fire branch is
+/// not ported: the pin exposes no public `canBePlacedAt`/`getState` fire
+/// helper to mods (`blocked(no-public-fire-helper)` in `notes.md`), and a
+/// just-degraded solid block could not be ignited in the same attempt anyway
+/// because fire placement needs air at the target. No aura is drained: the
+/// effect spends nothing, upstream and here.
+fn nether_decay_at(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], amount: i32) {
+    let (sum, count) = area_spots(host, pos, NETHER_DECAY_RADIUS);
+    let area = DEFAULT_AURA.saturating_add(sum);
+    let Some(params) = nether_decay(amount, area, count as i32) else {
+        return;
+    };
+    for target in nether_decay_targets(pos, &params) {
+        let Some(block_key) = level.block(host, target) else {
+            continue;
+        };
+        let id = block_key.id(host);
+        // The installed game's merged nylium tag, as the leaves branch does;
+        // None before tags load is inert for the nylium branch in the rule.
+        let in_nylium_tag = host.block_in_tag(block_key, NYLIUM_TAG);
+        let Some(replacement) = nether_decay_replacement(&id, in_nylium_tag) else {
             continue;
         };
         let Some(state) = host.block_state_id(replacement) else {

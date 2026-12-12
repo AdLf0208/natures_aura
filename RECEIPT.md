@@ -1,11 +1,11 @@
-# Package receipt — naturesaura 0.2.11
+# Package receipt — naturesaura 0.2.12
 
 | field | value |
 |---|---|
-| version | `0.2.11` |
+| version | `0.2.12` |
 | file | `naturesaura.hmod` |
-| bytes | 89,382 |
-| sha256 | `db7131576582d0efc1d3c8d74803b375d3058f8f5f4fe357717339e9ff535950` |
+| bytes | 91,687 |
+| sha256 | `72fce33888068e49b93a61ef2c1ca02a9d3019e60692a69766a8ed81308a12b7` |
 | source | this tag — the tree here is the source that produced the archive |
 | game | 26.3 |
 | horizon | `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` |

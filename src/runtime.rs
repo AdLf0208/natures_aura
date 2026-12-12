@@ -729,6 +729,111 @@ pub fn plant_boost_exempt(block: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// Drain-spot passive effect: nether decay (`NetherDecayEffect`)
+// ---------------------------------------------------------------------------
+
+/// The radius the nether-decay effect measures the area over
+/// (`getAuraAndSpotAmountInArea(level, pos, 50)`).
+pub const NETHER_DECAY_RADIUS: i32 = 50;
+
+/// The block tag the nylium branch reads at runtime (`minecraft:nylium`).
+pub const NYLIUM_TAG: &str = "minecraft:nylium";
+
+/// What one nether-decay pass derives from a spot (`NetherDecayEffect.calcValues`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NetherDecay {
+    /// The ceiling of the per-pass attempt count (`amount`).
+    pub amount: i32,
+    /// The scatter radius, clamped to 5..=75 (`dist`).
+    pub dist: i32,
+}
+
+/// Whether a drained Nether spot's decay effect fires, and with what reach.
+///
+/// Upstream fires only at a *negative* spot whose radius-50 area aura
+/// (`1_000_000 + the spot sum`) is also negative, and only when
+/// `amount = min(300, ceil(|aura| / 50000 / spotCount))` exceeds 1 — half the
+/// grass-die divisors, so it reacts to half the debt. `dist` is
+/// `clamp(|aura| / 50000, 5, 75)` (Java integer division). Unlike plant boost,
+/// a pass drains no aura: the spot's debt is the trigger, not the price.
+#[must_use]
+pub fn nether_decay(spot: i32, area_aura: i32, spot_count: i32) -> Option<NetherDecay> {
+    if spot >= 0 || spot_count <= 0 || area_aura >= 0 {
+        return None;
+    }
+    let magnitude = i64::from(area_aura.unsigned_abs());
+    // `Mth.ceil(abs(aura) / 50000F / spotCount)` — one division, so the rounding
+    // is on the whole quotient, not on `abs(aura) / 50000` first.
+    let denominator = 50_000_i64 * i64::from(spot_count);
+    let amount = ((magnitude + denominator - 1) / denominator).min(300);
+    if amount <= 1 {
+        return None;
+    }
+    // `Mth.clamp(abs(aura) / 50000, 5, 75)` — Java's integer division.
+    let dist = (magnitude / 50_000).clamp(5, 75);
+    Some(NetherDecay {
+        amount: amount as i32,
+        dist: dist as i32,
+    })
+}
+
+/// How many targets one pass tries. Upstream's inclusive loop starts at
+/// `amount / 2 + random(amount / 2)` down to 0, so between `amount / 2 + 1`
+/// and `amount` attempts; the port takes the minimum, deterministically.
+#[must_use]
+pub fn nether_decay_attempts(params: &NetherDecay) -> i32 {
+    params.amount / 2 + 1
+}
+
+/// Where one nether-decay pass looks: the spot itself first, then
+/// `attempts - 1` positions scattered within `dist` (halved on Y, as the
+/// grass-die and plant-boost precedents do; upstream scatters by a full
+/// gaussian on every axis, which can miss the driving spot entirely).
+#[must_use]
+pub fn nether_decay_targets(pos: [i32; 3], params: &NetherDecay) -> Vec<[i32; 3]> {
+    let attempts = nether_decay_attempts(params).max(1);
+    let mut targets = Vec::with_capacity(attempts as usize);
+    targets.push(pos);
+    let mut seed = (pos[0] as u64 & 0xffff_ffff)
+        ^ ((pos[1] as u64 & 0xffff) << 32)
+        ^ ((pos[2] as u64 & 0xffff) << 48)
+        ^ 0x9e37_79b9_7f4a_7c15
+        ^ 0x51ab_3c9d_27e4_f08a
+        ^ 0x6d2b_79f5_8a3c_e1d7;
+    let (span, yspan) = (params.dist.max(1), (params.dist / 2).max(1));
+    for _ in 1..attempts {
+        let x = pos[0] + (next_offset(&mut seed) % (2 * span as u64 + 1)) as i32 - span;
+        let y = pos[1] + (next_offset(&mut seed) % (2 * yspan as u64 + 1)) as i32 - yspan;
+        let z = pos[2] + (next_offset(&mut seed) % (2 * span as u64 + 1)) as i32 - span;
+        targets.push([x, y, z]);
+    }
+    targets
+}
+
+/// What a nether-decay pass replaces a block with (`NetherDecayEffect.update`'s
+/// degrade branch, in branch order).
+///
+/// Nylium is the installed game's merged `minecraft:nylium` tag (the glue
+/// passes `Host::block_in_tag`'s answer), so a datapack or mod nylium in the
+/// tag decays and one the tag removed does not; `None` (tags not loaded yet)
+/// leaves only that branch inert while the explicit ids still degrade, as
+/// the leaves branch treats `None`. The chain ends at soul sand: glowstone
+/// to netherrack, nylium and netherrack to soul soil, soul soil to soul sand.
+/// The artefact's fire branch has no public pin helper and is not ported
+/// (recorded in `notes.md`); a just-degraded solid block could not be ignited
+/// in the same attempt either way, since `canBePlacedAt` needs air there.
+#[must_use]
+pub fn nether_decay_replacement(block: &str, in_nylium_tag: Option<bool>) -> Option<&'static str> {
+    match block {
+        "minecraft:glowstone" => Some("minecraft:netherrack"),
+        "minecraft:netherrack" => Some("minecraft:soul_soil"),
+        "minecraft:soul_soil" => Some("minecraft:soul_sand"),
+        _ if in_nylium_tag == Some(true) => Some("minecraft:soul_soil"),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The moss generator (`BlockEntityMossGenerator`) and the generator cap
 // ---------------------------------------------------------------------------
 
@@ -1630,6 +1735,134 @@ mod tests {
         ] {
             assert!(!plant_boost_exempt(target), "target id {target}");
         }
+    }
+
+    #[test]
+    fn nether_decay_fires_only_at_a_debt_whose_area_is_negative() {
+        // `NetherDecayEffect.calcValues` at tag 41.10: spot < 0, radius-50 area
+        // < 0, amount = min(300, ceil(|aura| / 50000 / spotCount)) > 1,
+        // dist = clamp(|aura| / 50000, 5, 75). One -2,500,000 spot: area
+        // -1,500,000, count 1 -> amount 30, dist 30 (half the grass-die divisors).
+        assert_eq!(NETHER_DECAY_RADIUS, 50);
+        assert_eq!(NYLIUM_TAG, "minecraft:nylium");
+        assert_eq!(
+            nether_decay(-2_500_000, -1_500_000, 1),
+            Some(NetherDecay {
+                amount: 30,
+                dist: 30
+            })
+        );
+        // A spot at or above zero, a still-positive area, or no spots: nothing.
+        assert_eq!(nether_decay(0, -1_500_000, 1), None);
+        assert_eq!(nether_decay(1, -1_500_000, 1), None);
+        assert_eq!(nether_decay(-100, DEFAULT_AURA - 100, 1), None);
+        assert_eq!(nether_decay(-100, DEFAULT_AURA - 100, 0), None);
+    }
+
+    #[test]
+    fn nether_decay_concentrates_the_debt_over_the_spot_count_and_clamps() {
+        // The -1,500,000 area debt over 20 spots: ceil(1.5M / (50000 * 20)) = 2,
+        // still above the refusal line, dist stays 30.
+        assert_eq!(
+            nether_decay(-75_000, -1_500_000, 20),
+            Some(NetherDecay {
+                amount: 2,
+                dist: 30
+            })
+        );
+        // Over 100 spots the share is ceil(1.5M / 5,000,000) = 1: refused.
+        assert_eq!(nether_decay(-15_000, -1_500_000, 100), None);
+        // amount is capped at 300 and dist at 75 no matter how deep the debt.
+        let huge = nether_decay(-100_000_000, -99_999_000, 1).unwrap();
+        assert_eq!(huge.amount, 300);
+        assert_eq!(huge.dist, 75, "dist is capped at 75");
+        // A shallow debt (amount 2) still gets the minimum distance of 5.
+        let shallow = nether_decay(-1_075_000, -75_000, 1).unwrap();
+        assert_eq!(shallow.amount, 2);
+        assert_eq!(shallow.dist, 5, "dist is floored at 5");
+    }
+
+    #[test]
+    fn nether_decay_attempts_are_the_upstream_minimum_and_start_at_the_spot() {
+        let params = NetherDecay {
+            amount: 30,
+            dist: 30,
+        };
+        // Upstream's inclusive loop draws between amount/2+1 and amount attempts;
+        // the port takes the minimum, deterministically (grass-die precedent).
+        assert_eq!(nether_decay_attempts(&params), 16);
+        assert_eq!(
+            nether_decay_attempts(&NetherDecay { amount: 2, dist: 5 }),
+            2
+        );
+        assert_eq!(
+            nether_decay_attempts(&NetherDecay {
+                amount: 300,
+                dist: 75
+            }),
+            151
+        );
+        let targets = nether_decay_targets([-400, 120, 40], &params);
+        assert_eq!(targets.len(), 16);
+        assert_eq!(targets[0], [-400, 120, 40]);
+        for target in &targets {
+            assert!((target[0] + 400).abs() <= 30, "x out of dist: {target:?}");
+            assert!(target[2].abs_diff(40) <= 30, "z out of dist: {target:?}");
+            assert!(target[1].abs_diff(120) <= 15, "y out of dist/2: {target:?}");
+        }
+        // Reproducible from the spot alone, and different spots scatter differently.
+        assert_eq!(targets, nether_decay_targets([-400, 120, 40], &params));
+        assert_ne!(targets, nether_decay_targets([-399, 120, 40], &params));
+    }
+
+    #[test]
+    fn nether_decay_degrades_each_source_to_its_artefact_block() {
+        // The degrade map in `NetherDecayEffect.update`, in branch order.
+        assert_eq!(
+            nether_decay_replacement("minecraft:glowstone", Some(false)),
+            Some("minecraft:netherrack")
+        );
+        assert_eq!(
+            nether_decay_replacement("minecraft:netherrack", Some(false)),
+            Some("minecraft:soul_soil")
+        );
+        assert_eq!(
+            nether_decay_replacement("minecraft:soul_soil", Some(false)),
+            Some("minecraft:soul_sand")
+        );
+        // Nylium is the runtime tag test: crimson/warped nylium in the installed
+        // game's merged minecraft:nylium tag degrade; out of the tag they do not.
+        assert_eq!(
+            nether_decay_replacement("minecraft:crimson_nylium", Some(true)),
+            Some("minecraft:soul_soil")
+        );
+        assert_eq!(
+            nether_decay_replacement("examplemod:custom_nylium", Some(true)),
+            Some("minecraft:soul_soil")
+        );
+        assert_eq!(
+            nether_decay_replacement("minecraft:crimson_nylium", Some(false)),
+            None
+        );
+        // Tags not loaded yet: the nylium branch is inert, the explicit ids still work.
+        assert_eq!(
+            nether_decay_replacement("minecraft:warped_nylium", None),
+            None
+        );
+        assert_eq!(
+            nether_decay_replacement("minecraft:glowstone", None),
+            Some("minecraft:netherrack")
+        );
+        // The chain ends at soul sand; unrelated blocks are untouched.
+        assert_eq!(
+            nether_decay_replacement("minecraft:soul_sand", Some(false)),
+            None
+        );
+        assert_eq!(
+            nether_decay_replacement("minecraft:stone", Some(false)),
+            None
+        );
+        assert_eq!(nether_decay_replacement("minecraft:air", Some(false)), None);
     }
 
     #[test]
