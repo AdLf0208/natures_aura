@@ -25,7 +25,11 @@
 //! in the Nether, at a negative spot whose radius-50 area is negative, the
 //! nether-decay effect degrades glowstone to netherrack, nylium and netherrack
 //! to soul soil, and soul soil to soul sand (its fire branch has no public pin
-//! helper and is not ported); every 100 ticks, at a negative spot whose
+//! helper and is not ported); every 40 ticks, at a negative spot whose
+//! radius-85 area is at most -5,000,000, the explosion effect sets off a
+//! surface blast at the spot column through `LevelRef::explode` (strength
+//! one per 5,000,000 of area debt capped at 5, reach one per 200,000 capped
+//! at 100, chance-gated until the debt reaches 27,800,000); every 100 ticks, at a negative spot whose
 //! radius-50 area is not positive, the breathless effect gives every living
 //! entity in the inflated box (reach |area|/50000 capped at 75, amplifier
 //! one per 2,500,000 of area debt capped at 3) 300 ticks of breathlessness,
@@ -51,27 +55,28 @@ use mod_api::{
     self, ActiveEffect, ApplyEffectTickEvent, AttachmentCodec, AttachmentError, AttachmentType,
     BlockClick, BlockEntityEvent, BlockEntityPart, BlockEntityTickEvent, BlockEntityTicksEvent,
     BlockGrowFeatureEvent, BlockKey, BlockPart, BlockUpdateFlags, Command, CommandArgumentValue,
-    CommandSource, Compound, EffectKey, Flow, Hooks, Host, HostTransaction, InteractionResult,
-    ItemKey, ItemPlace, ItemResource, ItemStack, LevelDimension, LevelRandomHost, LevelRef,
-    LevelSide, ModBlockEntityView, ModContainer, RegisterCommandsEvent, Registrar,
-    RegistrationContext, RunModCommandEvent, ServerHost, ServerTickEvent, ServerTickPhase,
-    ShouldApplyEffectTickThisTickEvent, Tag, Text, UseItemOnEvent, UseWithoutItemEvent,
+    CommandSource, Compound, EffectKey, ExplosionInteraction, ExplosionSettings, Flow, Heightmap,
+    Hooks, Host, HostTransaction, InteractionResult, ItemKey, ItemPlace, ItemResource, ItemStack,
+    LevelDimension, LevelRandomHost, LevelRef, LevelSide, ModBlockEntityView, ModContainer,
+    RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ServerHost,
+    ServerTickEvent, ServerTickPhase, ShouldApplyEffectTickThisTickEvent, Tag, Text,
+    UseItemOnEvent, UseWithoutItemEvent,
 };
 use runtime::{
     ALTAR_CHECK_TICKS, ALTAR_MAX_AURA, ALTAR_RADIUS, ALTAR_RECIPES, Altar, AltarPart,
     BLOOM_GENERATED_AURA, BREATHLESS_DURATION, BREATHLESS_RADIUS, ChunkAura, DEFAULT_AURA,
-    FLOWER_GENERATOR_TICKS, FlowerConsumed, GENERATE_RADIUS, GRASS_DIE_RADIUS, LEAVES_TAG,
-    LEVEL_ADMINS, LOGS_TAG, MOSS_GENERATOR_AURA, MOSS_GENERATOR_TICKS, NETHER_DECAY_RADIUS,
-    NYLIUM_TAG, OAK_GENERATOR_AURA, OakQueue, PLANT_BOOST_COST, PLANT_BOOST_DRAIN_RADIUS,
-    PLANT_BOOST_RADIUS, SMALL_FLOWERS_TAG, SPREAD_AREA_RADIUS, SPREAD_MAX_INSTALLMENTS,
-    SPREAD_TARGET_RADIUS, altar_complete, altar_parts, altar_recipe, balance_amount, balance_due,
-    balance_radius, balance_search_radius, breathless, breathless_due, breathless_should_tick,
-    can_generate, flower_diminished, flower_targets, grass_die, grass_die_replacement,
-    grass_die_targets, is_sapling_block, may_inspect, moss_targets, nether_decay,
-    nether_decay_replacement, nether_decay_targets, oak_generator_search, oak_replacement,
-    plant_boost, plant_boost_exempt, plant_boost_targets, pos_as_long, pos_of_long, recipe_at,
-    spread_choice, spread_fizzles, spread_gate, spread_installment, spread_offsets,
-    spread_origin_for, transfer_is_complete,
+    EXPLOSION_RADIUS, FLOWER_GENERATOR_TICKS, FlowerConsumed, GENERATE_RADIUS, GRASS_DIE_RADIUS,
+    LEAVES_TAG, LEVEL_ADMINS, LOGS_TAG, MOSS_GENERATOR_AURA, MOSS_GENERATOR_TICKS,
+    NETHER_DECAY_RADIUS, NYLIUM_TAG, OAK_GENERATOR_AURA, OakQueue, PLANT_BOOST_COST,
+    PLANT_BOOST_DRAIN_RADIUS, PLANT_BOOST_RADIUS, SMALL_FLOWERS_TAG, SPREAD_AREA_RADIUS,
+    SPREAD_MAX_INSTALLMENTS, SPREAD_TARGET_RADIUS, altar_complete, altar_parts, altar_recipe,
+    balance_amount, balance_due, balance_radius, balance_search_radius, breathless, breathless_due,
+    breathless_should_tick, can_generate, explosion, explosion_due, explosion_target,
+    flower_diminished, flower_targets, grass_die, grass_die_replacement, grass_die_targets,
+    is_sapling_block, may_inspect, moss_targets, nether_decay, nether_decay_replacement,
+    nether_decay_targets, oak_generator_search, oak_replacement, plant_boost, plant_boost_exempt,
+    plant_boost_targets, pos_as_long, pos_of_long, recipe_at, spread_choice, spread_fizzles,
+    spread_gate, spread_installment, spread_offsets, spread_origin_for, transfer_is_complete,
 };
 
 /// The aura bloom (`BlockAuraBloom("aura_bloom", …)`).
@@ -132,6 +137,22 @@ static BREATHLESS_KEY: OnceLock<EffectKey> = OnceLock::new();
 /// instead (a recorded deviation: the period rule is exact, the coin
 /// sequence is the port's own).
 static BREATHLESS_COIN: AtomicU64 = AtomicU64::new(0x2545_F491_4F6C_DD1D);
+
+/// The chance draw upstream makes from `level.random` in
+/// `ExplosionEffect.calcValues` (`nextInt(chance) == 0`); the port advances
+/// its own splitmix64 counter (breathless precedent). The runtime rule only
+/// consults it while `chance > 1`.
+static EXPLOSION_COIN: AtomicU64 = AtomicU64::new(0xA076_1D64_78BD_642F);
+
+/// One pseudo-random coin flip for the explosion chance gate.
+fn explosion_coin() -> bool {
+    let mut z = EXPLOSION_COIN
+        .fetch_add(0x9E37_79B9_7C15, Ordering::Relaxed)
+        .wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (z ^ (z >> 31)) >> 63 == 1
+}
 
 /// One pseudo-random coin flip for the breathless effect tick.
 fn breathless_coin() -> bool {
@@ -905,7 +926,13 @@ const EFFECT_CHUNKS: i32 = 8;
 /// spot; here the spots live in chunk attachments and a loaded chunk is one a
 /// player keeps in memory. `balance` is the 200-tick gate: only every tenth
 /// second passes it. `breathless` is the 100-tick gate: every fifth second.
-fn effects_second(host: &mut dyn ServerHost, balance: bool, breathless_due_now: bool) {
+/// `explosion` is the 40-tick gate: every second second.
+fn effects_second(
+    host: &mut dyn ServerHost,
+    balance: bool,
+    breathless_due_now: bool,
+    explosion_due_now: bool,
+) {
     let players = host.players().server_players();
     for level in host.levels().list_levels() {
         // `GrassDieEffect.appliesHere`: overworld or nether only.
@@ -942,6 +969,9 @@ fn effects_second(host: &mut dyn ServerHost, balance: bool, breathless_due_now: 
                         }
                         if balance {
                             balance_at(host, pos);
+                        }
+                        if explosion_due_now {
+                            explosion_at(host, level, pos, amount);
                         }
                         if breathless_due_now {
                             breathless_at(host, level, pos, amount);
@@ -1075,6 +1105,58 @@ fn balance_at(host: &mut dyn ServerHost, pos: [i32; 3]) {
     };
     let stored = store_at(host, lowest, balance_amount(amount));
     drain_at(host, pos, stored);
+}
+
+/// One spot's explosion pass (`ExplosionEffect.update`), due every 40 ticks
+/// in every dimension. The threshold, chance gate, strength and reach live
+/// in [`runtime`]; this function reads the radius-85 area, resolves the
+/// spot column's WORLD_SURFACE height through the pin's public
+/// `surface_heights`, keeps upstream's loaded-and-in-reach refusals (an
+/// unloaded column answers no height), and sets the blast off through
+/// `LevelRef::explode` at the block centre, sourceless, with no fire.
+/// Upstream's `BlockInteraction.DESTROY` maps to the pin's
+/// `ExplosionInteraction::Block` — the block-breaking variant; its drops
+/// may decay under `block_explosion_drop_decay` where DESTROY's do not
+/// (recorded deviation). The artefact's `explosionEffect` config gate is
+/// not ported (no config surface here, as every landed effect slice), and
+/// the gaussian centre scatter is the spot column (see
+/// [`runtime::explosion_target`]).
+fn explosion_at(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], amount: i32) {
+    let Some(params) = explosion(
+        amount,
+        area_aura(host, pos, EXPLOSION_RADIUS),
+        explosion_coin(),
+    ) else {
+        return;
+    };
+    let Some(dimension) = level.dimension().id(host) else {
+        return;
+    };
+    let Ok(mut heights) =
+        host.surface_heights(&dimension, &[(pos[0], pos[2])], Heightmap::WorldSurface)
+    else {
+        return;
+    };
+    let Some(surface_y) = heights.pop().flatten() else {
+        return;
+    };
+    let Some(target) = explosion_target(pos, surface_y, &params) else {
+        return;
+    };
+    let centre = [
+        f64::from(target[0]) + 0.5,
+        f64::from(target[1]) + 0.5,
+        f64::from(target[2]) + 0.5,
+    ];
+    let _ = level.explode(
+        host,
+        None,
+        centre,
+        params.strength,
+        false,
+        ExplosionInteraction::Block,
+        ExplosionSettings::default(),
+    );
 }
 
 /// One spot's spread pass (`SpreadEffect.update`), in every dimension. The
@@ -1261,6 +1343,7 @@ impl Hooks for Mod {
                 host,
                 balance_due(tick.cast_signed()),
                 breathless_due(tick.cast_signed()),
+                explosion_due(tick.cast_signed()),
             );
         }
     }

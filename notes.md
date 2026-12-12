@@ -2943,34 +2943,236 @@ radius-50 area conserved at −1,500,000 through spread's two fills), with a
 
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
 
+## Slice — the explosion drain-spot effect (0.2.16, 2026-12-12)
+
+**Version 0.2.16.** Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** / mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, for 26.3. This slice carries
+`ExplosionEffect`. It was not published by this job; the orchestrator
+appends it to the retained open PR for this id.
+
+### Derivation and gate first (evidence: `explosion-derivation.log`)
+
+`ExplosionEffect.java` (86 lines) re-read in full at tag `41.10`
+(`70b93d37037f3559312834f0f42e824431090b64`) before any code:
+
+- `calcValues` (28–42): `spot >= 0` refuses; radius-85 area aura
+  `> -5000000` refuses (exactly −5,000,000 passes);
+  `chance = 140 - |aura| / 200000` (Java int division) refuses unless
+  `nextInt(chance) == 0` while `chance > 1` (a chance of 1 or below —
+  area debt ≥ 27,800,000 — always passes);
+  `strength = min(|aura| / 5000000F, 5F)` (the `strength <= 0` refusal is
+  unreachable past the floor);
+  `dist = clamp(|aura| / 200000, 25, 100)`.
+- `update` (59–75): every 40 ticks of absolute game time; the centre
+  column is gaussian-scattered by `dist` on x/z, its `WORLD_SURFACE`
+  height read, and the blast set off at that block's centre with
+  `BlockInteraction.DESTROY`, no fire, sourceless, only when the chosen
+  position is within `dist` of the spot and loaded.
+  `appliesHere` is the `explosionEffect` config (default true,
+  `ModConfig.java:107-109`). Registered fifth, between balance and
+  breathless (`DrainSpotEffects.init`).
+
+Per-part gate verdicts at `11cd443` (fresh greps, in the derivation log):
+the public explosion helper is **present** — `LevelRef::explode`
+(generated host, `mod_api_generated_host.rs:2611`; actuallyadditions is a
+working consumer); the heightmap read is **present** —
+`ServerHost::surface_heights(.., Heightmap::WorldSurface)`
+(`world_edit.rs:76-81`, `game.rs:9`; moredragoneggs is a working
+consumer), answering none for an unloaded column, which is upstream's
+loaded refusal. No part is `blocked(<symbol>)`. Two mappings are recorded
+as deviations below: upstream's gaussian centre becomes the spot column,
+and `BlockInteraction.DESTROY` maps to the pin's
+`ExplosionInteraction::Block` (`types.rs:651-656`), whose drops may decay
+under the pin's `block_explosion_drop_decay` rule where DESTROY's do not.
+
+### Red, then green
+
+Red (tests only, `explosion-red.log`, slot exit 101): `explosion`,
+`Explosion`, `explosion_due`, `explosion_target` and the constants did
+not exist (`E0422: cannot find struct ... Explosion`). Green: **68
+passed** (65 before + the gate with its threshold/equality, strength and
+dist steps, the chance gate at −5,000,000/−27,600,000/−27,800,000 and the
+phase-U tune (−29,000,000 spot, −28,000,000 area: chance 0, strength 5,
+dist 100), the `i32::MIN` magnitude, the 40-tick due gate and the
+spot-column target with its reach refusals), `explosion-lint.log` (one
+forwarded lease: fmt, clippy, test; exit 0).
+
+### The change and its deviations
+
+- `src/runtime.rs`: `explosion`, `Explosion`, `explosion_due`,
+  `explosion_target`, and the constants (`EXPLOSION_RADIUS = 85`,
+  `EXPLOSION_AREA_FLOOR = -5_000_000`, `EXPLOSION_TICKS = 40`). The
+  magnitude is taken in i64, so `i32::MIN` cannot overflow the way Java's
+  `Math.abs(int)` would (unit-tested).
+- `src/lib.rs`: `explosion_at` in `effects_second` (due every second
+  second, in registration order between balance and breathless, every
+  dimension) reads the radius-85 area, resolves the spot column's
+  `WORLD_SURFACE` height through `surface_heights`, keeps upstream's
+  loaded-and-in-reach refusals, and sets the blast off through
+  `LevelRef::explode` at the block centre, sourceless, no fire.
+  Deviations, recorded: the 40-tick gate rides the running-tick counter
+  (balance/breathless precedent: period identical, phase arbitrary); the
+  chance draw upstream makes from `level.random` becomes a splitmix64
+  counter in the glue (breathless precedent; the runtime rule only
+  consults it while `chance > 1`); the gaussian centre scatter becomes
+  the spot's own column (the grass-die spot-first precedent — a seeded
+  pseudo-gaussian centre would make the exact destroyed cells
+  unpredictable and the phase-U assertion unfalsifiable, while the
+  surface read and the reach check run exactly as upstream); the
+  `explosionEffect` config gate and the `isActiveHere` editor
+  visualization are not ported.
+- Version bumped 0.2.15 to 0.2.16 in `horizon-mod.toml` and `Cargo.toml`,
+  with the description gaining the explosion sentences.
+
+### Harness interactions (phases A-T stayed green by design, two fixes)
+
+The explosion destroys blocks, so it reaches back into earlier phases'
+geometry. Both fixes are sequencing/setup in the harness only; no
+asserted value changed.
+
+- **Phase L's re-read moved before the stone drain.** Phase L re-read
+  phase K's decayed leaves after draining its stone spot. That drain
+  (−2,500,000 at 60 blocks east, inside LX's radius 85) pushes LX's
+  radius-85 area from 1,000,000 − 2,500,000 (K) − 1,200,000 (F) − J's east
+  recipient (about −3,700,000, above the floor: K passed with the decayed
+  leaves standing) to about −6,200,000, at or below the −5,000,000 floor,
+  so the blast takes the decayed leaves at LX's column within one 40-tick
+  boundary — measured red in `e2e-explosion-red.log` (the patch read
+  `minecraft:air`). The re-read now sits before the drain, with the
+  geometry stated in the script; NX's own radius-85 area stays at
+  −4,000,000, so the stone assertions are unaffected.
+- **Phase U's floor is laid in loaded chunks.** The first U setup filled
+  one wide dirt strip from the blast patch to the control patch; chunks
+  nobody had loaded refused it and the baseline centre cell read air
+  (`e2e-explosion-baseline-red.log`). The setup now teleports to each
+  patch, polls its centre chunk loaded, and fills a 5x5 dirt patch there
+  — the control patch laid **before** the drain, so its survival proves
+  the blast's reach, not the placement order.
+
+### In-game proof (phase U, one run with A-T)
+
+A lone −29,000,000 spot at (1480, 200, 40), ≥300 blocks from every other
+spot (nearest is phase T's debt at 1180; the nearest rich spot is phase
+S's 400,000 control at 1080, 400 west, outside balance's radius 80).
+Spread fills conserve the radius-85 area (recipients within 29) and the
+explosion pass runs before spread in registration order, so the first
+40-tick boundary after the drain fires at the full depth.
+
+```
+  poll 0: centre floor cell at 1480,199,40 is minecraft:air
+  Aura spot at 1480, 200, 40: -2273600
+  Nature's Aura at 1480, 200, 40 (radius 85): area=-28000000 base=1000000 spots=-29000000 count=70
+  Aura spot at 1680, 200, 40: 0
+  blasted floor at 1480,199,40: {"block":"minecraft:air",...}
+  blasted floor at 1479,199,40: {"block":"minecraft:air",...}
+  blasted floor at 1481,199,40: {"block":"minecraft:air",...}
+  blasted floor at 1480,199,39: {"block":"minecraft:air",...}
+  blasted floor at 1480,199,41: {"block":"minecraft:air",...}
+  control floor at 1680,199,40: {"block":"minecraft:dirt",...}
+  ... (all five control cells dirt)
+  centre and neighbour floor cells destroyed at the -29,000,000 spot (radius-85 area -28,000,000 at the gate: chance 0, strength 5, dist 100), control patch 200 east at spot 0 untouched dirt: explosion fired within one 40-tick boundary of the drain
+```
+
+The centre cell was already air at the first poll after the drain (the
+blast lands on the first 40-tick boundary; the readback happens after
+`ctl wait 10`). All five baseline cells read dirt before the drain and
+air after it (parsed `ctl block` replies above); all five control cells
+200 east read dirt after it, at spot 0. Fail-capable legs:
+`SELFTEST=effect-explosion` inverts the centre-cell assertion —
+`FAIL: the centre floor cell (selftest: must fail) is minecraft:air,
+expected minecraft:dirt` + `EXIT:1` (`e2e-selftest-effect-explosion.log`);
+`SELFTEST=1` inverts the altar conservation to `EXIT:1`; `CONTROL=1`
+shows the unmodded game refusing `/naturesaura aura` (`Unknown or
+incomplete command`) and `naturesaura:aura_bloom` (`Unknown block type`),
+then phases A-U pass modded in the same log + `EXIT:0`. No screenshot
+claimed: the leg is `--offscreen` and asserts parsed values.
+
+### Ladder (all through `build-slot.sh`; `BUILD_LOCAL=1` only for the scoped `check`/`fits` step)
+
+`check`/`fits` ran local because the remote runner cannot verify the
+signed SDK channel (`HORIZON_SDK_BASE=ports/_shared/sdk/11cd443/channel`);
+every other cargo step was forwarded with `BUILD_LOCAL` unset. The e2e
+legs stayed **local through leased `--step e2e` runs** (the script names
+absolute local paths and launches `--offscreen`). Job `explosion-na`.
+
+| Check | Result |
+|---|---|
+| `cargo test --offline` (red) | exit 101, `E0422` on the new explosion API (`explosion-red.log`) |
+| `cargo fmt --check` + clippy + test (green) | exit 0, **68 passed** (`explosion-lint.log`) |
+| Package twice (`rm -f Cargo.lock && cargo horizon-mod build` x2 in one lease) | `cmp`-identical, exit 0 (`explosion-build.log`) |
+| `cargo horizon-mod check naturesaura.hmod` (local) | `naturesaura 0.2.16 (native-mod, format native-1/11cd4438f.../e59da90..., for 26.3)`, 108643 bytes, sha256 `76a32fefc3aba7b1ba026e7e9ab29f13b87e8ff5213b918fabe3f176c5b7058b`, exit 0 (`explosion-check-fits.log`) |
+| `cargo horizon-mod fits naturesaura.hmod --build 11cd443` (local) | `11cd443  made for`, exit 0 (`explosion-check-fits.log`) |
+| `verify-sdk-package.py naturesaura` | **1/1**, including package matches the tree (`explosion-verify-package.log`) |
+| `data_shape.py` on tree and package | 11 recipe/loot files in the 26.3 dialect, exit 0 (`explosion-data-shape.log`) |
+| Game build | `Compiling naturesaura (1 of 1)`, tag `native-11cd443-...` (`explosion-launcher-build.log`) |
+| E2e default | phases A-U, `PASS:` + `EXIT:0` (`naturesaura-e2e/e2e-launcher.log`) |
+| Can fail | `SELFTEST=effect-explosion` → `FAIL: the centre floor cell (selftest: must fail) is minecraft:air, expected minecraft:dirt` + `EXIT:1`; `SELFTEST=1` → conservation `FAIL` + `EXIT:1` |
+| Control | `CONTROL=1` → unmodded game refuses `/naturesaura` and `naturesaura:aura_bloom`, then all phases pass modded in the same log, `EXIT:0` |
+
+Evidence trap handled (moss/flower/oak/plant-boost/nether-decay/balance/
+spread/breathless precedent, re-verified this slice): a forwarded run's
+evidence pull-back overwrote the canonical `sdk-test.log` with a stale
+remote copy. The `explosion-*` logs are the cited evidence; the canonical
+`sdk-test.log`/`sdk-clippy.log`/`sdk-fmt.log` were restored from
+`explosion-lint.log` after the last forwarded cargo run,
+`sdk-check-fits.log` from `explosion-check-fits.log`, and
+`verify-sdk-package.py` re-read 68 passed from the restored log. Canonical
+e2e logs in `naturesaura-e2e/` were re-read after every leg (both
+`--strict` gates below read them directly).
+
+### Coverage moved by this slice
+
+| Family | In 0.2.16 | Status | Proof |
+|---|---|---|---|
+| explosion effect (`ExplosionEffect`) | negative-spot/radius-85 gate (floor −5,000,000), chance gate, strength/dist steps and caps, 40-tick cadence, surface-height centre with loaded/reach refusals, sourceless no-fire blast through `LevelRef::explode`, every dimension | **tested** | 3 unit tests; phase U (centre + 4 neighbours dirt→air within one 40-tick boundary at area85 −28,000,000, control patch 200 east dirt at spot 0); `SELFTEST=effect-explosion` inverts the centre cell |
+| explosion centre scatter (gaussian) | spot column instead (grass-die precedent) | **deviation recorded** | unit test `explosion_target_is_the_spot_column_when_the_surface_is_within_dist`; phase U exact cells |
+| explosion drop policy (`BlockInteraction.DESTROY`) | `ExplosionInteraction::Block`; drops may decay under `block_explosion_drop_decay` | **deviation recorded** | derivation log pin mapping (`types.rs:651-656`) |
+| everything from slices 1-5, leaf-tag, moss, flower, oak, plant-boost, nether-decay, balance, spread and breathless slices | unchanged code paths (plus the new due gate and the phase-L sequencing) | **tested (unchanged)** | phases A-T green in the same default run; 68 unit tests green |
+| standing blocks | — | **blocked(no-public-fire-helper)** / **blocked(no-faithful-bush-target-set)** / **blocked(no-carried-\*)** / **blocked(no-living-heal-effect-read)** | unchanged; re-verified in the derivation log |
+
+### Delivery (0.2.16)
+
+`ports/naturesaura/naturesaura.hmod`: **108,643 B**, SHA-256
+`76a32fefc3aba7b1ba026e7e9ab29f13b87e8ff5213b918fabe3f176c5b7058b`, 105
+entries, no packed `Cargo.lock`. Changelog for the PR append: every 40
+ticks, at a negative drain spot whose radius-85 area is at most
+−5,000,000, the explosion effect now sets off a sourceless, fireless
+blast at the spot's surface column (strength one per 5,000,000 of area
+debt capped at 5, reach one per 200,000 capped at 100, and a chance gate
+that always passes once the debt reaches 27,800,000), destroying blocks
+around it. Proven in game in phase U (centre and neighbour floor cells
+destroyed within one 40-tick boundary at area85 −28,000,000, control
+patch 200 east at spot 0 untouched), with a `SELFTEST=effect-explosion`
+inversion.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
+
 ## Next slice
 
-- **Family:** the **explosion drain-spot effect** (`chunk/effect/
-  ExplosionEffect`, from `FINDINGS.md` §3.1's remaining `chunk/effect/*`
-  families; skimmed at tag `41.10`: fires every 40 ticks when `spot < 0`
-  and the radius-85 area is at most −5,000,000, `strength =
-  min(|area|/5000000, 5)`, `dist = clamp(|area|/200000, 25, 100)`, a
-  gaussian-scattered surface position within `dist` explodes with
-  `BlockInteraction.DESTROY`; the random gate `chance = 140 −
-  |area|/200000` refuses unless `nextInt(chance) == 0` when `chance > 1`).
-  Re-read it fully at tag `41.10` before the brief.
-- **Why it fits:** `deep`-tier logic on owned infrastructure (threshold,
-  driver, scatter), gated first on two pin questions — a public explosion
-  helper a mod can call at a position, and a public heightmap/surface read.
-  Either absent is `blocked(<symbol>)` for that part. Anger (same box and
-  cadence as breathless, but `NeutralMob` class test + `setTarget`) queues
-  behind it on the same gate-first terms; replenishing/cache-recharge stay
-  blocked on uncarried container blocks, and the standing blocks
-  (`no-public-fire-helper`, `no-faithful-bush-target-set`, `no-carried-*`)
-  are untouched.
-- **In-game assertion:** drain a spot so the radius-85 area reaches
-  −28,000,000 (a lone −29,000,000 spot in empty ground, ≥200 blocks from
-  every other spot: `chance` 0 so the random gate always passes,
-  `strength` 5, `dist` 100; spread's two fills conserve the radius-85 area
-  since every recipient sits within 29 blocks), tick past one 40-tick
-  boundary, and assert via `ctl block` that floor cells within the blast's
-  reach of the surface position parsed from the explosion outcome are
-  destroyed while a control patch 200 blocks east is untouched;
-  `/naturesaura spot`/`aura` prove the threshold. A
-  `SELFTEST=effect-explosion` leg inverts the destroyed-cell assertion to
-  `EXIT:1`. Phases A-T stay green in the same run.
+- **Family:** the **anger drain-spot effect** (`chunk/effect/
+  AngerEffect`, from `FINDINGS.md` §3.1's remaining `chunk/effect/*`
+  families; read in full at tag `41.10`: the same threshold shape as
+  breathless — `spot < 0`, radius-50 area not positive,
+  `dist = min(|area|/50000, 75)` refused below 10, box
+  `new AABB(pos).inflate(dist)` — every 100 ticks each `NeutralMob` in
+  the box is set to target the nearest player within 25 blocks).
+  Gate first in the brief on a public mob-target/anger write at the pin
+  (`NeutralMob.setTarget` surface); absent part is `blocked(<symbol>)`.
+  Replenishing/cache-recharge stay blocked on uncarried container
+  blocks, and the standing blocks (`no-public-fire-helper`,
+  `no-faithful-bush-target-set`, `no-carried-*`,
+  `no-living-heal-effect-read`) are untouched.
+- **Why it fits:** `deep`-tier logic on owned infrastructure (the
+  breathless box scan and 100-tick gate already exist), no uncarried
+  block or item needed for the effect itself.
+- **In-game assertion:** a neutral mob (a wolf) inside the inflated box
+  of a −2,500,000 spot (radius-50 area −1,500,000, `dist` 30) with the
+  player standing within 25 blocks gains the player as its target —
+  parsed via `/data get entity … AngryAt` through `ctl command` (the
+  breathless phase-T readback precedent), carrying the player's UUID —
+  while a neutral mob 100 blocks east at spot 0 carries no `AngryAt`;
+  `/naturesaura spot`/`aura` prove the threshold, spread's fills
+  conserve the radius-50 area as in phase T, and the explosion pass
+  cannot fire there (area85 ≈ −1,500,000, above its floor).
+  `SELFTEST=effect-anger` inverts the inside-mob assertion to `EXIT:1`;
+  phases A-U stay green in the same run.

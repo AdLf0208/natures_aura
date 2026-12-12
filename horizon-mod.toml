@@ -13,7 +13,7 @@
 # until the maintainer approves publishing (ARCHITECTURE.md §8).
 id = "naturesaura"
 name = "Nature's Aura"
-version = "0.2.15"
+version = "0.2.16"
 description = """A port of Nature's Aura for Horizon: the chunk aura store (1,000,000 at the base plus
 its drain spots), the aura bloom that fills 150,000 aura once when it appears, and the nature's
 altar — its 9x4x9 multiblock, its 500,000-aura container, 300 aura a tick pulled from the area it
@@ -42,7 +42,11 @@ radius-25 area deviates by at least 1,000,000 toward the emptiest or fullest of 
 away fizzles out. Every 100 ticks, at a negative drain spot whose radius-50 area is not positive, the
 breathless effect gives every living entity in the spot's inflated box (reach |area|/50000 capped at 75,
 amplifier one per 2,500,000 of area debt capped at 3) 300 ticks of breathlessness, which stings for 1
-magic damage on its period ticks. The other
+magic damage on its period ticks. Every 40 ticks, at a negative drain spot whose radius-85 area
+is at most -5,000,000, the explosion effect sets off a blast at the spot's surface column
+(strength one per 5,000,000 of area debt capped at 5, reach one per 200,000 capped at 100, and a
+chance gate that always passes once the debt reaches 27,800,000), destroying blocks around it.
+The other
 blocks and items, 31 catalyst recipes, the RF converter and the client aura overlay are not
 ported yet."""
 authors = ["Ellpeck", "AdLf0208"]

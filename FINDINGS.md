@@ -173,8 +173,15 @@ the spot list, the altar's container, the slot's item).
   `min(|area|/50000, 75)` gain 300 ticks of `naturesaura:breathless` at
   amplifier `min(floor(|area|/2500000), 3)`; the effect ticks 1 magic
   damage on `200 >> amplifier` periods, its heal-quartering branch is
-  `blocked(no-living-heal-effect-read)`).
-  The replenishing, explosion, anger, animal, cache-recharge
+  `blocked(no-living-heal-effect-read)`) and explosion (0.2.16: every
+  40 ticks at a negative spot whose radius-85 area is at most
+  −5,000,000, a sourceless fireless blast at the spot's surface column
+  with strength `min(|area|/5000000, 5)`, reach
+  `clamp(|area|/200000, 25, 100)` and a chance gate that always passes
+  once the debt reaches 27,800,000; `BlockInteraction.DESTROY` maps to
+  the pin's block-breaking interaction, whose drops may decay — see
+  `notes.md`).
+  The replenishing, anger, animal, cache-recharge
   and nether-grass effects remain later slices.
 - **The other natural sources** (oak/moss/flower/potion/firework/chorus/animal
   generators), the **aura detector/timer**, the **aura containers for items**

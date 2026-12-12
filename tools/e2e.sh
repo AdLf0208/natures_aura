@@ -87,6 +87,15 @@
 #       fills the debt twice but conserves the radius-50 area.
 #       SELFTEST=effect-breathless inverts the inside-cow assertion and
 #       must FAIL.
+#  U    the explosion drain-spot effect: a lone -29,000,000 spot at least
+#       200 blocks from every other spot (radius-85 area -28,000,000, so
+#       chance 0 always fires, strength 5, dist 100) sets off a surface
+#       blast at its column within one 40-tick boundary; the floor cells at
+#       and beside the column are destroyed while the patch 200 blocks east
+#       at spot 0 stays dirt. Spread fills conserve the radius-85 area
+#       (recipients sit within 29 of the spot).
+#       SELFTEST=effect-explosion inverts the destroyed-cell assertion and
+#       must FAIL.
 #
 # The game is a launcher-built client that carries the flat `.hmod` (the SDK
 # format, 2026-11-18): no `--dev-mod`, because `assets/` and `data/` travel in
@@ -275,6 +284,22 @@ BRY=200
 BRZ=40
 BRCX=1280
 BREATHLESS_MAX_POLLS=40
+# The explosion patch: a lone -29,000,000 spot at EXX (radius-85 area
+# -28,000,000: chance 0, strength 5, dist 100), at least 200 blocks from
+# every other spot (the nearest is phase T's debt at BRX, 300 blocks west),
+# with its control patch 200 blocks east at spot 0. Balance cannot reach it
+# (the nearest rich spot is phase S's 400,000 control at SCX=1080, 400
+# blocks west, outside radius 80); spread fills conserve the radius-85
+# area while their recipients stay within 29 blocks of the spot, and the
+# explosion pass runs before spread in registration order, so the first
+# 40-tick boundary after the drain fires at the full depth.
+EXX=1480
+EXY=200
+EXZ=40
+EXCX=$((EXX + 200))
+EXPLOSION_SPOT=-29000000
+EXPLOSION_AREA85=-28000000
+EXPLOSION_MAX_POLLS=60
 # The nether-decay patch: in the Nether at negative x, so its chunk coords share
 # no radius-50 area with any Overworld spot above (all at x >= 150). One
 # -2,500,000 spot: radius-50 area -1,500,000, count 1, so the artefact's
@@ -306,7 +331,12 @@ AREA_AFTER=$((TOTAL_AURA - RECIPE_SPEND))
 [ -x "$GAME" ] || { echo "missing horizon-client: $GAME" >&2; exit 1; }
 [ -d "$RES/assets" ] || { echo "missing prepared resources: $RES" >&2; exit 1; }
 
-SCRATCH=$(mktemp -d /tmp/opencode/naturesaura-home.XXXXXX)
+# Scratch lives under E2E_TMP (disk-backed, from launcher-game.sh env) when
+# set: /tmp is a shared 7.5 GB tmpfs and a full arena world fills it mid-run
+# (measured 2026-12-12: ENOSPC at launch, then again in phase O).
+SCRATCH_PARENT=${E2E_TMP:-/tmp/opencode}
+mkdir -p "$SCRATCH_PARENT"
+SCRATCH=$(mktemp -d "$SCRATCH_PARENT/naturesaura-home.XXXXXX")
 export HORIZON_HOME=$SCRATCH/game
 export HORIZON_LAUNCHER_HOME=$SCRATCH/launcher
 export XDG_DATA_HOME=$SCRATCH/data
@@ -880,6 +910,20 @@ expect "the drained stone patch was stone" "$(block_name "$NX" "$NY" "$NZ")" "mi
 expect "the control stone patch was stone" "$(block_name "$PX" "$PY" "$PZ")" "minecraft:stone"
 spot "$NX" "$NY" "$NZ"
 expect "the stone patch's spot before draining" "$SPOT" 0
+# The phase K drained leaves patch is re-read HERE, before the stone drain.
+# LX's radius-85 area before this drain is 1,000,000 - 2,500,000 (K's drained
+# total, recipients within 29) - 1,200,000 (F's drained total, recipients
+# within 85 of LX) - phase J's east recipient (inside 85 at 75 blocks):
+# above the -5,000,000 explosion floor, so K's decayed leaves stand. This
+# drain adds another -2,500,000 only 60 blocks east, inside radius 85, and
+# pushes LX's area85 to about -6,200,000: from the first 40-tick boundary
+# after it, the explosion pass (phase U) blasts LX's column and takes the
+# decayed leaves. That is the effect working as upstream wrote it in this
+# clustered arena (measured in e2e-explosion-red.log: the leaves read
+# minecraft:air at the old post-drain position), not the leaf branch
+# undoing itself; the stone assertions below are unaffected (NX's own
+# radius-85 area stays at 1,000,000 - 2,500,000 - 2,500,000 = -4,000,000).
+expect "the phase K drained leaves patch still reads decayed leaves before the stone drain" "$(block_name "$LX" "$LY" "$LZ")" "naturesaura:decayed_leaves"
 say "naturesaura drain $NX $NY $NZ 2500000"
 ctl wait 4
 # Stone never changes, so poll the spot for the first spread fill pass
@@ -900,9 +944,11 @@ spot 255 200 40
 expect "phase K's east spread recipient inside the stone radius-50 area" "$SPOT" -384000
 aura "$NX" "$NY" "$NZ" 50
 expect "the stone area crossed zero and is conserved under the fill (own -2,500,000 plus K's -384,000 recipient)" "$AREA" -1884000
-# The drained oak leaves of phase K still read decayed: in one run, the tag
-# branch fired on a leaf and did not fire on a non-leaf.
-expect "the phase K drained leaves patch is still decayed leaves" "$(block_name "$LX" "$LY" "$LZ")" "naturesaura:decayed_leaves"
+# The tag contrast is read above, before the drain: in one run the tag
+# branch fired on a leaf (phase K, re-read decaying above) and here it does
+# not fire on a non-leaf. The decayed leaves themselves are not re-read
+# after the drain — LX's column is inside the explosion pass's reach by
+# then (see the geometry note above).
 if [ "$SELFTEST" = leaftag ]; then
     expect "the drained stone patch (selftest: must fail)" "$(block_name "$NX" "$NY" "$NZ")" "naturesaura:decayed_leaves"
 else
@@ -1571,4 +1617,96 @@ breathless_of "$REPLY"
 echo "  control cow 100 blocks east carries no breathless effect: $REPLY"
 echo "  inside cow breathless amp $BREATH_IN_AMP duration $BREATH_IN_DUR, control cow none: breathless applied 300 ticks at amp min(floor(|area|/2500000),3) inside the box inflated by dist=min(|area|/50000,75)=30, every 100 ticks, whatever spread's fills did to the spot itself"
 
-echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, both carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all twelve carried items read back, all nine carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone, and balance moves exactly spot/50 from a rich spot into the deepest debt in its radius-80 area while conserving the area's aura and leaving a sub-100,000 control spot untouched, and spread moves exactly 72% (432,000) out of a 600,000 spot whose radius-25 area deviates by 1,000,000 into its offset spots within one effect second while conserving the radius-25 area and leaving a 400,000 control below its floor untouched, and breathless gives the cow inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) 300 ticks of naturesaura:breathless at amplifier 0 every 100 ticks while the cow 100 blocks east at spot 0 carries none"
+echo "== U: explosion at a lone -29,000,000 spot destroys the floor at its column; the patch 200 blocks east stays dirt =="
+# Geometry proof is in the constants block: nearest other spot 300 blocks
+# west (phase T), control spot 0 at +200, the nearest rich spot 400 blocks
+# west (outside balance's radius 80). The floor is polled FIRST, before any
+# aura readback: the blast lands on the first 40-tick boundary after the
+# drain, while at most two spread fills have run and their recipients sit
+# within 44 blocks, so the radius-85 area the gate read was exactly
+# -28,000,000 (chance 0, strength 5, dist 100). The aura reads after the
+# poll assert the Java threshold the gate requires.
+ctl command "execute in minecraft:overworld run tp @s $((EXX - 2)).5 $EXY $EXZ.5" >/dev/null
+loaded=false
+for _ in $(seq 1 120); do
+    ctl wait 5 >/dev/null
+    if [ "$(ctl block "$EXX" $((EXY - 1)) "$EXZ" | jq -r '.loaded // false')" = true ]; then
+        loaded=true
+        break
+    fi
+done
+[ "$loaded" = true ] || fail "the explosion patch chunk never loaded"
+ctl wait 20 >/dev/null
+# The floor patch is laid in the chunks the player has actually loaded: a
+# single wide fill from the blast patch to the control patch spans chunks
+# nobody loaded and never lands (measured: the baseline centre cell read
+# minecraft:air at the first U run, e2e-explosion-baseline-red.log). So the
+# blast patch is a 5x5 dirt patch at the spot column here, and the control
+# patch is laid the same way at +200 BEFORE the drain (a control placed
+# after the blast would prove nothing), then the player returns west.
+ctl command "execute in minecraft:overworld run fill $((EXX - 2)) $((EXY - 1)) $((EXZ - 2)) $((EXX + 2)) $((EXY - 1)) $((EXZ + 2)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run tp @s $((EXCX - 2)).5 $EXY $EXZ.5" >/dev/null
+loaded=false
+for _ in $(seq 1 120); do
+    ctl wait 5 >/dev/null
+    if [ "$(ctl block "$EXCX" $((EXY - 1)) "$EXZ" | jq -r '.loaded // false')" = true ]; then
+        loaded=true
+        break
+    fi
+done
+[ "$loaded" = true ] || fail "the explosion control patch chunk never loaded"
+ctl wait 20 >/dev/null
+ctl command "execute in minecraft:overworld run fill $((EXCX - 2)) $((EXY - 1)) $((EXZ - 2)) $((EXCX + 2)) $((EXY - 1)) $((EXZ + 2)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run tp @s $((EXX - 2)).5 $EXY $EXZ.5" >/dev/null
+ctl wait 10 >/dev/null
+for pair in "0 0" "-1 0" "1 0" "0 -1" "0 1"; do
+    set -- $pair
+    echo "  baseline floor at $((EXX + $1)),$((EXY - 1)),$((EXZ + $2)): $(ctl block $((EXX + $1)) $((EXY - 1)) $((EXZ + $2)))"
+    expect "the baseline floor cell beside the spot is dirt" "$(block_name $((EXX + $1)) $((EXY - 1)) $((EXZ + $2)))" "minecraft:dirt"
+done
+echo "  baseline control floor: $(ctl block "$EXCX" $((EXY - 1)) "$EXZ")"
+[ "$(block_name "$EXCX" $((EXY - 1)) "$EXZ")" = "" ] || expect "the baseline control floor cell is dirt" "$(block_name "$EXCX" $((EXY - 1)) "$EXZ")" "minecraft:dirt"
+say "naturesaura drain $EXX $EXY $EXZ 29000000"
+ctl wait 10 >/dev/null
+# Poll the centre floor cell: the blast lands on the next 40-tick boundary.
+expl_polls=0
+CENTRE=""
+while [ "$expl_polls" -lt "$EXPLOSION_MAX_POLLS" ]; do
+    CENTRE=$(block_name "$EXX" $((EXY - 1)) "$EXZ")
+    [ "$CENTRE" = "minecraft:air" ] && break
+    ctl wait 5 >/dev/null
+    expl_polls=$((expl_polls + 1))
+done
+echo "  poll $expl_polls: centre floor cell at $EXX,$((EXY - 1)),$EXZ is $CENTRE"
+[ "$CENTRE" = "minecraft:air" ] || fail "the centre floor cell was never destroyed within $expl_polls polls (still $CENTRE)"
+if [ "$SELFTEST" = effect-explosion ]; then
+    expect "the centre floor cell (selftest: must fail)" "$CENTRE" "minecraft:dirt"
+fi
+for pair in "0 0" "-1 0" "1 0" "0 -1" "0 1"; do
+    set -- $pair
+    cell=$(ctl block $((EXX + $1)) $((EXY - 1)) $((EXZ + $2)))
+    echo "  blasted floor at $((EXX + $1)),$((EXY - 1)),$((EXZ + $2)): $cell"
+    expect "the floor cell at blast reach ($1,$2) is destroyed" "$(block_name $((EXX + $1)) $((EXY - 1)) $((EXZ + $2)))" "minecraft:air"
+done
+spot "$EXX" "$EXY" "$EXZ"
+case "$SPOT" in
+    -*) ;;
+    *) fail "the explosion spot read $SPOT, expected a negative debt" ;;
+esac
+aura "$EXX" "$EXY" "$EXZ" 85
+[ "$AREA" -le -5000000 ] || fail "the radius-85 area read $AREA after the blast, expected at or below the -5,000,000 gate"
+spot "$EXCX" "$EXY" "$EXZ"
+expect "the control patch's spot 200 east" "$SPOT" 0
+ctl command "execute in minecraft:overworld run tp @s $((EXCX - 2)).5 $EXY $EXZ.5" >/dev/null
+ctl wait 40 >/dev/null
+for pair in "0 0" "-1 0" "1 0" "0 -1" "0 1"; do
+    set -- $pair
+    cell=$(ctl block $((EXCX + $1)) $((EXY - 1)) $((EXZ + $2)))
+    echo "  control floor at $((EXCX + $1)),$((EXY - 1)),$((EXZ + $2)): $cell"
+    expect "the control floor cell 200 east ($1,$2) is untouched dirt" "$(block_name $((EXCX + $1)) $((EXY - 1)) $((EXZ + $2)))" "minecraft:dirt"
+done
+echo "  centre and neighbour floor cells destroyed at the -29,000,000 spot (radius-85 area -28,000,000 at the gate: chance 0, strength 5, dist 100), control patch 200 east at spot 0 untouched dirt: explosion fired within one 40-tick boundary of the drain"
+
+echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, both carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all twelve carried items read back, all nine carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone, and balance moves exactly spot/50 from a rich spot into the deepest debt in its radius-80 area while conserving the area's aura and leaving a sub-100,000 control spot untouched, and spread moves exactly 72% (432,000) out of a 600,000 spot whose radius-25 area deviates by 1,000,000 into its offset spots within one effect second while conserving the radius-25 area and leaving a 400,000 control below its floor untouched, and breathless gives the cow inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) 300 ticks of naturesaura:breathless at amplifier 0 every 100 ticks while the cow 100 blocks east at spot 0 carries none, and explosion destroys the floor cells at and beside a lone -29,000,000 spot's column (radius-85 area -28,000,000 at the gate: chance 0, strength 5, dist 100) within one 40-tick boundary while the patch 200 blocks east at spot 0 stays dirt"

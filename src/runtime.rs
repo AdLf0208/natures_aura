@@ -972,6 +972,88 @@ pub fn breathless_should_tick(duration: i32, amplifier: i32, coin: bool) -> bool
 }
 
 // ---------------------------------------------------------------------------
+// Drain-spot passive effect: explosion (`ExplosionEffect`)
+// ---------------------------------------------------------------------------
+
+/// The radius the explosion effect measures the area over
+/// (`getAuraInArea(level, pos, 85)`).
+pub const EXPLOSION_RADIUS: i32 = 85;
+
+/// The area-aura floor the effect needs (`aura > -5000000` returns; an area
+/// of exactly -5,000,000 passes).
+pub const EXPLOSION_AREA_FLOOR: i32 = -5_000_000;
+
+/// How often the effect fires (`level.getGameTime() % 40 != 0` returns). The
+/// port's effects driver is a running-tick counter, so the period is the
+/// same 40 ticks at an arbitrary phase (balance/breathless precedent).
+pub const EXPLOSION_TICKS: i64 = 40;
+
+/// What one explosion pass derives from a spot (`ExplosionEffect.calcValues`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Explosion {
+    /// The blast radius (`min(|aura| / 5000000F, 5F)`).
+    pub strength: f32,
+    /// The scatter/reach limit (`clamp(|aura| / 200000, 25, 100)`).
+    pub dist: i32,
+}
+
+/// Whether an explosion pass fires, and with what blast.
+///
+/// Upstream fires only at a *negative* spot whose radius-85 area aura is at
+/// most -5,000,000. The random gate `chance = 140 - |aura| / 200000` refuses
+/// unless `nextInt(chance) == 0` when `chance > 1`; the glue supplies that
+/// draw as `coin` (a splitmix64 counter, breathless precedent), so a chance
+/// of 1 or below — an area debt of 27,800,000 or more — always fires.
+/// `strength` rises one per 5,000,000 of area debt, capped at 5 (upstream's
+/// `strength <= 0` refusal is unreachable once the -5,000,000 floor passes,
+/// as strength is then at least 1); `dist` is one block per 200,000 of debt,
+/// clamped to 25..=100. The magnitude is taken in i64 so `i32::MIN` cannot
+/// overflow the way Java's `Math.abs(int)` would.
+#[must_use]
+pub fn explosion(spot: i32, area_aura: i32, coin: bool) -> Option<Explosion> {
+    if spot >= 0 || area_aura > EXPLOSION_AREA_FLOOR {
+        return None;
+    }
+    let magnitude = i64::from(area_aura.unsigned_abs());
+    let chance = 140 - magnitude / 200_000;
+    if chance > 1 && !coin {
+        return None;
+    }
+    let strength = ((magnitude as f32) / 5_000_000.0).min(5.0);
+    if strength <= 0.0 {
+        return None;
+    }
+    let dist = (magnitude / 200_000).clamp(25, 100) as i32;
+    Some(Explosion { strength, dist })
+}
+
+/// Whether the explosion pass is due on this tick (`gameTime % 40 == 0`).
+#[must_use]
+pub fn explosion_due(tick: i64) -> bool {
+    tick % EXPLOSION_TICKS == 0
+}
+
+/// The deterministic explosion centre for one pass: the spot's own column at
+/// the surface height the glue read there, when that position is within
+/// `dist` of the spot (`chosenPos.distSqr(pos) <= dist * dist`, all axes).
+///
+/// Upstream scatters the column by a gaussian draw of `dist` blocks on x/z;
+/// the port centres on the spot column instead (the grass-die spot-first
+/// precedent, recorded in `notes.md`), which keeps the blast observable and
+/// inside the same reach rule.
+#[must_use]
+pub fn explosion_target(pos: [i32; 3], surface_y: i32, params: &Explosion) -> Option<[i32; 3]> {
+    let dx = i64::from(pos[0]) - i64::from(pos[0]);
+    let dy = i64::from(surface_y) - i64::from(pos[1]);
+    let dz = i64::from(pos[2]) - i64::from(pos[2]);
+    let limit = i64::from(params.dist) * i64::from(params.dist);
+    if dx * dx + dy * dy + dz * dz > limit {
+        return None;
+    }
+    Some([pos[0], surface_y, pos[2]])
+}
+
+// ---------------------------------------------------------------------------
 // Drain-spot passive effect: balance (`BalanceEffect`)
 // ---------------------------------------------------------------------------
 
@@ -2907,6 +2989,109 @@ mod tests {
         assert!(!breathless_should_tick(26, 3, true));
         assert!(!breathless_should_tick(200, 8, true));
         assert!(breathless_should_tick(0, 0, true));
+    }
+
+    #[test]
+    fn explosion_fires_only_at_a_deep_negative_area_with_the_java_strength_dist_and_chance_rules() {
+        // Threshold: spot >= 0 or area > -5,000,000 refuses; equality passes.
+        assert_eq!(explosion(0, -28_000_000, true), None);
+        assert_eq!(explosion(1, -28_000_000, true), None);
+        assert_eq!(explosion(-1, -4_999_999, true), None);
+        // At exactly -5,000,000: chance = 140 - 25 = 115, so the coin decides;
+        // strength = 1, dist = clamp(25, 25, 100) = 25.
+        assert_eq!(explosion(-1, -5_000_000, false), None);
+        assert_eq!(
+            explosion(-1, -5_000_000, true),
+            Some(Explosion {
+                strength: 1.0,
+                dist: 25,
+            })
+        );
+        // Strength steps: one per 5,000,000 of area debt; dist one per 200,000.
+        assert_eq!(
+            explosion(-1, -10_000_000, true),
+            Some(Explosion {
+                strength: 2.0,
+                dist: 50,
+            })
+        );
+        assert_eq!(
+            explosion(-1, -12_500_000, true),
+            Some(Explosion {
+                strength: 2.5,
+                dist: 62,
+            })
+        );
+        // chance == 3 at -27,600,000 (140 - 138): the coin still decides.
+        assert_eq!(explosion(-1, -27_600_000, false), None);
+        assert_eq!(
+            explosion(-1, -27_600_000, true),
+            Some(Explosion {
+                strength: 5.0,
+                dist: 100,
+            })
+        );
+        // chance == 1 at -27,800,000 (140 - 139): `chance > 1` is false, so
+        // the pass always fires whatever the coin did.
+        assert_eq!(
+            explosion(-1, -27_800_000, false),
+            Some(Explosion {
+                strength: 5.0,
+                dist: 100,
+            })
+        );
+        // chance == 0 at the phase-U tune (spot -29,000,000, area -28,000,000):
+        // always fires, strength capped at 5, dist clamped at 100.
+        assert_eq!(
+            explosion(-29_000_000, -28_000_000, false),
+            Some(Explosion {
+                strength: 5.0,
+                dist: 100,
+            })
+        );
+        // The deepest possible area: strength/dist still cap, no abs overflow.
+        assert_eq!(
+            explosion(-1, i32::MIN, false),
+            Some(Explosion {
+                strength: 5.0,
+                dist: 100,
+            })
+        );
+        assert_eq!(EXPLOSION_RADIUS, 85);
+        assert_eq!(EXPLOSION_AREA_FLOOR, -5_000_000);
+        assert_eq!(EXPLOSION_TICKS, 40);
+    }
+
+    #[test]
+    fn explosion_is_due_every_forty_ticks() {
+        for tick in [0_i64, 40, 80, 200, 1_000] {
+            assert!(explosion_due(tick), "tick {tick}");
+        }
+        for tick in [1_i64, 20, 39, 41, 99] {
+            assert!(!explosion_due(tick), "tick {tick}");
+        }
+    }
+
+    #[test]
+    fn explosion_target_is_the_spot_column_when_the_surface_is_within_dist() {
+        let params = Explosion {
+            strength: 5.0,
+            dist: 25,
+        };
+        let pos = [1180, 200, 40];
+        // The deterministic centre is the spot column at the surface height
+        // (grass-die spot-first precedent); the reach check is upstream's
+        // `chosenPos.distSqr(pos) <= dist * dist` over all three axes.
+        assert_eq!(explosion_target(pos, 200, &params), Some([1180, 200, 40]));
+        assert_eq!(explosion_target(pos, 210, &params), Some([1180, 210, 40]));
+        assert_eq!(explosion_target(pos, 225, &params), Some([1180, 225, 40]));
+        assert_eq!(explosion_target(pos, 226, &params), None);
+        let wide = Explosion {
+            strength: 5.0,
+            dist: 100,
+        };
+        assert_eq!(explosion_target(pos, 120, &wide), Some([1180, 120, 40]));
+        assert_eq!(explosion_target(pos, 99, &wide), None);
     }
 
     #[test]
