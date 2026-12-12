@@ -42,6 +42,7 @@ BLOCKS = [
     "decayed_leaves",
     "moss_generator",
     "flower_generator",
+    "oak_generator",
     "generator_limit_remover",
 ]
 ITEMS = ["infused_iron", "tainted_gold", "gold_fiber"]
@@ -58,6 +59,9 @@ CARRIED = [
     f"assets/{MOD}/textures/block/generator_limit_remover_top.png",
     # The flower generator's cube_bottom_top model does the same.
     f"assets/{MOD}/textures/block/flower_generator_top.png",
+    # The oak generator's cube_bottom_top model does the same.
+    f"assets/{MOD}/textures/block/oak_generator_bottom.png",
+    f"assets/{MOD}/textures/block/oak_generator_top.png",
     *(f"assets/{MOD}/textures/item/{name}.png" for name in ITEMS),
     f"assets/{MOD}/lang/en_us.json",
     *(f"data/{MOD}/tags/block/altar_{kind}.json" for kind in ("wood", "stone", "gold_brick", "fancy_brick")),
@@ -93,6 +97,14 @@ def item_definition(name: str) -> dict:
 #    generator it is NOT in the jar's pickaxe tag (its class is no
 #    `IPickaxeBreakable`), so it is not added to `MINEABLE_PICKAXE` here, and
 #    its crafting recipe needs the uncarried `token_joy`, so it is not carried.
+#  - `oak_generator` is `BlockOakGenerator`:
+#    `Properties.of().strength(2F).sound(SoundType.WOOD)`, a single-state cube
+#    (`cube_bottom_top` model). Like the flower generator it is
+#    `IAxeBreakable` (so it joins the jar's axe tag below) and upstream sets
+#    no correct-tool-for-drops, so `requires_tool` stays false and any tool
+#    drops it, as the flower generator does. Its crafting recipe needs the
+#    uncarried `token_fear` (and an `aura_bottle` component ingredient), so
+#    it is not carried.
 #  - `generator_limit_remover` is `BlockGeneratorLimitRemover`:
 #    `Properties.of().strength(2F).sound(SoundType.STONE)`, a single-state cube
 #    (`cube_bottom_top` model). Upstream gives it an empty block entity for its
@@ -188,6 +200,17 @@ BLOCK_DECLARATIONS = {
             "requires_tool": False,
         },
     },
+    "oak_generator": {
+        "template": "minecraft:oak_planks",
+        "properties": {
+            "hardness": 2.0,
+            "explosion_resistance": 2.0,
+            # The wood sound upstream uses, named through the template block
+            # (see flower_generator above).
+            "sounds": "minecraft:oak_planks",
+            "requires_tool": False,
+        },
+    },
 }
 
 # The three plain materials (`ModItems`: `new ItemBase("infused_iron")` …).
@@ -216,6 +239,15 @@ MINEABLE_PICKAXE = {
 }
 SMALL_FLOWERS = {"values": [f"{MOD}:aura_bloom"]}
 LEAVES_TAG = {"values": [f"{MOD}:decayed_leaves"]}
+# The jar's axe tag (`IAxeBreakable` blocks), filtered to the carried blocks:
+# the flower generator's entry was missed in 0.2.9 (only its pickaxe absence
+# was checked); both generators carry it now.
+MINEABLE_AXE = {
+    "values": [
+        f"{MOD}:flower_generator",
+        f"{MOD}:oak_generator",
+    ]
+}
 
 # The `gold_fiber` recipe names `c:nuggets/gold`, which the prepared 26.3 root
 # does not ship; an unknown tag is an empty ingredient, so it is written.
@@ -293,6 +325,7 @@ def main() -> None:
         write(f"data/{MOD}/horizon/item/{name}.json", declaration)
     write(f"data/{MOD}/horizon/creative_tab/natures_aura.json", TAB)
     write("data/minecraft/tags/block/mineable/pickaxe.json", MINEABLE_PICKAXE)
+    write("data/minecraft/tags/block/mineable/axe.json", MINEABLE_AXE)
     write("data/minecraft/tags/block/small_flowers.json", SMALL_FLOWERS)
     write("data/minecraft/tags/block/leaves.json", LEAVES_TAG)
     for relative, data in CONVENTION_TAGS.items():

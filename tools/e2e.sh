@@ -40,6 +40,16 @@
 #       is unchanged; with `generator_limit_remover` below it consumes the
 #       next poppy and generates its diminished 24,000 past the cap.
 #       SELFTEST=flower-cap inverts the refused area assertion and must FAIL.
+#  O    the oak generator: a fancy-oak sapling growth within 10 blocks is
+#       downgraded to plain oak and queued; with the radius-35 area tuned
+#       to 1,900,000 the queued tree's log generates exactly 100,000 aura
+#       (the tree stays); at 2,000,000 without a limit remover fifteen
+#       further growths leave the area unchanged; with
+#       `generator_limit_remover` below the next fancy growth generates
+#       its 100,000 past the cap. Fancy is drawn 1 time in 10 (the oak
+#       grower's weights), so each leg bonemeals fresh saplings until its
+#       fancy growth lands. SELFTEST=oak-cap inverts the refused area
+#       assertion and must FAIL.
 #
 # The game is a launcher-built client that carries the flat `.hmod` (the SDK
 # format, 2026-11-18): no `--dev-mod`, because `assets/` and `data/` travel in
@@ -151,6 +161,19 @@ FLOWER_TUNED_AREA=1975000
 FLOWER_SECOND_AURA=24500
 FLOWER_THIRD_AURA=24000
 FLOWER_PAST_CAP=$((CAP_AREA + FLOWER_THIRD_AURA))
+# The oak generator's patch: 80 blocks from the flower patch (outside both
+# radius-35 areas), with its own dirt floor. Six blooms tune the radius-35
+# area to exactly 1,900,000; the generator stands at EX and each attempt's
+# sapling 4 blocks west of it, well inside its radius-10 search. The blooms
+# at x+6..+11 are outside every sapling's flower neighbourhood, so the
+# plain (not bees) oak grower draws.
+EX=520
+EY=200
+EZ=40
+OAK_AURA=100000
+OAK_TUNED_AREA=1900000
+OAK_PAST_CAP=$((CAP_AREA + OAK_AURA))
+OAK_MAX_ATTEMPTS=60
 # The chunk base every area read starts from, and what the bloom adds.
 DEFAULT_AURA=1000000
 BLOOM_AURA=150000
@@ -519,7 +542,7 @@ ctl wait 3
 echo "== H: every carried item is give-able, every block places and drops, unknown ids are refused =="
 for id in naturesaura:aura_bloom naturesaura:nature_altar naturesaura:gold_brick \
           naturesaura:infused_stone naturesaura:decayed_leaves naturesaura:moss_generator \
-          naturesaura:flower_generator naturesaura:generator_limit_remover naturesaura:infused_iron \
+          naturesaura:flower_generator naturesaura:oak_generator naturesaura:generator_limit_remover naturesaura:infused_iron \
           naturesaura:tainted_gold naturesaura:gold_fiber; do
     ctl command "clear @s" >/dev/null
     ctl give "$id" 1 >/dev/null || fail "give $id failed"
@@ -527,8 +550,8 @@ for id in naturesaura:aura_bloom naturesaura:nature_altar naturesaura:gold_brick
     held=$(ctl inventory | jq -r --arg i "$id" '.counts[$i] // 0')
     [ "$held" -ge 1 ] || fail "$id is not in the inventory after give ($held)"
 done
-echo "  all eleven carried items read back from the inventory"
-# Eight blocks on the arena floor, each read back after placement.
+echo "  all twelve carried items read back from the inventory"
+# Nine blocks on the arena floor, each read back after placement.
 ctl command "execute in minecraft:overworld run setblock $((AX - 6)) $AY $((AZ + 8)) naturesaura:aura_bloom" >/dev/null
 ctl command "execute in minecraft:overworld run setblock $((AX - 4)) $AY $((AZ + 8)) naturesaura:infused_stone" >/dev/null
 ctl command "execute in minecraft:overworld run setblock $((AX - 2)) $AY $((AZ + 8)) naturesaura:gold_brick" >/dev/null
@@ -537,16 +560,17 @@ ctl command "execute in minecraft:overworld run setblock $((AX + 2)) $AY $((AZ +
 ctl command "execute in minecraft:overworld run setblock $((AX + 8)) $AY $((AZ + 8)) naturesaura:moss_generator" >/dev/null
 ctl command "execute in minecraft:overworld run setblock $((AX + 10)) $AY $((AZ + 8)) naturesaura:generator_limit_remover" >/dev/null
 ctl command "execute in minecraft:overworld run setblock $((AX + 12)) $AY $((AZ + 8)) naturesaura:flower_generator" >/dev/null
+ctl command "execute in minecraft:overworld run setblock $((AX + 14)) $AY $((AZ + 8)) naturesaura:oak_generator" >/dev/null
 ctl wait 6
 for pair in "naturesaura:aura_bloom $((AX - 6))" "naturesaura:infused_stone $((AX - 4))" \
             "naturesaura:gold_brick $((AX - 2))" "naturesaura:nature_altar $AX" \
             "naturesaura:decayed_leaves $((AX + 2))" "naturesaura:moss_generator $((AX + 8))" \
             "naturesaura:generator_limit_remover $((AX + 10))" \
-            "naturesaura:flower_generator $((AX + 12))"; do
+            "naturesaura:flower_generator $((AX + 12))" "naturesaura:oak_generator $((AX + 14))"; do
     set -- $pair
     [ "$(block_name "$2" "$AY" $((AZ + 8)))" = "$1" ] || fail "$1 did not place"
 done
-echo "  aura_bloom, infused_stone, gold_brick, nature_altar, decayed_leaves, moss_generator, flower_generator and generator_limit_remover each placed and read back"
+echo "  aura_bloom, infused_stone, gold_brick, nature_altar, decayed_leaves, moss_generator, flower_generator, oak_generator and generator_limit_remover each placed and read back"
 unknown=$(ctl command "give @s naturesaura:not_an_item 1" | jq -r '.chat[]?' | tr '\n' ' ')
 echo "  give naturesaura:not_an_item: $unknown"
 case "$unknown" in
@@ -577,13 +601,13 @@ echo "  vanilla stone: $reply"
 # the break path reports *a* drop at all, so the differential proves the harness.
 got=$(jq '[.drops[]] | add // 0' <<<"$reply")
 [ "$got" -ge 1 ] || fail "the vanilla control block dropped nothing: $reply"
-# The seven carried blocks in the arena row; the bloom is hand-breakable, the
-# other six need the iron pickaxe held above (the flower generator drops itself
-# to any tool, as upstream's loot has no tool condition).
+# The eight carried blocks in the arena row; the bloom is hand-breakable, the
+# other seven need the iron pickaxe held above (the flower and oak generators
+# drop themselves to any tool, as upstream's loot has no tool condition).
 for pair in "naturesaura:aura_bloom $((AX - 6))" "naturesaura:infused_stone $((AX - 4))" \
             "naturesaura:gold_brick $((AX - 2))" "naturesaura:nature_altar $AX" \
             "naturesaura:moss_generator $((AX + 8))" "naturesaura:generator_limit_remover $((AX + 10))" \
-            "naturesaura:flower_generator $((AX + 12))"; do
+            "naturesaura:flower_generator $((AX + 12))" "naturesaura:oak_generator $((AX + 14))"; do
     set -- $pair
     reply=$(break_block "$2" "$AY" $((AZ + 8)))
     echo "  $1: $reply"
@@ -615,7 +639,7 @@ got=$(jq -r '.drops["naturesaura:decayed_leaves"] // 0' <<<"$reply")
     || fail "the silk-touch-broken decayed leaves are still there"
 ctl command "gamemode creative @s" >/dev/null
 ctl command "clear @s" >/dev/null
-echo "  all eight carried loot tables dropped their block (decayed leaves only with silk touch)"
+echo "  all nine carried loot tables dropped their block (decayed leaves only with silk touch)"
 
 echo "== J: a drained spot kills grass; an undrained spot under grass does not =="
 # Two identical grass blocks 100 blocks apart, outside each other's influence.
@@ -799,4 +823,97 @@ aura "$FX" "$FY" "$FZ" 35
 expect "the flower area past the cap with a limit remover below" "$AREA" "$FLOWER_PAST_CAP"
 echo "  area $AREA: with the generator limit remover below, the flower generator generated its diminished $FLOWER_THIRD_AURA past the cap"
 
-echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, both carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all eleven carried items read back, all eight carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it"
+echo "== O: the oak generator downgrades a fancy oak, generates 100,000 for its log, and respects the cap =="
+# Stand at the oak patch so its chunks stay loaded, lay a dirt floor, then
+# tune the radius-35 area with six blooms (+150,000 each):
+# 1,000,000 + 6*150,000 = 1,900,000 exactly.
+ctl command "execute in minecraft:overworld run tp @s $((EX - 2)).5 $EY $EZ.5" >/dev/null
+ctl wait 40
+ctl command "execute in minecraft:overworld run fill $((EX - 10)) $((EY - 1)) $((EZ - 10)) $((EX + 14)) $((EY - 1)) $((EZ + 10)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run fill $((EX - 10)) $EY $((EZ - 10)) $((EX + 14)) $((EY + 3)) $((EZ + 10)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+for i in 1 2 3 4 5 6; do
+    ctl command "execute in minecraft:overworld run setblock $((EX + 5 + i)) $EY $EZ naturesaura:aura_bloom" >/dev/null
+done
+ctl wait 30 >/dev/null
+aura "$EX" "$EY" "$EZ" 35
+expect "the tuned oak radius-35 area" "$AREA" "$OAK_TUNED_AREA"
+ctl command "execute in minecraft:overworld run setblock $EX $EY $EZ naturesaura:oak_generator" >/dev/null
+ctl wait 10 >/dev/null
+expect "the oak generator placed" "$(block_name "$EX" "$EY" "$EZ")" "naturesaura:oak_generator"
+hold minecraft:bone_meal 64
+# One attempt: clear the last tree, plant a fresh oak sapling 4 blocks west
+# of the generator, and bonemeal it until it grows (stage 0 -> 1 -> growth,
+# where the fancy/plain feature is drawn; a random tick may advance the
+# stage between clicks and a growth whose placement fails leaves the
+# sapling planted, so keep clicking — bonemeal on a grown tree is a no-op).
+# A plain growth changes nothing; a fancy one is downgraded, queued, and
+# paid 100,000 on the next tick.
+oak_grow_attempt() {
+    ctl command "execute in minecraft:overworld run fill $((EX - 8)) $EY $((EZ - 5)) $((EX - 1)) $((EY + 12)) $((EZ + 5)) minecraft:air" >/dev/null
+    ctl wait 4 >/dev/null
+    ctl command "execute in minecraft:overworld run setblock $((EX - 4)) $EY $EZ minecraft:oak_sapling" >/dev/null
+    ctl wait 3 >/dev/null
+    local clicks=0
+    # A growth draw often fails to place in this harness (a control probe
+    # with no generator fails the same way), so keep bonemealing: 30 draws
+    # make a stuck sapling a practical impossibility.
+    while [ "$(block_name $((EX - 4)) $EY $EZ)" = "minecraft:oak_sapling" ] && [ "$clicks" -lt 30 ]; do
+        click $((EX - 4)) $EY $EZ
+        clicks=$((clicks + 1))
+        ctl wait 10 >/dev/null
+    done
+    ctl wait 15 >/dev/null
+    expect "the attempt's sapling grew into an oak tree" "$(block_name $((EX - 4)) $EY $EZ)" "minecraft:oak_log"
+}
+# Below the cap: bonemeal fresh saplings until a fancy growth lands; its
+# downgraded tree must still stand as oak log and pay exactly 100,000.
+oak_attempts=0
+oak_fancy=false
+while [ "$oak_attempts" -lt "$OAK_MAX_ATTEMPTS" ]; do
+    oak_attempts=$((oak_attempts + 1))
+    oak_grow_attempt
+    aura "$EX" "$EY" "$EZ" 35
+    if [ "$AREA" = "$CAP_AREA" ]; then
+        oak_fancy=true
+        break
+    fi
+    expect "the area after a plain oak growth (attempt $oak_attempts)" "$AREA" "$OAK_TUNED_AREA"
+done
+[ "$oak_fancy" = true ] || fail "no fancy oak grew within $OAK_MAX_ATTEMPTS attempts below the cap"
+echo "  area $AREA: a fancy oak grew on attempt $oak_attempts, was downgraded to plain oak, and its log generated exactly $OAK_AURA (the tree still stands)"
+# At the cap without a limit remover: fifteen more growths, fancy or not,
+# may not move the area (a fancy one is queued and refused; a plain one is
+# never queued). The sapling position keeps each attempt's grown log.
+for _ in $(seq 1 15); do
+    oak_grow_attempt
+done
+aura "$EX" "$EY" "$EZ" 35
+if [ "$SELFTEST" = oak-cap ]; then
+    expect "the capped oak area (selftest: must fail)" "$AREA" "$OAK_PAST_CAP"
+else
+    expect "the capped oak area is unchanged" "$AREA" "$CAP_AREA"
+fi
+echo "  area $AREA: at the cap fifteen oak growths generated nothing"
+# With the limit remover directly below, the next fancy growth pays past
+# the cap; plain growths in between still change nothing.
+ctl command "execute in minecraft:overworld run setblock $EX $((EY - 1)) $EZ naturesaura:generator_limit_remover" >/dev/null
+ctl wait 6 >/dev/null
+oak_attempts=0
+oak_fancy=false
+while [ "$oak_attempts" -lt "$OAK_MAX_ATTEMPTS" ]; do
+    oak_attempts=$((oak_attempts + 1))
+    oak_grow_attempt
+    aura "$EX" "$EY" "$EZ" 35
+    if [ "$AREA" = "$OAK_PAST_CAP" ]; then
+        oak_fancy=true
+        break
+    fi
+    expect "the capped oak area after a plain growth with the remover below (attempt $oak_attempts)" "$AREA" "$CAP_AREA"
+done
+[ "$oak_fancy" = true ] || fail "no fancy oak grew within $OAK_MAX_ATTEMPTS attempts with the limit remover below"
+expect "the generator limit remover is still below the oak generator" "$(block_name "$EX" $((EY - 1)) "$EZ")" "naturesaura:generator_limit_remover"
+echo "  area $AREA: with the generator limit remover below, a fancy oak grew on attempt $oak_attempts and generated its $OAK_AURA past the cap"
+
+echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, both carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all twelve carried items read back, all nine carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout"

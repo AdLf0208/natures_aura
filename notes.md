@@ -355,7 +355,7 @@ and `PacketAuraChunk` sync.
 | The altar's waterlogging | the slice's block templates have no waterlogged state | not carried (`BlockNatureAltar.hasWaterlogging`) |
 | The bloom's ground set | `minecraft:poppy` allows mycelium, moss, mud and rooted dirt too | upstream's five grounds are covered; the four extra ones are a template deviation |
 | Aura-container items | the altar's "fill the held item's aura" branch | not in the slice (no such items carried); the tick goes straight to the recipe |
-| The generators' cap (`area + toAdd <= 2 * DEFAULT_AURA`) | upstream `canGenerateRightNow` on generators | **closed for the moss generator (0.2.8) and the flower generator (0.2.9)** — the bloom stays uncapped upstream and in this port; both generators now carry the predicate `limit_remover_below || area + to_add <= 2 * DEFAULT_AURA` (see the moss and flower generator sections below). The oak generator remains uncarried |
+| The generators' cap (`area + toAdd <= 2 * DEFAULT_AURA`) | upstream `canGenerateRightNow` on generators | **closed for the moss generator (0.2.8), the flower generator (0.2.9) and the oak generator (0.2.10)** — the bloom stays uncapped upstream and in this port; all three gated generators now carry the predicate `limit_remover_below || area + to_add <= 2 * DEFAULT_AURA` (see the moss, flower and oak generator sections below) |
 | The altar's own recipe | upstream has none (the tree ritual makes it) | given by the harness in the e2e; a player gets it from the tree ritual, which is a later slice |
 | Block-entity writes in a tick | the altar writes its own state each tick | it writes the block entity's saved compound the tick part is handed (`event.entity.nbt`, the SDK's checked view) and leaves the reply `Changed`, so the chunk saves what the tick did; the 0.1.0 e2e proved the state survives across ticks and the ritual completes |
 
@@ -1694,3 +1694,213 @@ Skills: superpowers/using-superpowers,writing-plans,test-driven-development,syst
   area unchanged; with `generator_limit_remover` below assert the gain.
   A `SELFTEST=oak-cap` leg inverts the capped assertion to `EXIT:1`, and the
   moss phase M and flower phase N stay green in the same run.
+
+## Slice — the oak generator (0.2.10, 2026-12-12)
+
+**Version 0.2.10.** Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** / mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, for 26.3. This slice carries the oak
+generator — the generator-cap gap row's last remainder after moss (0.2.8) and
+flower (0.2.9) — closing that row. It was not published by this job; the
+orchestrator appends it to PR #1859.
+
+### Upstream semantics, re-derived at tag 41.10 (evidence: `oakgenerator-derivation.log`)
+
+The oak generator is **not** a scan-and-consume generator like moss and flower;
+the brief's "place over its target" shape is wrong against the artefact, and
+the artefact wins:
+
+- `BlockOakGenerator.onTreeGrow` (NeoForge `BlockGrowFeatureEvent`, `:34-51`):
+  server side, Overworld aura type only, the growing block a `SaplingBlock`.
+  It looks for an oak generator within radius **10** of the sapling
+  (`Helper.getBlockEntitiesInArea`, `Helper.java:66-82`, first oak tile wins);
+  if the feature about to grow has a plain counterpart
+  (`getReplacement`, `:73-89` — `FANCY_OAK`/`FANCY_OAK_BEES` → `OAK`,
+  `_002` → `OAK_BEES_002`, `_0002` → `OAK_BEES_0002`, `_005` → `OAK_BEES_005`),
+  it downgrades the feature and queues the sapling position on that
+  generator (`scheduledBigTrees.add(pos)`). Any other feature (plain oak
+  included) is neither scheduled nor replaced.
+- `BlockEntityOakGenerator.tick` (`:21-38`): drains the whole queue FIFO;
+  for each position now holding a `minecraft:logs` block it generates
+  `toAdd = 100000` when `canGenerateRightNow(100000)` allows (radius-35 area
+  + 100,000 <= 2,000,000, allow-on-equal; a `generator_limit_remover` below
+  bypasses — `wantsLimitRemover() = true`, `:41-44`), else it spawns
+  cannot-generate particles. A queued position holding no log is silently
+  dropped. **The tree is never removed or converted** — the log remains
+  either way, refused or not.
+- The queue is never saved (no save override; `BlockEntityImpl.writeNBT`
+  writes only `redstone`), so a scheduled tree is lost across a restart.
+
+### Red, then green
+
+Red (new tests only, `oak-red.log`, slot exit 101): `oak_replacement`,
+`is_sapling_block`, `oak_generator_search`, `OakQueue` and the constants did
+not exist (22 errors). Green: **39 passed** (34 before + the fancy→plain
+table with plain/mega negatives, the 1,900,000 tune + cap + remover
+predicate, the vanilla sapling id set, the radius-10 sphere search with
+out-of-sphere exclusions, and the per-generator FIFO queue), `oak-green.log`
+and the post-glue `oak-lint.log`. Two glue compile errors were fixed on the
+way: `gen` is a reserved keyword, and the grow event's position is a
+`BlockPos` struct converted once to `[i32; 3]`.
+
+### The change
+
+- `src/runtime.rs`: `oak_replacement`, `is_sapling_block`,
+  `oak_generator_search`, `OakQueue`, and the constants
+  (`OAK_GENERATOR_AURA = 100_000`, `OAK_GENERATOR_RADIUS = 10`,
+  `LOGS_TAG = "minecraft:logs"`).
+- `src/lib.rs`: `Hooks::block_grow_feature` — the pin's
+  `BlockGrowFeatureEvent` hook (`sdk/.../hooks/block_grow_feature.rs:17`,
+  mutable `feature`, `LevelDimension`): Overworld only, replacement gate
+  first, sapling-id check, radius-10 sphere search for the generator
+  block, feature downgrade, queue push. `OakPart` on the new
+  `oak_generator` block-entity type: drains its queue every tick, asks the
+  merged `minecraft:logs` tag at each queued position, and generates
+  100,000 through `can_generate` + `generate_aura` — the log itself is
+  never written.
+- `tools/assemble_content.py`: `oak_generator` carried from the kept jar
+  (blockstate, block/item models, side/bottom/top textures, item
+  definition, declaration, loot table, creative-tab entry; `oak-carry.log`),
+  plus the jar's axe tag filtered to the carried blocks
+  (`flower_generator`, `oak_generator`). The flower entry corrects 0.2.9,
+  which checked only the pickaxe tag for it (its class is
+  `IAxeBreakable`, as oak's is); neither block sets
+  correct-tool-for-drops upstream, so both declarations keep
+  `requires_tool: false` and any tool drops them. The oak recipe needs the
+  uncarried `token_fear` (and an `aura_bottle` component), so it is not
+  carried, as with moss and flower.
+- E2e phase O, and phases H/I extended from eight blocks and eleven items
+  to nine and twelve. Version bumped 0.2.9 to 0.2.10 in
+  `horizon-mod.toml` and `Cargo.toml`.
+
+Deviations, recorded in `runtime.rs`/`lib.rs`: the sapling test matches the
+vanilla sapling id set (the pin has no block-class test in the grow hook);
+modded `SaplingBlock` subclasses outside it are missed, unreachable for a
+fancy-oak feature. The generator search is a deterministic cube-sphere
+scan where upstream iterates a chunk's block-entity set (unspecified
+order, first match). The queue is a volatile static (the grow hook holds
+no block-entity write): lost on restart like upstream's, but it survives
+a chunk unload upstream's block entity would not. Cannot-generate and
+oak particles are not ported (no client packet surface, moss/flower
+precedent), and neither is the client visualization bounds.
+
+### In-game proof (phase O, one run with A-N; evidence `naturesaura-e2e/e2e-launcher.log`)
+
+Tuning used only existing surfaces: six blooms (+150,000 each) read back at
+radius 35 as exactly 1,900,000. Each attempt plants a fresh oak sapling 4
+blocks west of the generator and bonemeals it until it grows; a control
+probe with no generator placed showed growth draws often fail to place in
+this harness, so an attempt bonemeals up to 30 times (the sapling's
+neighbourhood on failure held only the stage-1 sapling — no obstruction).
+
+```
+Nature's Aura at 520, 200, 40 (radius 35): area=1900000 base=1000000 spots=900000 count=6
+Nature's Aura at 520, 200, 40 (radius 35): area=2000000 base=1000000 spots=1000000 count=7
+area 2000000: a fancy oak grew on attempt 4, was downgraded to plain oak, and its log generated exactly 100000 (the tree still stands)
+Nature's Aura at 520, 200, 40 (radius 35): area=2000000 base=1000000 spots=1000000 count=7
+area 2000000: at the cap fifteen oak growths generated nothing
+Nature's Aura at 520, 200, 40 (radius 35): area=2100000 base=1000000 spots=1100000 count=7
+area 2100000: with the generator limit remover below, a fancy oak grew on attempt 28 and generated its 100000 past the cap
+```
+
+Below the cap the fancy growth's position reads `minecraft:oak_log` after
+the tick (the downgraded tree stands; nothing is consumed) and the parsed
+area gained exactly 100,000 (1,900,000 to 2,000,000). At exactly 2,000,000
+without a remover, fifteen further growths left the area unchanged. With
+`naturesaura:generator_limit_remover` below, the next fancy growth paid
+its 100,000 to 2,100,000. Fail-capable legs: `SELFTEST=oak-cap` inverts the
+refused-area assertion to `EXIT:1`; `SELFTEST=1` inverts the altar
+conservation to `EXIT:1`; the unmodded control leg shows no
+`/naturesaura` command and no bloom block, then the modded run passes.
+Phases A-N (bloom, altar, recipes, items/blocks/loot, grass death, leaf
+tag, stone tag, moss M, flower N) stayed green in the same default run.
+No screenshot claimed: the leg is `--offscreen` and asserts parsed values.
+
+### Ladder (all through `build-slot.sh`; `BUILD_LOCAL=1` only for the scoped `check`/`fits` step)
+
+`check`/`fits` ran local because the remote runner cannot verify the signed
+SDK channel (`HORIZON_SDK_BASE=ports/_shared/sdk/11cd443/channel`, the
+recorded repin trap); every other cargo step was forwarded with
+`BUILD_LOCAL` unset. The e2e legs stayed local through leased
+`--step e2e` runs (the script names absolute local paths and launches
+`--offscreen`).
+
+| Check | Result |
+|---|---|
+| `cargo test --offline` | **39 passed**, 0 failed, exit 0 (`oak-lint.log`, `oak-green.log`) |
+| `cargo clippy --all-targets --offline -- -D warnings` | exit 0 (`oak-lint.log`) |
+| `cargo fmt --check` | clean, exit 0 (`oak-lint.log`, after three manual formatting fixes from its first diff) |
+| Package twice (`rm -f Cargo.lock && cargo horizon-mod build` x2 in one lease) | `cmp`-identical, exit 0 (`oak-build.log`) |
+| `cargo horizon-mod check naturesaura.hmod` (local) | `naturesaura 0.2.10 (native-mod, format native-1/11cd4438f.../e59da90..., for 26.3)`, 85667 bytes, sha256 `4c0462e07e8c627138cae742667b717fdbe9944b0cd2f1c465a78c1fa99bf050`, exit 0 (`oak-check-fits.log`) |
+| `cargo horizon-mod fits naturesaura.hmod --build 11cd443` (local) | `11cd443  made for`, exit 0 (`oak-check-fits.log`) |
+| `verify-sdk-package.py naturesaura` | **1/1**, including package matches the tree (`oak-verify-package.log`) |
+| `data_shape.py` on tree and package | 11 recipe/loot files in the 26.3 dialect, exit 0 (`oak-data-shape.log`) |
+| Game build | `Compiling naturesaura (1 of 1)`, tag `native-11cd443-7d55a0addc9b` (`oak-launcher-build.log`) |
+| E2e default | phases A-O, `PASS:` + `EXIT:0` (`naturesaura-e2e/e2e-launcher.log`) |
+| Can fail | `SELFTEST=oak-cap` -> `FAIL: the capped oak area (selftest: must fail) is 2000000, expected 2100000` + `EXIT:1` (`e2e-selftest-oak-cap.log`); `SELFTEST=1` -> conservation `FAIL` + `EXIT:1` (`e2e-selftest.log`) |
+| Control | `CONTROL=1` -> `Unknown or incomplete command` / `Unknown block type 'naturesaura:aura_bloom'` in the unmodded game, then all phases pass modded in the same log, `EXIT:0` (`e2e-launcher-control.log`) |
+
+Evidence trap worth recording (the moss/flower slices', repeated): a
+forwarded run's evidence pull-back overwrote same-named canonical logs
+(`sdk-test.log` showed a stale 26-test run) with the remote tree's copies;
+the slice's own `oak-*` logs are the unaffected cited evidence and the
+canonical names were restored from `oak-lint.log` after the last forwarded
+run (verified: `verify-sdk-package.py` then reads `39 passed` from
+`sdk-test.log`).
+
+### Coverage moved by this slice
+
+| Family | In 0.2.10 | Status | Proof |
+|---|---|---|---|
+| oak generator (`BlockEntityOakGenerator` + `BlockOakGenerator.onTreeGrow`) | grow-hook downgrade + queue, tick drain on the merged `minecraft:logs` tag, 100,000 gated by `can_generate`, tree never touched | **tested** | 5 unit tests; phase O (below) |
+| generator cap, oak call site (the gap row's last remainder) | shared `can_generate` predicate, limit-remover-below bypass | **tested** | unit tests (1,900,000 tune, cap refusal, remover); phase O parsed areas |
+| carried `oak_generator` block, item, loot table and axe tag | blockstate/models/textures, declaration (oak-planks template), loot, axe mineable entry, creative tab; no recipe | **tested** | phases H (give/place/read back, 12 items / 9 blocks), I (drops itself), O (generator ticks from the placed block) |
+| flower generator's axe mineable entry | jar axe tag now carried for it too | **tested (tag only)** | `data/minecraft/tags/block/mineable/axe.json` in the package; no gameplay change (drops were already tool-free) |
+| oak generator's recipe (`token_fear`, `aura_bottle`) and fancy-bees worldgen features (`_002`/`_0002`/`bees`) | — | **not ported** | tokens uncarried, as with moss/flower recipes; at this pin no sapling grower draws those features (the pure rule maps them anyway) |
+| cannot-generate / oak particles, visualization | — | **not ported** | no client packet surface in this port (moss precedent) |
+| ore spawn, nether-grass branch of grass death | — | **blocked(no-carried-naturesaura-ore)** / **blocked(no-carried-naturesaura:nether_grass)** | unchanged from slice 5, re-measured at `11cd443` in the 0.2.6 slice |
+| everything from slices 1-4, the leaf-tag, moss and flower slices | unchanged code paths | **tested (unchanged)** | phases A-N green in the same default run; 39 unit tests green |
+
+### Delivery (0.2.10)
+
+`ports/naturesaura/naturesaura.hmod`: **85,667 B**, SHA-256
+`4c0462e07e8c627138cae742667b717fdbe9944b0cd2f1c465a78c1fa99bf050`, 103
+entries, no packed `Cargo.lock`. Changelog for the PR append: the oak
+generator now downgrades a fancy-oak sapling growth within 10 blocks to
+plain oak in the Overworld and generates 100,000 aura for the grown log on
+its next tick, gated by the same 2,000,000 radius-35 cap (a limit remover
+below lifts it); the tree itself is never touched, not even when the cap
+refuses the aura. Proven in game in phase O at parsed areas 1,900,000,
+2,000,000 (capped, unchanged through fifteen growths) and 2,100,000
+(remover below), with a `SELFTEST=oak-cap` inversion. The generator-cap
+gap row is closed: moss, flower and oak all carry the predicate, and the
+bloom stays uncapped as upstream.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
+
+## Next slice
+
+- **Family:** the **plant-boost drain-spot effect**
+  (`chunk/effect/PlantBoostEffect`, from `FINDINGS.md` §3.1's remaining
+  `chunk/effect/*` families). Slice 3 recorded it blocked because
+  `level_bone_meal` sat on the hidden `LevelsBackendMut`; at this pin the
+  generated handle `LevelRef::bone_meal(host, pos)`
+  (`sdk/11cd443/crates/horizon-mod-vocab/generated/mod_api_generated_host.rs:2748`,
+  "apply bone meal to the block at pos as a dispenser does, with no player
+  and no item") is public, so the gate that stopped it needs re-measuring
+  before the brief, not repeating. Ore spawn and the nether-grass branch
+  stay `blocked(...)` from slice 5 (no carried ore / nether-grass block).
+- **Why it fits:** `deep`-tier logic shape on infrastructure this port
+  already owns — the negative-spot driver (`grass_die_second`, every 20
+  ticks), the deterministic target set, and a block write through the
+  level handle. One pure rule plus one glue call beside the grass/leaf
+  branches; no new block, item, machine or API.
+- **In-game assertion:** re-read `PlantBoostEffect.calcValues`/`update` at
+  tag `41.10` first (its threshold, scatter and bonemeal target set), then
+  drain a spot (`/naturesaura drain … 2500000`, radius-50 area negative),
+  plant the effect's target block (e.g. a crop/sapling the effect accepts)
+  at the spot plus an undrained control of the same block 100 blocks
+  away, tick past one effect second, and assert via `ctl block` that the
+  drained target grew/changed exactly as upstream's `performBonemeal`
+  outcome while the control is untouched; `/naturesaura spot`/`aura`
+  prove the threshold crossing. A `SELFTEST=effect-plant` leg inverts the
+  drained outcome to `EXIT:1`. Phases A-O stay green in the same run.

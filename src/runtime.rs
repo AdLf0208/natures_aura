@@ -809,6 +809,136 @@ pub fn flower_targets(
     targets
 }
 
+// ---------------------------------------------------------------------------
+// The oak generator (`BlockEntityOakGenerator` / `BlockOakGenerator`)
+// ---------------------------------------------------------------------------
+
+/// How much aura one scheduled big tree generates (`var toAdd = 100000`).
+pub const OAK_GENERATOR_AURA: i32 = 100_000;
+
+/// The radius (blocks) within which a growing sapling looks for an oak
+/// generator (`Helper.getBlockEntitiesInArea(level, pos, 10, …)`).
+pub const OAK_GENERATOR_RADIUS: i32 = 10;
+
+/// The block tag a scheduled position must hold before its tree generates
+/// (`BlockTags.LOGS` in the oak generator's tick).
+pub const LOGS_TAG: &str = "minecraft:logs";
+
+/// The plain feature a fancy oak growth is downgraded to, and the only
+/// growths the oak generator schedules (`BlockOakGenerator.getReplacement`
+/// at tag 41.10). Any other feature — plain oak included — is left alone:
+/// no schedule, no replacement. At this pin a sapling only ever draws
+/// `fancy_oak` and `fancy_oak_bees_005` of these (the oak grower's trees
+/// and flower-trees lists); the rest are worldgen features upstream maps
+/// the same way, kept so the rule is upstream's whole table.
+#[must_use]
+pub fn oak_replacement(feature: &str) -> Option<&'static str> {
+    match feature {
+        "minecraft:fancy_oak" | "minecraft:fancy_oak_bees" => Some("minecraft:oak"),
+        "minecraft:fancy_oak_bees_002" => Some("minecraft:oak_bees_002"),
+        "minecraft:fancy_oak_bees_0002" => Some("minecraft:oak_bees_0002"),
+        "minecraft:fancy_oak_bees_005" => Some("minecraft:oak_bees_005"),
+        _ => None,
+    }
+}
+
+/// Whether `block` is a vanilla sapling block (`instanceof SaplingBlock`
+/// in upstream's grow handler). The pin exposes no block-class test inside
+/// the grow hook, so this matches the vanilla sapling ids; a modded
+/// `SaplingBlock` subclass outside the set is missed, which cannot matter
+/// for a fancy-oak feature (only the oak grower draws one).
+#[must_use]
+pub fn is_sapling_block(block: &str) -> bool {
+    matches!(
+        block,
+        "minecraft:oak_sapling"
+            | "minecraft:spruce_sapling"
+            | "minecraft:birch_sapling"
+            | "minecraft:jungle_sapling"
+            | "minecraft:acacia_sapling"
+            | "minecraft:dark_oak_sapling"
+            | "minecraft:cherry_sapling"
+            | "minecraft:pale_oak_sapling"
+            | "minecraft:mangrove_propagule"
+            | "minecraft:azalea"
+            | "minecraft:flowering_azalea"
+    )
+}
+
+/// The first oak generator within the [`OAK_GENERATOR_RADIUS`] sphere
+/// around `center` (a growing sapling's position), scanning x outer, then
+/// y, then z and keeping positions whose squared distance is at most the
+/// radius squared — upstream's `getBlockEntitiesInArea` test, whose
+/// iteration order over a chunk's block-entity set is unspecified, so the
+/// deterministic scan order is a recorded deviation with the same end
+/// state. `probe` answers the block id at a position.
+#[must_use]
+pub fn oak_generator_search(
+    center: [i32; 3],
+    mut probe: impl FnMut([i32; 3]) -> String,
+) -> Option<[i32; 3]> {
+    let radius_sq = i64::from(OAK_GENERATOR_RADIUS) * i64::from(OAK_GENERATOR_RADIUS);
+    for x in -OAK_GENERATOR_RADIUS..=OAK_GENERATOR_RADIUS {
+        for y in -OAK_GENERATOR_RADIUS..=OAK_GENERATOR_RADIUS {
+            for z in -OAK_GENERATOR_RADIUS..=OAK_GENERATOR_RADIUS {
+                let dist_sq = i64::from(x) * i64::from(x)
+                    + i64::from(y) * i64::from(y)
+                    + i64::from(z) * i64::from(z);
+                if dist_sq > radius_sq {
+                    continue;
+                }
+                let pos = [center[0] + x, center[1] + y, center[2] + z];
+                if probe(pos) == "naturesaura:oak_generator" {
+                    return Some(pos);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The scheduled big trees (`scheduledBigTrees`): positions a downgraded
+/// fancy-oak growth queued on one generator, drained FIFO by its tick
+/// (`Queue.remove()` takes the head). Upstream keeps one queue per block
+/// entity and never saves it; the glue holds these in a volatile static
+/// (the grow hook has no block-entity write), lost on restart exactly as
+/// upstream's is, but surviving a chunk unload upstream would lose —
+/// recorded deviation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OakQueue {
+    entries: std::collections::VecDeque<([i32; 3], [i32; 3])>,
+}
+
+impl OakQueue {
+    /// No tree scheduled anywhere.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Queues `target` (the growing sapling's position) on `generator`.
+    pub fn push(&mut self, generator: [i32; 3], target: [i32; 3]) {
+        self.entries.push_back((generator, target));
+    }
+
+    /// Removes and answers every tree queued on `generator`, head first;
+    /// other generators' trees stay queued in their order.
+    #[must_use]
+    pub fn take_for(&mut self, generator: [i32; 3]) -> Vec<[i32; 3]> {
+        let mut taken = Vec::new();
+        let mut kept = std::collections::VecDeque::new();
+        for (queued_on, target) in self.entries.drain(..) {
+            if queued_on == generator {
+                taken.push(target);
+            } else {
+                kept.push_back((queued_on, target));
+            }
+        }
+        self.entries = kept;
+        taken
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1449,5 +1579,110 @@ mod tests {
                 ([103, 200, 100], "minecraft:oxeye_daisy".to_owned()),
             ]
         );
+    }
+
+    // ------------------------------------------------------------------
+    // The oak generator (`BlockEntityOakGenerator`)
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn a_fancy_oak_growth_is_downgraded_to_the_plain_feature() {
+        assert_eq!(OAK_GENERATOR_AURA, 100_000);
+        assert_eq!(OAK_GENERATOR_RADIUS, 10);
+        assert_eq!(LOGS_TAG, "minecraft:logs");
+        assert_eq!(
+            oak_replacement("minecraft:fancy_oak"),
+            Some("minecraft:oak")
+        );
+        assert_eq!(
+            oak_replacement("minecraft:fancy_oak_bees"),
+            Some("minecraft:oak")
+        );
+        assert_eq!(
+            oak_replacement("minecraft:fancy_oak_bees_002"),
+            Some("minecraft:oak_bees_002")
+        );
+        assert_eq!(
+            oak_replacement("minecraft:fancy_oak_bees_0002"),
+            Some("minecraft:oak_bees_0002")
+        );
+        assert_eq!(
+            oak_replacement("minecraft:fancy_oak_bees_005"),
+            Some("minecraft:oak_bees_005")
+        );
+        // Plain, mega and other trees are never scheduled or replaced.
+        assert_eq!(oak_replacement("minecraft:oak"), None);
+        assert_eq!(oak_replacement("minecraft:oak_bees_005"), None);
+        assert_eq!(oak_replacement("minecraft:dark_oak"), None);
+        assert_eq!(oak_replacement("minecraft:spruce"), None);
+        assert_eq!(oak_replacement(""), None);
+    }
+
+    #[test]
+    fn the_oak_cap_allows_the_tuned_area_and_refuses_the_cap_without_a_remover() {
+        assert!(can_generate(1_900_000, OAK_GENERATOR_AURA, false));
+        assert!(!can_generate(1_900_001, OAK_GENERATOR_AURA, false));
+        assert!(!can_generate(2_000_000, OAK_GENERATOR_AURA, false));
+        assert!(can_generate(2_000_000, OAK_GENERATOR_AURA, true));
+    }
+
+    #[test]
+    fn only_vanilla_sapling_blocks_can_schedule_a_big_tree() {
+        for sapling in [
+            "minecraft:oak_sapling",
+            "minecraft:spruce_sapling",
+            "minecraft:birch_sapling",
+            "minecraft:jungle_sapling",
+            "minecraft:acacia_sapling",
+            "minecraft:dark_oak_sapling",
+            "minecraft:cherry_sapling",
+            "minecraft:pale_oak_sapling",
+            "minecraft:mangrove_propagule",
+            "minecraft:azalea",
+            "minecraft:flowering_azalea",
+        ] {
+            assert!(is_sapling_block(sapling), "{sapling}");
+        }
+        for not_sapling in [
+            "minecraft:oak_log",
+            "minecraft:stone",
+            "minecraft:air",
+            "minecraft:red_mushroom",
+            "naturesaura:oak_generator",
+            "",
+        ] {
+            assert!(!is_sapling_block(not_sapling), "{not_sapling}");
+        }
+    }
+
+    #[test]
+    fn the_oak_search_finds_the_first_generator_in_the_radius_ten_sphere() {
+        let center = [100, 200, 100];
+        // Two generators inside the sphere: the scan (x outer, then y, then
+        // z) reaches [90, 200, 100] first. One at distance 11 along x and
+        // one at [100, 211, 100] (distSq 121) are outside the sphere.
+        let probe = |pos: [i32; 3]| match pos {
+            [90, 200, 100] | [100, 200, 90] => "naturesaura:oak_generator".to_owned(),
+            [111, 200, 100] | [100, 211, 100] => "naturesaura:oak_generator".to_owned(),
+            _ => "minecraft:air".to_owned(),
+        };
+        assert_eq!(oak_generator_search(center, probe), Some([90, 200, 100]));
+        let none_probe = |_pos: [i32; 3]| "minecraft:stone".to_owned();
+        assert_eq!(oak_generator_search(center, none_probe), None);
+    }
+
+    #[test]
+    fn the_oak_queue_drains_one_generators_trees_in_fifo_order() {
+        let mut queue = OakQueue::new();
+        let own = [100, 200, 100];
+        let other = [120, 200, 100];
+        queue.push(own, [101, 200, 100]);
+        queue.push(other, [121, 200, 100]);
+        queue.push(own, [102, 200, 100]);
+        assert_eq!(queue.take_for(own), vec![[101, 200, 100], [102, 200, 100]]);
+        // Drained entries are gone, the other generator's stay queued.
+        assert!(queue.take_for(own).is_empty());
+        assert_eq!(queue.take_for(other), vec![[121, 200, 100]]);
+        assert!(queue.take_for(other).is_empty());
     }
 }

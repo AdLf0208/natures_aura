@@ -11,7 +11,10 @@
 //! radius-35 area is at the 2,000,000 cap without a limit remover below (the block converts
 //! either way); the flower generator consumes one small flower in its range-3/±1 box every 10 ticks
 //! and generates its diminished amount (25,000 less 100 per recent consumption of the same flower)
-//! under the same cap and Overworld rule, removing the flower either way; the nature's altar checks its 9x4x9
+//! under the same cap and Overworld rule, removing the flower either way; the oak generator
+//! downgrades a fancy-oak sapling growth within 10 blocks through the grow hook and queues it,
+//! then generates 100,000 aura on its tick when the grown position holds a log, under the same
+//! cap (the tree itself is never touched); the nature's altar checks its 9x4x9
 //! multiblock, pulls 300 aura a tick out of the area it stands in (only in the Overworld and
 //! the Nether, as upstream's `IAuraType` says), spends it on one of the three catalyst-free
 //! transmutations and puts the result in its one slot. The altar's click is a block Part
@@ -24,25 +27,26 @@
 pub mod runtime;
 
 use std::array;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use mod_api::{
     self, AttachmentCodec, AttachmentError, AttachmentType, BlockClick, BlockEntityEvent,
-    BlockEntityPart, BlockEntityTickEvent, BlockEntityTicksEvent, BlockKey, BlockPart,
-    BlockUpdateFlags, Command, CommandArgumentValue, CommandSource, Compound, Flow, Hooks, Host,
-    HostTransaction, InteractionResult, ItemKey, ItemPlace, ItemResource, ItemStack, LevelRef,
-    LevelSide, ModBlockEntityView, ModContainer, RegisterCommandsEvent, Registrar,
-    RegistrationContext, RunModCommandEvent, ServerHost, ServerTickEvent, ServerTickPhase, Tag,
-    Text, UseItemOnEvent, UseWithoutItemEvent,
+    BlockEntityPart, BlockEntityTickEvent, BlockEntityTicksEvent, BlockGrowFeatureEvent, BlockKey,
+    BlockPart, BlockUpdateFlags, Command, CommandArgumentValue, CommandSource, Compound, Flow,
+    Hooks, Host, HostTransaction, InteractionResult, ItemKey, ItemPlace, ItemResource, ItemStack,
+    LevelDimension, LevelRandomHost, LevelRef, LevelSide, ModBlockEntityView, ModContainer,
+    RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ServerHost,
+    ServerTickEvent, ServerTickPhase, Tag, Text, UseItemOnEvent, UseWithoutItemEvent,
 };
 use runtime::{
     ALTAR_CHECK_TICKS, ALTAR_MAX_AURA, ALTAR_RADIUS, ALTAR_RECIPES, Altar, AltarPart,
     BLOOM_GENERATED_AURA, ChunkAura, DEFAULT_AURA, FLOWER_GENERATOR_TICKS, FlowerConsumed,
-    GENERATE_RADIUS, GRASS_DIE_RADIUS, LEAVES_TAG, LEVEL_ADMINS, MOSS_GENERATOR_AURA,
-    MOSS_GENERATOR_TICKS, SMALL_FLOWERS_TAG, altar_complete, altar_parts, altar_recipe,
-    can_generate, flower_diminished, flower_targets, grass_die, grass_die_replacement,
-    grass_die_targets, may_inspect, moss_targets, recipe_at, transfer_is_complete,
+    GENERATE_RADIUS, GRASS_DIE_RADIUS, LEAVES_TAG, LEVEL_ADMINS, LOGS_TAG, MOSS_GENERATOR_AURA,
+    MOSS_GENERATOR_TICKS, OAK_GENERATOR_AURA, OakQueue, SMALL_FLOWERS_TAG, altar_complete,
+    altar_parts, altar_recipe, can_generate, flower_diminished, flower_targets, grass_die,
+    grass_die_replacement, grass_die_targets, is_sapling_block, may_inspect, moss_targets,
+    oak_generator_search, oak_replacement, recipe_at, transfer_is_complete,
 };
 
 /// The aura bloom (`BlockAuraBloom("aura_bloom", …)`).
@@ -53,6 +57,8 @@ const ALTAR: &str = "naturesaura:nature_altar";
 const MOSS_GENERATOR: &str = "naturesaura:moss_generator";
 /// The flower generator (`BlockFlowerGenerator`).
 const FLOWER_GENERATOR: &str = "naturesaura:flower_generator";
+/// The oak generator (`BlockOakGenerator`, the Canopy Diminisher).
+const OAK_GENERATOR: &str = "naturesaura:oak_generator";
 /// The generator limit remover (`BlockGeneratorLimitRemover`, the Creational
 /// Catalyst): only its presence directly below a generator is gameplay.
 const LIMIT_REMOVER: &str = "naturesaura:generator_limit_remover";
@@ -62,6 +68,7 @@ const BLOOM_TYPE: &str = "aura_bloom";
 const ALTAR_TYPE: &str = "nature_altar";
 const MOSS_TYPE: &str = "moss_generator";
 const FLOWER_TYPE: &str = "flower_generator";
+const OAK_TYPE: &str = "oak_generator";
 
 /// The altar's one item slot (`ItemStackHandlerNA(1, this, true)`).
 const ALTAR_SLOT: u32 = 0;
@@ -500,6 +507,79 @@ fn write_flower_consumed(nbt: &mut Compound, consumed: &FlowerConsumed) {
 }
 
 // ---------------------------------------------------------------------------
+// The oak generator: a block entity Part plus the grow hook
+// ---------------------------------------------------------------------------
+
+/// The scheduled big trees (`scheduledBigTrees`): the grow hook queues a
+/// downgraded fancy-oak sapling's position on the generator that claimed
+/// it, and that generator's tick drains its own queue. The queue is
+/// volatile, like upstream's unsaved field (see [`OakQueue`]).
+static OAK_QUEUE: OnceLock<Mutex<OakQueue>> = OnceLock::new();
+
+fn oak_queue() -> &'static Mutex<OakQueue> {
+    OAK_QUEUE.get_or_init(|| Mutex::new(OakQueue::new()))
+}
+
+/// `BlockEntityOakGenerator`: every tick it drains its scheduled big
+/// trees; for each position that now holds a log it generates 100,000 aura
+/// unless the radius-35 area is at the cap without a limit remover below.
+/// The tree itself is never touched — upstream neither consumes nor
+/// converts it, and a queued position that holds no log is just dropped.
+struct OakPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for OakPart {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for OakPart {
+    /// The generator keeps no saved state of its own (its queue is
+    /// volatile, as upstream's is).
+    fn block_entity(&self, _: LevelSide, _: &mut BlockEntityEvent<'_>) -> Option<Compound> {
+        Some(Compound::new())
+    }
+
+    fn block_entity_ticks(&self, _: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        let Some(level) = level_in_place(host) else {
+            *event.reply = mod_api::BlockEntityTickReply::Unchanged;
+            return;
+        };
+        let pos = event.pos;
+        let targets = oak_queue()
+            .lock()
+            .expect("oak queue lock poisoned")
+            .take_for(pos);
+        if targets.is_empty() {
+            *event.reply = mod_api::BlockEntityTickReply::Unchanged;
+            return;
+        }
+        let limit_remover_below =
+            block_id(host, level, [pos[0], pos[1] - 1, pos[2]]).as_deref() == Some(LIMIT_REMOVER);
+        for target in targets {
+            // The tick's `is(BlockTags.LOGS)` test through the installed
+            // game's merged tag; tags not loaded yet answer None and the
+            // tree is dropped, as a non-log position is.
+            let is_log = level
+                .block(host, target)
+                .and_then(|key| host.block_in_tag(key, LOGS_TAG))
+                == Some(true);
+            if is_log
+                && can_generate(
+                    area_aura(host, pos, GENERATE_RADIUS),
+                    OAK_GENERATOR_AURA,
+                    limit_remover_below,
+                )
+            {
+                generate_aura(host, pos, OAK_GENERATOR_AURA);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The altar: a block entity Part and a click Part
 // ---------------------------------------------------------------------------
 
@@ -828,7 +908,53 @@ impl Hooks for Mod {
         }
     }
 
-    /// Declare the four block entity types (each held by its own block), their Parts, the
+    /// `BlockOakGenerator.onTreeGrow` (NeoForge's `BlockGrowFeatureEvent`):
+    /// in the Overworld, when a sapling is about to grow a fancy-oak
+    /// feature and an oak generator stands within 10 blocks, downgrade the
+    /// feature to its plain counterpart and queue the sapling's position
+    /// on that generator; its tick generates once the tree's log is there.
+    /// Any other growth is left exactly as vanilla drew it.
+    fn block_grow_feature(
+        &self,
+        level: &mut dyn LevelRandomHost,
+        event: &mut BlockGrowFeatureEvent<'_>,
+    ) -> Flow {
+        if event.dimension != LevelDimension::Overworld {
+            return Flow::Continue;
+        }
+        let Some(feature) = event.feature.as_deref() else {
+            return Flow::Continue;
+        };
+        let Some(replacement) = oak_replacement(feature) else {
+            return Flow::Continue;
+        };
+        let pos = [event.pos.x, event.pos.y, event.pos.z];
+        let level = &*level;
+        let is_sapling = level
+            .block_state(pos)
+            .and_then(|state| level.state_block(state))
+            .is_some_and(is_sapling_block);
+        if !is_sapling {
+            return Flow::Continue;
+        }
+        let Some(generator) = oak_generator_search(pos, |at| {
+            level
+                .block_state(at)
+                .and_then(|state| level.state_block(state))
+                .unwrap_or_default()
+                .to_owned()
+        }) else {
+            return Flow::Continue;
+        };
+        *event.feature = Some(replacement.to_owned());
+        oak_queue()
+            .lock()
+            .expect("oak queue lock poisoned")
+            .push(generator, pos);
+        Flow::Continue
+    }
+
+    /// Declare the five block entity types (each held by its own block), their Parts, the
     /// altar's one item slot, the click Part and the recipe outputs.
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
         assert_eq!(
@@ -858,6 +984,12 @@ impl Hooks for Mod {
             .blocks(&[FLOWER_GENERATOR])
             .build();
         let _ = r.block_entity_part(&flower_type, FlowerPart);
+
+        let oak_type = r
+            .block_entity_type(OAK_TYPE)
+            .blocks(&[OAK_GENERATOR])
+            .build();
+        let _ = r.block_entity_part(&oak_type, OakPart);
 
         let altar_type = r.block_entity_type(ALTAR_TYPE).blocks(&[ALTAR]).build();
         let _ = r.block_entity_part(&altar_type, AltarEntityPart);
