@@ -2461,3 +2461,283 @@ Skills: superpowers/using-superpowers,writing-plans,test-driven-development,syst
   the same run — note balance (phase R) will also act on a 600,000 spot every
   200 ticks, so the spread window must be read within one effect second or
   the geometry must keep every indebted spot outside balance's radius.
+
+## Slice — the spread drain-spot effect (0.2.14, 2026-12-12)
+
+**Version 0.2.14.** Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** / mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, for 26.3. This slice carries
+`SpreadEffect` plus the `AuraChunk` fizzle-out rule and the
+`original_spread_pos` codec field. It was not published by this job; the
+orchestrator appends it to PR #1859.
+
+### Derivation first (evidence: `spread-derivation.log`)
+
+`SpreadEffect.java` (78 lines) re-read in full at tag `41.10`
+(`70b93d37037f3559312834f0f42e824431090b64`) before any code, with
+`IAuraChunk.DrainSpot`, `InternalHooks` and `AuraChunk.update` for the codec,
+the selection defaults and the fizzle:
+
+- Refusal: `|spot| < 500000` or `|area(radius 25) - DEFAULT_AURA| < 1000000`
+  (`SpreadEffect.java:21`); strict, so equality on both passes. One
+  correction to the balance slice's skim: a lone 600,000 spot has area
+  deviation 600,000 and does **not** fire — phase S pairs it with a 400,000
+  partner inside radius 25 (deviation exactly 1,000,000).
+- `drain = spot > 0`; `toMove = ceil(|spot| * 0.72)`; `perSide = toMove / 6`.
+  Each installment picks, among the six offsets 15 blocks out
+  (`Direction.values()` order Down, Up, North, South, West, East) that are
+  loaded and inside the build height, the emptiest (draining) or fullest
+  (filling) radius-14 area, strict first-wins ties; then stores into (drain,
+  `aimForZero`) or drains from (fill, uncapped) the lowest/highest spot
+  within radius 14 of that offset, defaulting to the offset itself, and
+  moves the same amount out of / into the effect spot. `appliesHere` is
+  unconditional; registered seventh. Cadence is the once-a-second driver.
+- Origin propagation (`:54-64`): after a non-zero move, a recipient spot
+  that exists and carries no origin inherits the source spot's origin, or
+  the source position when the source has none. A recipient emptied to
+  exactly 0 by the `aimForZero` store no longer exists and inherits nothing.
+- Codec (`IAuraChunk.java:175-184`): `original_spread_pos` is a packed
+  `BlockPos.asLong` long, written only when non-null, absent on decode
+  meaning none. The port's codec adopts that key and packing (its `pos`
+  itself stays the recorded x/y/z deviation); saves without the key decode
+  unchanged.
+- Fizzle (`AuraChunk.java:164-166`): after a spot's effects, a positive spot
+  whose origin is not strictly closer than the configured range (default
+  150, `ModConfig.java:83-85`) is drained dry. Exactly 150 fizzles.
+
+Per-piece pin verdicts: everything is present as pure runtime arithmetic
+plus the port's existing `area_aura`/`lowest_spot`/`highest_spot`/
+`store_at`/`drain_at` helpers, the loaded-chunk test (`host.chunk`), and
+`LevelRef::dimension_type(host)` for the build-height gate
+(`min_y .. min_y + height`; an absent type makes the offset ineligible).
+Nothing is `blocked(...)` by this slice; the standing blocks are untouched
+— `blocked(no-public-fire-helper)`, `blocked(no-faithful-bush-target-set)`,
+`blocked(no-carried-*)`.
+
+### Upstream defects fixed
+
+Two, both in the amount computation, proved from the artefact and fixed
+minimally (campaign ruling 2026-11-11):
+
+- **f32 ceil.** `Mth.ceil(Math.abs(spot) * 0.72F)` is single-precision:
+  `f32(600000) * f32(0.72) = 432000.015625`, whose ceil is **432001**, and
+  `-2500000` gives **1800001** (verified in IEEE754 arithmetic).
+- **Installment overshoot.** `perSide` is fixed before the loop and never
+  clamped to the remainder, so a 600,000 spot moves seven installments of
+  72,000 = **504,000 (84%)**, not the stated 72%; a -2,500,000 fill moves
+  2,100,000 instead of 1,800,000.
+
+The port implements the intended total exactly: `ceil(|spot| * 72 / 100)` in
+integer arithmetic (600,000 → 432,000; -2,500,000 → 1,800,000) with the
+final installment clamped to the remainder. Phase S asserts the rich spot
+falls by exactly 432,000 — reproduced against the artefact's loop it would
+fall 504,000 to 96,000, so the assertion is the fail-capable proof of the
+fix. Worth an upstream report: yes, mechanically (the loop overshoots by
+up to `perSide - 1` whenever `toMove` is not a multiple of 6, which the f32
+ceil makes near-always); filing is the orchestrator's call.
+
+The related loop hazard is bounded the same way: upstream's
+`while (toMove > 0)` spins forever on a zero-move installment. Under the
+500,000 floor `perSide >= 60000` and neither store form can answer 0 at that
+size, so the port's break on a zero-move (plus a defensive
+`SPREAD_MAX_INSTALLMENTS` cap) is unreachable in legitimate play; it exists
+so the loop is total by construction.
+
+### Red, then green
+
+Red (tests only, `spread-red.log`, slot exit 101): `spread_gate`,
+`spread_offsets`, `spread_choice`, `spread_installment`, `spread_fizzles`,
+`spread_origin_for`, `pos_as_long`/`pos_of_long`, `ChunkAura::original_at`/
+`set_original`/`from_saved` did not exist (67 errors).
+Green: **62 passed** (52 before + both floors with equality, exact-ceil
+totals and the clamped-remainder sequence, offset order, strict first-wins
+choice with ineligible skips, fizzle at exactly 150, origin inheritance,
+packed-position round trips including negatives, and full drain/fill
+compositions over one store: the phase-S geometry falling 600,000 → 168,000
+with Down 144,000 and origins propagated, and a -2,500,000 fill lifting to
+-700,000 with six -300,000 recipients), `spread-lint.log` (one forwarded
+lease: fmt, clippy, test; exit 0 after hand-fixing the fmt reflows it
+printed and two glue compile errors — an unused import and the
+dimension-type accessor, which is `level.dimension_type(host)`, not a
+`ServerHost` method).
+
+### The change and its deviations
+
+- `src/runtime.rs`: the spread constants, `SpreadPlan`/`spread_gate`,
+  `spread_offsets`, `spread_choice`, `spread_installment`,
+  `spread_origin_for`, `spread_fizzles`, `pos_as_long`/`pos_of_long`, and
+  per-spot origins in `ChunkAura` (a parallel map; storing into a
+  persisting spot preserves its origin, emptying a spot drops both).
+- `src/lib.rs`: the codec carries `original_spread_pos` when present;
+  `spread_at` (live spot and area re-read, offset eligibility by loaded
+  chunk and build height, oldest-spot defaulting to the offset, origin
+  inheritance) runs after balance in registration order in every dimension;
+  `spread_fizzle_at` runs after the spot's effects.
+- Deviations, recorded: the exact-total fix above; the zero-move break and
+  installment cap; lowest/highest tie-breaks stay deterministic by position
+  (standing deviation), while the offset choice's first-wins tie-break
+  follows upstream's enum order exactly; the Java overflow redirect to
+  `pos.above()` is not reproduced (the port's store/drain saturate, its
+  pre-existing shape); the fizzle runs after nether-decay in the port's
+  per-spot sequence, which is aura-identical because nether-decay moves no
+  aura.
+
+### Harness interaction (phases A-R stayed green by design)
+
+Spread acts on the J/K/L/Q debts too (fill mode): pass 1 lifts
+-2,500,000 by 1,800,000 to -700,000, pass 2 by 504,000 to -196,000, then the
+floor refuses. Grass/leaves/nether-decay are registered around spread so
+their block outcomes land in the same first pass; J/K/L/Q now poll for the
+first changed read (the phase-Q pattern) instead of fixed-wait spot
+expects, and Q's spot expects are -700,000 (pass 1) and -196,000 (pass 2).
+Phase F's own fill left a -144,000 recipient at (200, 200, 15) inside K's
+radius-50 (area -1,644,000, read back), and K's east recipient stands at
+-384,000 inside L's radius-50 (area -1,884,000, read back) — both accounted
+in the harness, not fitted. `F` itself is unchanged (its area-20 stays
+negative under its own fill). One pre-existing race surfaced and was fixed
+in the harness: phase M's tune placed ten blooms at 150,000 (balance's
+floor) for ~40 ticks, so a 200-tick boundary could steal 3,000 each into
+the phase-L recipients (one failed leg measured -21,000). M now drains
+each bloom immediately after it generates and, if a boundary still landed
+inside the placements, zeroes the ten spots (safely below the floor) and
+retries the tune; the final default log exercised the retry once
+(attempt 1 area 1,992,000, attempt 2 exact) and the asserted areas are
+unchanged.
+
+### In-game proof (phase S, one run with A-R)
+
+Rich spot 600,000 at (980, 200, 40) from four blooms in one cell, partner
+400,000 at +14 (radius-25 area exactly 2,000,000, deviation 1,000,000),
+control 400,000 at +100. Balance-proof by geometry: the nearest negative
+spot is phase R's poor spot at x=820, 160 blocks west — outside balance's
+radius-80 reach of both the rich spot and the partner, so no 200-tick
+boundary can move either at any phase; the polls (each spot read ~10 ticks,
+passes every 20) additionally make the first changed read the one-pass
+outcome:
+
+```
+  Nature's Aura at 980, 200, 40 (radius 25): area=1850000 base=1000000 spots=850000 count=2
+  Aura spot at 980, 200, 40: 600000
+  poll 1: rich spot 600000 -> 168000
+  Aura spot at 980, 185, 40: 144000
+  Aura spot at 980, 215, 40: 72000
+  Aura spot at 980, 200, 25: 72000
+  Aura spot at 980, 200, 55: 72000
+  Aura spot at 965, 200, 40: 72000
+  Aura spot at 995, 200, 40: 0
+  Aura spot at 994, 200, 40: 400000
+  Nature's Aura at 980, 200, 40 (radius 25): area=2000000 base=1000000 spots=1000000 count=7
+  Aura spot at 1080, 200, 40: 400000
+  rich 600000 -> 168000, down 144000, up/north/south/west 72000 each, east 0, partner 400000, control 400000, radius-25 area 2000000 conserved: spread moved exactly 432000 (72% of the spot, perSide 72000) within one effect second toward the emptiest offsets, while the 400,000 control stayed below the floor untouched
+```
+
+Down took two installments (144,000) because after the first round its
+radius-14 area tied at 1,072,000 with the others and strict first-wins
+(Direction order) chose it again; East was never chosen (the partner lifts
+its area to 1,400,000). A 45-tick stability wait re-reads the rich spot and
+the down recipient unchanged. Fail-capable legs:
+`SELFTEST=effect-spread` ->
+`FAIL: the rich spot after spread (selftest: must fail) is 168000, expected
+600000` + `EXIT:1` (`e2e-selftest-effect-spread.log`); `SELFTEST=1` ->
+conservation `FAIL` + `EXIT:1` (`e2e-selftest.log`); `CONTROL=1` shows the
+unmodded game refusing the command and the bloom, then phases A-S pass
+modded in the same log + `EXIT:0` (`e2e-launcher-control.log`). No
+screenshot claimed: the leg is `--offscreen` and asserts parsed values.
+Phases A-R stayed green in the same default run.
+
+### Ladder (all through `build-slot.sh`; `BUILD_LOCAL=1` only for the scoped `check`/`fits` step)
+
+`check`/`fits` ran local because the remote runner cannot verify the signed
+SDK channel (`HORIZON_SDK_BASE=ports/_shared/sdk/11cd443/channel`); every
+other cargo step was forwarded with `BUILD_LOCAL` unset. The e2e legs stayed
+**local through leased `--step e2e` runs** (the script names absolute local
+paths and launches `--offscreen`, so the runner keeps it on this box and
+says why). Job `spread-na`.
+
+| Check | Result |
+|---|---|
+| `cargo test --offline` (red) | exit 101, 67 errors: the new spread API did not exist (`spread-red.log`) |
+| `cargo fmt --check` + clippy + test (green) | exit 0, **62 passed** (`spread-lint.log`) |
+| Package twice (`rm -f Cargo.lock && cargo horizon-mod build` x2 in one lease) | `cmp`-identical, exit 0 (`spread-build.log`) |
+| `cargo horizon-mod check naturesaura.hmod` (local) | `naturesaura 0.2.14 (native-mod, format native-1/11cd4438f.../e59da90..., for 26.3)`, 100688 bytes, sha256 `9d637b75fb07310c2c7c6a7972184eb1c87616e68371ad6d15450f81193c5ea5`, exit 0 (`spread-check-fits.log`) |
+| `cargo horizon-mod fits naturesaura.hmod --build 11cd443` (local) | `11cd443  made for`, exit 0 (`spread-check-fits.log`) |
+| `verify-sdk-package.py naturesaura` | **1/1**, including package matches the tree (`spread-verify-package.log`) |
+| `data_shape.py` on tree and package | 22 recipe/loot files in the 26.3 dialect, exit 0 (`spread-data-shape.log`) |
+| Game build | `Compiling naturesaura (1 of 1)`, tag `native-11cd443-2734b7cd4e78`, naturesaura 0.2.14 (`spread-launcher-build.log`) |
+| E2e default | phases A-S, `PASS:` + `EXIT:0` (`naturesaura-e2e/e2e-launcher.log`) |
+| Can fail | `SELFTEST=effect-spread` -> `FAIL: the rich spot after spread (selftest: must fail) is 168000, expected 600000` + `EXIT:1`; `SELFTEST=1` -> conservation `FAIL` + `EXIT:1` |
+| Control | `CONTROL=1` -> unmodded game refuses `/naturesaura` and `naturesaura:aura_bloom`, then all phases pass modded in the same log, `EXIT:0` |
+
+Evidence trap handled (moss/flower/oak/plant-boost/nether-decay/balance
+precedent, re-verified this slice): a forwarded run's evidence pull-back
+overwrote the canonical `sdk-test.log` with a stale 26-test remote copy.
+The `spread-*` logs are the cited evidence; the canonical
+`sdk-test.log`/`sdk-clippy.log`/`sdk-fmt.log` were restored from
+`spread-lint.log` after the last forwarded cargo run, `sdk-check-fits.log`
+from `spread-check-fits.log`, and `verify-sdk-package.py` re-read 62 passed
+from the restored log. Canonical e2e logs in `naturesaura-e2e/` were
+re-read after every leg (both `--strict` gates below read them directly).
+
+### Coverage moved by this slice
+
+| Family | In 0.2.14 | Status | Proof |
+|---|---|---|---|
+| spread effect (`SpreadEffect`) | both refusal floors (equality passes), exact 72% total, `perSide` installments with clamped remainder, emptiest/fullest offset choice in Direction order, loaded + build-height eligibility, lowest/highest recipient defaulting to the offset, every dimension | **tested** | 5 unit tests (gate, exact totals/installments, offsets, choice); phase S (600,000 falls exactly 432,000 in one pass, recipients Down 144,000 / Up/North/South/West 72,000 / East 0, partner and 400,000 control untouched, radius-25 sum conserved); `SELFTEST=effect-spread` inverts the rich-spot assertion |
+| spread origin codec (`original_spread_pos`) | per-spot origin in `ChunkAura`, packed-long codec key written only when present, absent key decodes none | **tested** | unit tests (pack/unpack round trips, origin survives persistence, dies with the spot); phase S recipients carry the rich spot as origin (asserted by composition test; the origin itself is not command-readable) |
+| fizzle-out (`AuraChunk.update`, range 150 default) | positive spot at origin distance >= 150 drained dry, after its effects | **tested (unit)** | unit test for the boundary (149 keeps, 150 fizzles, no-origin and non-positive keep); no in-game leg walks a chain past 150 (phase S recipients sit 15 out) — recorded, not claimed |
+| upstream installment overshoot + f32 ceil | exact integer 72% total, clamped final installment | **tested (fix)** | unit totals (432,000 / 1,800,000, remainder sequence); phase S falls exactly 432,000 where the artefact's loop would move 504,000 |
+| harness interactions with phases F/J/K/L/M/Q | J/K/L poll-first-change with fill-adjusted spot expects; F/K recipients read back inside later radius-50 areas; M tune interleaved drain + zero-and-retry | **tested (unchanged areas)** | phases F-S exact reads green in the same default run (M retry exercised once: attempt 1 area 1,992,000, attempt 2 exact 1,995,000) |
+| everything from slices 1-5, leaf-tag, moss, flower, oak, plant-boost, nether-decay and balance slices | unchanged code paths (plus the codec's new optional key) | **tested (unchanged)** | phases A-R green in the same default run; 62 unit tests green |
+| standing blocks | — | **blocked(no-public-fire-helper)** / **blocked(no-faithful-bush-target-set)** / **blocked(no-carried-*)** | unchanged; re-verified in the derivation log |
+
+### Delivery (0.2.14)
+
+`ports/naturesaura/naturesaura.hmod`: **100,688 B**, SHA-256
+`9d637b75fb07310c2c7c6a7972184eb1c87616e68371ad6d15450f81193c5ea5`, 103
+entries, no packed `Cargo.lock`. Changelog for the PR append: at a drain
+spot of at least 500,000 whose radius-25 area deviates by at least
+1,000,000, spread now moves exactly 72% of the spot in sixths toward the
+emptiest or fullest of the six spots 15 blocks out, in every dimension,
+propagating the spread origin so aura that travelled 150 blocks or more
+from its origin fizzles out of positive spots; the slice also fixes
+upstream's installment overshoot (its loop moves 504,000 of a 600,000 spot
+where 432,000 are intended). Proven in game in phase S (600,000 → 168,000
+in one effect second, recipients 144,000/72,000×4/0, radius-25 area
+2,000,000 conserved, 400,000 control untouched), with a
+`SELFTEST=effect-spread` inversion. Phases J/K/L/Q reads were made
+spread-proof (poll-first-change; F/K recipients accounted inside later
+radius-50 areas) and phase M's tune gained a balance-boundary retry,
+without changing any asserted area.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
+
+## Next slice
+
+- **Family:** the **breathless drain-spot effect** (`chunk/effect/
+  BreathlessEffect`, from `FINDINGS.md` §3.1's remaining `chunk/effect/*`
+  families; skimmed at tag `41.10` for this proposal: `appliesHere` reads
+  the `breathlessEffect` config (no config surface here), `update` fires
+  every 100 ticks when `spot < 0` and the radius-50 area is `<= 0` with
+  `dist = min(|area| / 50000, 75)` at least 10, applying
+  `MobEffectInstance(BREATHLESS, 300, amp)` with
+  `amp = min(floor(|area| / 2500000), 3)` to living entities in the inflated
+  box). Re-read `BreathlessEffect` fully at tag `41.10` before the brief,
+  including what the breathless potion effect itself does.
+- **Why it fits:** `deep`-tier logic on owned infrastructure — the
+  threshold/driver/entity-scan shape needs one pin gate first: a public
+  helper to read/apply a mob-effect instance on an arbitrary entity, and a
+  carried `naturesaura:breathless` mob effect (none is carried yet). If
+  either is absent, that part is `blocked(<symbol>)` and the slice stops
+  there. Explosion (random-chance gate), replenishing and cache-recharge
+  (uncarried container blocks) stay behind it in the queue; ore spawn, the
+  nether-grass branches and the grass-die bush branch stay `blocked(...)`;
+  the nether-decay fire branch stays `blocked(no-public-fire-helper)`.
+- **In-game assertion:** in the Overworld, drain a spot to -2,500,000
+  (radius-50 area -1,500,000: `dist` 30, `amp` 0) with a summoned cow inside
+  the box and an undrained control cow 100 blocks east at spot 0; tick past
+  one 100-tick boundary and assert via `ctl` entity readback that the inside
+  cow carries the breathless effect at the parsed amplifier/duration while
+  the control carries none; `/naturesaura spot`/`aura` prove the threshold.
+  Spread will have lifted the debt twice by then (area-50 conserved, so the
+  gate still fires — state the sequencing). A `SELFTEST=effect-breathless`
+  leg inverts the inside-cow assertion to `EXIT:1`. Phases A-S stay green
+  in the same run.

@@ -67,6 +67,17 @@
 #       transfer radius every 200 ticks, the radius-80 area sum is conserved,
 #       and a 99,000 control spot below the 100,000 floor is untouched.
 #       SELFTEST=effect-balance inverts the rich-spot assertion and must FAIL.
+#  S    the spread drain-spot effect: a 600,000 rich spot whose radius-25
+#       area deviates by exactly 1,000,000 (a 400,000 partner spot inside
+#       radius 25) moves exactly 72% (432,000) within one effect second into
+#       the emptiest offsets 15 blocks out — Down twice (144,000), Up, North,
+#       South and West once each (72,000), East nothing (the partner lifts
+#       its area) — the radius-25 sum is conserved, and a 400,000 control
+#       below the 500,000 floor is untouched. No indebted spot sits within
+#       balance's radius 80, so no balance boundary can move the rich spot
+#       inside the read window (and the reads poll every few ticks, so the
+#       first changed read is the one-pass outcome).
+#       SELFTEST=effect-spread inverts the rich-spot assertion and must FAIL.
 #
 # The game is a launcher-built client that carries the flat `.hmod` (the SDK
 # format, 2026-11-18): no `--dev-mod`, because `assets/` and `data/` travel in
@@ -219,6 +230,27 @@ BALANCE_RICH=600000
 BALANCE_POOR=-50000
 BALANCE_CONTROL=99000
 BALANCE_MAX_POLLS=16
+# The spread patch: 100 blocks east of the balance control (outside every
+# earlier radius), so no negative spot lies within balance's radius 80 of it
+# (the nearest is the balance poor spot at BPX, 160 blocks west): balance can
+# never move these spots, at any boundary. The rich spot is four blooms in
+# SX's cell (600,000); the partner spot 14 blocks east is drained to 400,000,
+# putting the radius-25 area at exactly 2,000,000 (deviation 1,000,000 — a
+# lone 600,000 spot's deviation of 600,000 would refuse). The control spot
+# 100 blocks east is drained to 400,000, below spread's 500,000 floor.
+SX=980
+SY=200
+SZ=40
+SQX=994
+SCX=1080
+SPREAD_RICH=600000
+SPREAD_PARTNER=400000
+SPREAD_CONTROL=400000
+SPREAD_MOVED=432000
+SPREAD_RICH_AFTER=$((SPREAD_RICH - SPREAD_MOVED))
+SPREAD_DOWN=144000
+SPREAD_SIDE=72000
+SPREAD_MAX_POLLS=40
 # The nether-decay patch: in the Nether at negative x, so its chunk coords share
 # no radius-50 area with any Overworld spot above (all at x >= 150). One
 # -2,500,000 spot: radius-50 area -1,500,000, count 1, so the artefact's
@@ -719,20 +751,31 @@ ctl wait 6 >/dev/null
 spot "$GX" "$GY" "$GZ"
 expect "the drained patch's spot before draining" "$SPOT" 0
 say "naturesaura drain $GX $GY $GZ 2500000"
-ctl wait 10 >/dev/null
-spot "$GX" "$GY" "$GZ"
-expect "the drained patch's spot" "$SPOT" -2500000
-aura "$GX" "$GY" "$GZ" 50
-expect "the drained area crossed zero" "$AREA" -1500000
-# One effect second is 20 ticks; wait more than two to be independent of phase.
-ctl wait 45 >/dev/null
-spot "$GX" "$GY" "$GZ"
-expect "the drained patch's spot after the effect" "$SPOT" -2500000
+ctl wait 4 >/dev/null
+# Poll for the first changed read (the phase-Q pattern): passes fall every
+# 20 ticks and polls every 5, so the first outcome is exactly one pass.
+# Grass-die is registered before spread, so the same pass first converts the
+# patch and then fills the debt by 1,800,000 (72% of 2,500,000, spread's
+# pass 1): the spot reads -700,000 at the first changed poll while the
+# radius-50 area is conserved at -1,500,000 (recipients sit within radius 25).
+j_polls=0
+j_seen=""
+while [ "$j_polls" -lt 12 ]; do
+    j_seen=$(block_name "$GX" "$GY" "$GZ")
+    [ "$j_seen" != "minecraft:grass_block" ] && break
+    ctl wait 5 >/dev/null
+    j_polls=$((j_polls + 1))
+done
+echo "  poll $j_polls: drained block $j_seen, control $(block_name "$KX" "$KY" "$KZ")"
 if [ "$SELFTEST" = effect ]; then
-    expect "the drained patch (selftest: must fail)" "$(block_name "$GX" "$GY" "$GZ")" "minecraft:grass_block"
+    expect "the drained patch (selftest: must fail)" "$j_seen" "minecraft:grass_block"
 else
-    expect "the drained patch became coarse dirt" "$(block_name "$GX" "$GY" "$GZ")" "minecraft:coarse_dirt"
+    expect "the drained patch became coarse dirt" "$j_seen" "minecraft:coarse_dirt"
 fi
+spot "$GX" "$GY" "$GZ"
+expect "the drained spot after one spread fill pass" "$SPOT" -700000
+aura "$GX" "$GY" "$GZ" 50
+expect "the drained area crossed zero and is conserved under the fill" "$AREA" -1500000
 expect "the undrained control patch stays grass" "$(block_name "$KX" "$KY" "$KZ")" "minecraft:grass_block"
 echo "  spot $SPOT, area $AREA: the drained patch became coarse dirt while the undrained patch stayed grass"
 
@@ -747,20 +790,34 @@ expect "the control leaves patch was oak leaves" "$(block_name "$MX" "$MY" "$MZ"
 spot "$LX" "$LY" "$LZ"
 expect "the leaves patch's spot before draining" "$SPOT" 0
 say "naturesaura drain $LX $LY $LZ 2500000"
-ctl wait 10
-spot "$LX" "$LY" "$LZ"
-expect "the leaves patch's spot" "$SPOT" -2500000
-aura "$LX" "$LY" "$LZ" 50
-expect "the leaves area crossed zero" "$AREA" -1500000
-# One effect second is 20 ticks; wait more than two to be independent of phase.
-ctl wait 45 >/dev/null
-spot "$LX" "$LY" "$LZ"
-expect "the leaves patch's spot after the effect" "$SPOT" -2500000
+ctl wait 4
+# Same one-pass poll as phase J (spread fills the debt in the same pass,
+# after the leaf conversion): first change is pass 1, spot -700,000.
+k_polls=0
+k_seen=""
+while [ "$k_polls" -lt 12 ]; do
+    k_seen=$(block_name "$LX" "$LY" "$LZ")
+    [ "$k_seen" != "minecraft:oak_leaves" ] && break
+    ctl wait 5 >/dev/null
+    k_polls=$((k_polls + 1))
+done
+echo "  poll $k_polls: drained block $k_seen, control $(block_name "$MX" "$MY" "$MZ")"
 if [ "$SELFTEST" = effect-leaf ]; then
-    expect "the drained leaves patch (selftest: must fail)" "$(block_name "$LX" "$LY" "$LZ")" "minecraft:oak_leaves"
+    expect "the drained leaves patch (selftest: must fail)" "$k_seen" "minecraft:oak_leaves"
 else
-    expect "the drained leaves patch became decayed leaves" "$(block_name "$LX" "$LY" "$LZ")" "naturesaura:decayed_leaves"
+    expect "the drained leaves patch became decayed leaves" "$k_seen" "naturesaura:decayed_leaves"
 fi
+spot "$LX" "$LY" "$LZ"
+expect "the leaves spot after one spread fill pass" "$SPOT" -700000
+# The radius-50 sum also contains phase F's south spread recipient: F's
+# drained altar spot (-1,200,000) filled by 864,000 in installments of 144,000,
+# and its south offset (200, 200, 15) lies 47 blocks from LX — inside radius
+# 50 — while its east installment went into the bloom spot, outside. Read it
+# back so the area expectation is accounted, not fitted.
+spot 200 200 15
+expect "phase F's south spread recipient inside the leaves radius-50 area" "$SPOT" -144000
+aura "$LX" "$LY" "$LZ" 50
+expect "the leaves area crossed zero and is conserved under the fill (own -2,500,000 plus F's -144,000 recipient)" "$AREA" -1644000
 expect "the undrained control leaves patch stays oak leaves" "$(block_name "$MX" "$MY" "$MZ")" "minecraft:oak_leaves"
 echo "  spot $SPOT, area $AREA: the drained leaves became decayed leaves while the undrained leaves stayed oak"
 
@@ -773,15 +830,25 @@ expect "the control stone patch was stone" "$(block_name "$PX" "$PY" "$PZ")" "mi
 spot "$NX" "$NY" "$NZ"
 expect "the stone patch's spot before draining" "$SPOT" 0
 say "naturesaura drain $NX $NY $NZ 2500000"
-ctl wait 10
-spot "$NX" "$NY" "$NZ"
-expect "the stone patch's spot" "$SPOT" -2500000
+ctl wait 4
+# Stone never changes, so poll the spot for the first spread fill pass
+# (phase J's pattern): the first read off -2,500,000 is pass 1 at -700,000.
+l_polls=0
+while [ "$l_polls" -lt 12 ]; do
+    spot "$NX" "$NY" "$NZ"
+    [ "$SPOT" != -2500000 ] && break
+    ctl wait 2 >/dev/null
+    l_polls=$((l_polls + 1))
+done
+echo "  poll $l_polls: drained spot $SPOT"
+expect "the stone spot after one spread fill pass" "$SPOT" -700000
+# Radius 50 here also contains phase K's east spread recipient (255, 200, 40,
+# 45 blocks west): after K's two fill passes it stands at -384,000. Read it
+# back so the area expectation is accounted, not fitted.
+spot 255 200 40
+expect "phase K's east spread recipient inside the stone radius-50 area" "$SPOT" -384000
 aura "$NX" "$NY" "$NZ" 50
-expect "the stone area crossed zero" "$AREA" -1500000
-# Same wait as phase K: the effect second fires inside it.
-ctl wait 45 >/dev/null
-spot "$NX" "$NY" "$NZ"
-expect "the stone patch's spot after the effect" "$SPOT" -2500000
+expect "the stone area crossed zero and is conserved under the fill (own -2,500,000 plus K's -384,000 recipient)" "$AREA" -1884000
 # The drained oak leaves of phase K still read decayed: in one run, the tag
 # branch fired on a leaf and did not fire on a non-leaf.
 expect "the phase K drained leaves patch is still decayed leaves" "$(block_name "$LX" "$LY" "$LZ")" "naturesaura:decayed_leaves"
@@ -807,15 +874,31 @@ ctl command "execute in minecraft:overworld run fill $((OX - 10)) $((OY - 1)) $(
 ctl wait 6 >/dev/null
 ctl command "execute in minecraft:overworld run fill $((OX - 10)) $OY $((OZ - 10)) $((OX + 16)) $((OY + 3)) $((OZ + 10)) minecraft:air" >/dev/null
 ctl wait 6 >/dev/null
-for i in 1 2 3 4 5 6 7 8 9 10; do
-    ctl command "execute in minecraft:overworld run setblock $((OX + 5 + i)) $OY $OZ naturesaura:aura_bloom" >/dev/null
+# Each bloom is drained to 99,500 immediately after it generates, so a spot
+# stands at balance's floor only for a few ticks; a 200-tick boundary landing
+# in that window still steals spot/50 (3,000) from that bloom into the
+# phase-L recipients. The tune is therefore read back and, if a boundary
+# landed inside the placements, the ten spots are zeroed (all safely below
+# the floor by then) and the tune retried — the asserted area is unchanged.
+m_attempt=0
+while [ "$m_attempt" -lt 8 ]; do
+    m_attempt=$((m_attempt + 1))
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        ctl command "execute in minecraft:overworld run setblock $((OX + 5 + i)) $OY $OZ minecraft:air" >/dev/null
+        ctl command "execute in minecraft:overworld run setblock $((OX + 5 + i)) $OY $OZ naturesaura:aura_bloom" >/dev/null
+        ctl wait 3 >/dev/null
+        say "naturesaura drain $((OX + 5 + i)) $OY $OZ 50500" >/dev/null
+    done
+    ctl wait 10 >/dev/null
+    aura "$OX" "$OY" "$OZ" 35
+    [ "$AREA" = "$TUNED_AREA" ] && break
+    echo "  moss tune attempt $m_attempt: area $AREA, a balance boundary landed inside the placements; zeroing the tune spots and retrying"
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        spot $((OX + 5 + i)) "$OY" "$OZ"
+        [ "$SPOT" -gt 0 ] && say "naturesaura drain $((OX + 5 + i)) $OY $OZ $SPOT" >/dev/null
+    done
+    ctl wait 6 >/dev/null
 done
-ctl wait 30 >/dev/null
-for i in 1 2 3 4 5 6 7 8 9 10; do
-    say "naturesaura drain $((OX + 5 + i)) $OY $OZ 50500" >/dev/null
-done
-ctl wait 10 >/dev/null
-aura "$OX" "$OY" "$OZ" 35
 expect "the tuned radius-35 area" "$AREA" "$TUNED_AREA"
 expect "the tuned radius-35 spot count" "$COUNT" 10
 # Below the cap: one mossy block in the range-2 cube, then the generator itself.
@@ -1129,9 +1212,11 @@ else
     expect "the drained nether patch became netherrack on the first pass" "$nd_first" "minecraft:netherrack"
 fi
 spot "$NDX" "$NDY" "$NDZ"
-expect "the nether patch's spot" "$SPOT" -2500000
+# Spread is registered before nether decay: the same first pass filled the
+# debt by 1,800,000 (72% of 2,500,000) before degrading the glowstone.
+expect "the nether patch's spot after one spread fill pass" "$SPOT" -700000
 aura "$NDX" "$NDY" "$NDZ" 50
-expect "the nether area crossed zero" "$AREA" -1500000
+expect "the nether area crossed zero and is conserved under the fill" "$AREA" -1500000
 # The chain continues on later passes (netherrack -> soul soil -> soul sand)
 # and soul sand is terminal: poll until the spot holds it, then stability.
 nd_polls=0
@@ -1143,11 +1228,13 @@ expect "the drained nether patch reached the chain's terminal soul sand" "$(bloc
 ctl wait 45 >/dev/null
 expect "the terminal soul sand is stable on further passes" "$(block_name "$NDX" "$NDY" "$NDZ")" "minecraft:soul_sand"
 spot "$NDX" "$NDY" "$NDZ"
-expect "the nether patch's spot after the effect" "$SPOT" -2500000
+# A second fill pass moved another 504,000 (72% of the remaining 700,000);
+# below spread's 500,000 floor the debt then stands at -196,000 for good.
+expect "the nether patch's spot after two spread fill passes" "$SPOT" -196000
 expect "the undrained control glowstone stays glowstone" "$(block_name "$NDCX" "$NDY" "$NDZ")" "minecraft:glowstone"
 spot "$NDCX" "$NDY" "$NDZ"
 expect "the control nether patch's spot" "$SPOT" 0
-echo "  spot $SPOT (control), drained spot -2500000, area $AREA: the drained glowstone became netherrack on the first pass and reached terminal soul sand, while the undrained glowstone 100 blocks east stayed glowstone"
+echo "  spot $SPOT (control), drained spot -196000 after two spread fill passes, area $AREA: the drained glowstone became netherrack on the first pass and reached terminal soul sand, while the undrained glowstone 100 blocks east stayed glowstone"
 
 echo "== R: balance moves spot/50 from a rich spot into the deepest debt in its radius and conserves the area; a sub-100,000 control is untouched =="
 # Stand at the balance patch so its chunks stay loaded, lay the floor, then put
@@ -1240,4 +1327,101 @@ spot "$BCX" "$BLY" "$BLZ"
 expect "the sub-100,000 control spot is untouched" "$SPOT" "$BALANCE_CONTROL"
 echo "  rich $bal_rich0 -> $bal_rich_seen, control $BALANCE_CONTROL, poor $bal_poor0 -> $bal_poor1, area $bal_area0 conserved: balance stored exactly $bal_stored (spot/50) into the deepest debt in radius 80 and drained the same from the rich spot, while the 99,000 control stayed below the floor untouched"
 
-echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, both carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all twelve carried items read back, all nine carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone, and balance moves exactly spot/50 from a rich spot into the deepest debt in its radius-80 area while conserving the area's aura and leaving a sub-100,000 control spot untouched"
+echo "== S: spread moves exactly 72% of a rich spot into its offset spots within one effect second and conserves the radius-25 area; a sub-floor control is untouched =="
+# Balance-proof sequencing (stated, not assumed): the nearest negative spot
+# to this patch is the balance poor spot at BPX=820, 160 blocks west of SX —
+# outside balance's radius-80 transfer reach of both the rich spot (search
+# radius 45, positive sum 1,000,000 incl. the partner) and the partner
+# (search 40, same positive sum). No 200-tick boundary can move SX or SQX at
+# any phase, so the exact fall below is spread's alone. The reads also poll
+# per spot (each read is ~10 ticks, passes every 20), so the first changed
+# rich read is exactly the one-pass outcome and no second pass is asserted
+# across.
+ctl command "execute in minecraft:overworld run tp @s $((SX - 2)).5 $SY $SZ.5" >/dev/null
+ctl wait 40
+ctl command "execute in minecraft:overworld run fill $((SX - 20)) $((SY - 1)) $((SZ - 20)) $((SCX + 10)) $((SY - 1)) $((SZ + 20)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run fill $((SX - 20)) $SY $((SZ - 20)) $((SCX + 10)) $((SY + 3)) $((SZ + 20)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+# Control first (three blooms drained to 400,000), then the partner (SQX,
+# three blooms drained to 400,000), then the rich spot: with no spot at or
+# above spread's floor and no area deviation at 1,000,000 until the fourth
+# rich bloom, no setup placement can fire spread early.
+for cell in "$SCX" "$SQX"; do
+    for i in 1 2 3; do
+        ctl command "execute in minecraft:overworld run setblock $cell $SY $SZ minecraft:air" >/dev/null
+        ctl wait 6 >/dev/null
+        ctl command "execute in minecraft:overworld run setblock $cell $SY $SZ naturesaura:aura_bloom" >/dev/null
+        ctl wait 6 >/dev/null
+        spot "$cell" "$SY" "$SZ"
+        expect "the spot at x=$cell after bloom $i in its cell" "$SPOT" $((i * BLOOM_AURA))
+    done
+    say "naturesaura drain $cell $SY $SZ 50000"
+    ctl wait 10 >/dev/null
+    spot "$cell" "$SY" "$SZ"
+    expect "the spot at x=$cell drained to the 400,000 partner/control value" "$SPOT" 400000
+done
+for i in 1 2 3; do
+    ctl command "execute in minecraft:overworld run setblock $SX $SY $SZ minecraft:air" >/dev/null
+    ctl wait 6 >/dev/null
+    ctl command "execute in minecraft:overworld run setblock $SX $SY $SZ naturesaura:aura_bloom" >/dev/null
+    ctl wait 6 >/dev/null
+    spot "$SX" "$SY" "$SZ"
+    expect "the rich spot after bloom $i in its cell" "$SPOT" $((i * BLOOM_AURA))
+done
+aura "$SX" "$SY" "$SZ" 25
+expect "the pre-spread radius-25 spot sum (450,000 rich + 400,000 partner)" "$SPOTS" 850000
+expect "the pre-spread radius-25 spot count" "$COUNT" 2
+echo "  radius-25 spots $SPOTS (area $AREA): the fourth bloom takes the rich spot to 600,000 and the deviation to exactly 1,000,000, so the next effect second must spread"
+ctl command "execute in minecraft:overworld run setblock $SX $SY $SZ minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run setblock $SX $SY $SZ naturesaura:aura_bloom" >/dev/null
+ctl wait 6 >/dev/null
+# Poll the rich spot: the first read off 600,000 is the one-pass outcome
+# (a pass that lands inside the bloom's own generation wait is the same
+# outcome — the constructed 600,000 is proven by the conserved sum below).
+spread_polls=0
+while [ "$spread_polls" -lt "$SPREAD_MAX_POLLS" ]; do
+    spot "$SX" "$SY" "$SZ"
+    [ "$SPOT" != "$SPREAD_RICH" ] && break
+    ctl wait 2 >/dev/null
+    spread_polls=$((spread_polls + 1))
+done
+[ "$SPOT" != "$SPREAD_RICH" ] || fail "the rich spot never spread within $spread_polls polls"
+echo "  poll $spread_polls: rich spot $SPREAD_RICH -> $SPOT"
+if [ "$SELFTEST" = effect-spread ]; then
+    expect "the rich spot after spread (selftest: must fail)" "$SPOT" "$SPREAD_RICH"
+else
+    expect "the rich spot after spread fell by exactly ceil(600000 * 0.72)" "$SPOT" "$SPREAD_RICH_AFTER"
+fi
+spot "$SX" $((SY - 15)) "$SZ"
+expect "the down offset spot (two installments)" "$SPOT" "$SPREAD_DOWN"
+spot "$SX" $((SY + 15)) "$SZ"
+expect "the up offset spot" "$SPOT" "$SPREAD_SIDE"
+spot "$SX" "$SY" $((SZ - 15))
+expect "the north offset spot" "$SPOT" "$SPREAD_SIDE"
+spot "$SX" "$SY" $((SZ + 15))
+expect "the south offset spot" "$SPOT" "$SPREAD_SIDE"
+spot $((SX - 15)) "$SY" "$SZ"
+expect "the west offset spot" "$SPOT" "$SPREAD_SIDE"
+spot $((SX + 15)) "$SY" "$SZ"
+expect "the east offset spot (lifted by the partner, never chosen)" "$SPOT" 0
+spot "$SQX" "$SY" "$SZ"
+expect "the partner spot is untouched" "$SPOT" "$SPREAD_PARTNER"
+aura "$SX" "$SY" "$SZ" 25
+expect "the radius-25 area is conserved" "$AREA" 2000000
+expect "the radius-25 spot sum is conserved (600,000 rich + 400,000 partner before)" "$SPOTS" 1000000
+expect "the radius-25 spot count after one pass" "$COUNT" 7
+spot "$SCX" "$SY" "$SZ"
+expect "the sub-floor control spot is untouched" "$SPOT" "$SPREAD_CONTROL"
+# Stability: the rich spot (168,000) and every recipient are below spread's
+# floor, and no balance boundary can reach this patch — one more wait proves
+# the fall was one pass, not a continuing drain.
+ctl wait 45 >/dev/null
+spot "$SX" "$SY" "$SZ"
+expect "the rich spot is stable after the spread pass" "$SPOT" "$SPREAD_RICH_AFTER"
+spot "$SX" $((SY - 15)) "$SZ"
+expect "the down offset spot is stable after the spread pass" "$SPOT" "$SPREAD_DOWN"
+echo "  rich $SPREAD_RICH -> $SPREAD_RICH_AFTER, down $SPREAD_DOWN, up/north/south/west $SPREAD_SIDE each, east 0, partner $SPREAD_PARTNER, control $SPREAD_CONTROL, radius-25 area 2000000 conserved: spread moved exactly $SPREAD_MOVED (72% of the spot, perSide $SPREAD_SIDE) within one effect second toward the emptiest offsets, while the 400,000 control stayed below the floor untouched"
+
+echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, both carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all twelve carried items read back, all nine carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone, and balance moves exactly spot/50 from a rich spot into the deepest debt in its radius-80 area while conserving the area's aura and leaving a sub-100,000 control spot untouched, and spread moves exactly 72% (432,000) out of a 600,000 spot whose radius-25 area deviates by 1,000,000 into its offset spots within one effect second while conserving the radius-25 area and leaving a 400,000 control below its floor untouched"

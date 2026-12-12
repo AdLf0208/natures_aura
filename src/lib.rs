@@ -27,7 +27,11 @@
 //! to soul soil, and soul soil to soul sand (its fire branch has no public pin
 //! helper and is not ported); every 200 ticks the balance effect moves a
 //! fiftieth of any spot of at least 100,000 aura into the deepest indebted
-//! spot in its radius, in every dimension, conserving the area's aura.
+//! spot in its radius, in every dimension, conserving the area's aura; and
+//! the spread effect moves 72% of any spot of at least 500,000 whose
+//! radius-25 area deviates by at least 1,000,000 toward the emptiest or
+//! fullest of the six spots 15 blocks out, propagating the spread origin
+//! that bounds how far aura travels before a positive spot fizzles out.
 //! The chunk aura store is a typed attachment on the chunk.
 //!
 //! The numbers, and every rule that decides aura, live in [`runtime`], which has no
@@ -54,12 +58,13 @@ use runtime::{
     GENERATE_RADIUS, GRASS_DIE_RADIUS, LEAVES_TAG, LEVEL_ADMINS, LOGS_TAG, MOSS_GENERATOR_AURA,
     MOSS_GENERATOR_TICKS, NETHER_DECAY_RADIUS, NYLIUM_TAG, OAK_GENERATOR_AURA, OakQueue,
     PLANT_BOOST_COST, PLANT_BOOST_DRAIN_RADIUS, PLANT_BOOST_RADIUS, SMALL_FLOWERS_TAG,
-    altar_complete, altar_parts, altar_recipe, balance_amount, balance_due, balance_radius,
-    balance_search_radius, can_generate, flower_diminished, flower_targets, grass_die,
-    grass_die_replacement, grass_die_targets, is_sapling_block, may_inspect, moss_targets,
-    nether_decay, nether_decay_replacement, nether_decay_targets, oak_generator_search,
-    oak_replacement, plant_boost, plant_boost_exempt, plant_boost_targets, recipe_at,
-    transfer_is_complete,
+    SPREAD_AREA_RADIUS, SPREAD_MAX_INSTALLMENTS, SPREAD_TARGET_RADIUS, altar_complete, altar_parts,
+    altar_recipe, balance_amount, balance_due, balance_radius, balance_search_radius, can_generate,
+    flower_diminished, flower_targets, grass_die, grass_die_replacement, grass_die_targets,
+    is_sapling_block, may_inspect, moss_targets, nether_decay, nether_decay_replacement,
+    nether_decay_targets, oak_generator_search, oak_replacement, plant_boost, plant_boost_exempt,
+    plant_boost_targets, pos_as_long, pos_of_long, recipe_at, spread_choice, spread_fizzles,
+    spread_gate, spread_installment, spread_offsets, spread_origin_for, transfer_is_complete,
 };
 
 /// The aura bloom (`BlockAuraBloom("aura_bloom", …)`).
@@ -141,6 +146,10 @@ fn encode_aura(chunk: &ChunkAura) -> Result<Compound, AttachmentError> {
             write_int(&mut spot, "y", pos[1]);
             write_int(&mut spot, "z", pos[2]);
             write_int(&mut spot, "amount", amount);
+            // `DrainSpot.serializeNBT`: the origin rides only when present.
+            if let Some(origin) = chunk.original_at(pos) {
+                write_long(&mut spot, "original_spread_pos", pos_as_long(origin));
+            }
             Tag::Compound(spot)
         })
         .collect();
@@ -166,9 +175,11 @@ fn decode_aura(data: &Compound) -> Result<ChunkAura, AttachmentError> {
         ) else {
             return Err(AttachmentError::Decode);
         };
-        spots.push(([x, y, z], amount));
+        // `DrainSpot(CompoundTag)`: an absent `original_spread_pos` is no origin.
+        let origin = long_of(spot, "original_spread_pos").map(pos_of_long);
+        spots.push(([x, y, z], amount, origin));
     }
-    Ok(ChunkAura::from_spots(spots))
+    Ok(ChunkAura::from_saved(spots))
 }
 
 /// The chunks a block position and radius touch, in a stable order.
@@ -293,6 +304,25 @@ fn store_at(host: &mut dyn ServerHost, pos: [i32; 3], amount: i32) -> i32 {
 /// What one spot holds, for the readout and the harness.
 fn amount_at(host: &mut dyn ServerHost, pos: [i32; 3]) -> i32 {
     store_of(host, [pos[0] >> 4, pos[2] >> 4]).map_or(0, |store| store.amount_at(pos))
+}
+
+/// The spread origin one spot carries, if any.
+fn original_at(host: &mut dyn ServerHost, pos: [i32; 3]) -> Option<[i32; 3]> {
+    store_of(host, [pos[0] >> 4, pos[2] >> 4]).and_then(|store| store.original_at(pos))
+}
+
+/// Records a spread origin on an existing spot (`bestSpot.originalSpreadPos`),
+/// answering whether the spot was there to record it on.
+fn set_original_at(host: &mut dyn ServerHost, pos: [i32; 3], origin: [i32; 3]) -> bool {
+    let chunk = [pos[0] >> 4, pos[2] >> 4];
+    let mut store = AURA
+        .get(host.attachments(), mod_api::Holder::Chunk(chunk))
+        .unwrap_or_default();
+    let recorded = store.set_original(pos, origin);
+    if recorded {
+        let _ = AURA.set(host.attachments(), mod_api::Holder::Chunk(chunk), store);
+    }
+    recorded
 }
 
 /// `BlockEntityImpl.generateAura`: fill the emptiest spot in radius 35, then the next one,
@@ -840,18 +870,20 @@ const EFFECT_TICKS: u64 = 20;
 /// wider than the effect's own 75-block scatter and 50-block area radius.
 const EFFECT_CHUNKS: i32 = 8;
 
-/// One passing second: apply the grass-die, plant-boost, balance and
+/// One passing second: apply the grass-die, plant-boost, balance, spread and
 /// nether-decay effects at every spot the port can see, in the artefact's
-/// registration order. Upstream walks `LevelData.auraChunksWithSpots` and
-/// calls each effect's `update` per spot; here the spots live in chunk
-/// attachments and a loaded chunk is one a player keeps in memory.
-/// `balance` is the 200-tick gate: only every tenth second passes it.
+/// registration order, then the spot's fizzle-out check. Upstream walks
+/// `LevelData.auraChunksWithSpots` and calls each effect's `update` per spot;
+/// here the spots live in chunk attachments and a loaded chunk is one a
+/// player keeps in memory. `balance` is the 200-tick gate: only every tenth
+/// second passes it.
 fn effects_second(host: &mut dyn ServerHost, balance: bool) {
     let players = host.players().server_players();
     for level in host.levels().list_levels() {
         // `GrassDieEffect.appliesHere`: overworld or nether only.
         // `PlantBoostEffect.appliesHere`: overworld only.
-        // `BalanceEffect.appliesHere`: unconditional — every dimension.
+        // `BalanceEffect.appliesHere` and `SpreadEffect.appliesHere`:
+        // unconditional — every dimension.
         // `NetherDecayEffect.appliesHere`: nether only. The pin's Nether
         // dimension id is `minecraft:the_nether`, not `minecraft:nether`.
         let in_overworld = host.level("minecraft:overworld") == Some(level);
@@ -882,9 +914,13 @@ fn effects_second(host: &mut dyn ServerHost, balance: bool) {
                         if balance {
                             balance_at(host, pos);
                         }
+                        // `SpreadEffect.appliesHere`: unconditional.
+                        spread_at(host, level, pos);
                         if in_nether {
                             nether_decay_at(host, level, pos, amount);
                         }
+                        // `AuraChunk.update`'s fizzle-out, after the spot's effects.
+                        spread_fizzle_at(host, pos);
                     }
                 }
             }
@@ -1007,6 +1043,85 @@ fn balance_at(host: &mut dyn ServerHost, pos: [i32; 3]) {
     };
     let stored = store_at(host, lowest, balance_amount(amount));
     drain_at(host, pos, stored);
+}
+
+/// One spot's spread pass (`SpreadEffect.update`), in every dimension. The
+/// floors, the exact total, the offset choice and the origin rule live in
+/// [`runtime`]; this function reads the live spot and its radius-25 area,
+/// then moves `perSide` installments (the last clamped to the remainder)
+/// toward the emptiest (draining) or fullest (filling) of the six offsets 15
+/// blocks out that are loaded and inside the build height, storing/draining
+/// at the lowest/highest spot within radius 14 of the chosen offset (the
+/// offset itself when none qualifies). A recipient that still exists after
+/// its installment and carries no origin inherits the source's origin, or
+/// the source position. The loop breaks on a zero-move installment instead
+/// of spinning as upstream's unguarded `while` would.
+fn spread_at(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) {
+    let amount = amount_at(host, pos);
+    let Some(plan) = spread_gate(amount, area_aura(host, pos, SPREAD_AREA_RADIUS)) else {
+        return;
+    };
+    let source_origin = original_at(host, pos);
+    let build_height = level
+        .dimension_type(host)
+        .map(|kind| (kind.min_y, kind.min_y + kind.height));
+    let mut remaining = plan.to_move;
+    for _ in 0..SPREAD_MAX_INSTALLMENTS {
+        if remaining <= 0 {
+            break;
+        }
+        let offsets = spread_offsets(pos);
+        let mut amounts = [None; 6];
+        for (index, offset) in offsets.iter().enumerate() {
+            let loaded = host
+                .chunk(level, [offset[0] >> 4, offset[2] >> 4])
+                .is_some();
+            let in_height =
+                build_height.is_some_and(|(min_y, max_y)| offset[1] >= min_y && offset[1] <= max_y);
+            if loaded && in_height {
+                amounts[index] = Some(area_aura(host, *offset, SPREAD_TARGET_RADIUS));
+            }
+        }
+        let Some(index) = spread_choice(&amounts, plan.drain) else {
+            break;
+        };
+        let offset = offsets[index];
+        let target = if plan.drain {
+            lowest_spot(host, offset, SPREAD_TARGET_RADIUS)
+        } else {
+            highest_spot(host, offset, SPREAD_TARGET_RADIUS)
+        }
+        .unwrap_or(offset);
+        let installment = spread_installment(plan.per_side, remaining);
+        if installment <= 0 {
+            break;
+        }
+        let moved = if plan.drain {
+            let moved = store_at(host, target, installment);
+            drain_at(host, pos, moved);
+            moved
+        } else {
+            let moved = drain_at(host, target, installment);
+            store_at(host, pos, moved);
+            moved
+        };
+        if moved <= 0 {
+            break;
+        }
+        if amount_at(host, target) != 0 && original_at(host, target).is_none() {
+            set_original_at(host, target, spread_origin_for(source_origin, pos));
+        }
+        remaining = remaining.saturating_sub(moved);
+    }
+}
+
+/// The fizzle-out after a spot's effects (`AuraChunk.update`): a positive
+/// spot whose spread origin is at least `SPREAD_RANGE`-far is drained dry.
+fn spread_fizzle_at(host: &mut dyn ServerHost, pos: [i32; 3]) {
+    let amount = amount_at(host, pos);
+    if amount > 0 && spread_fizzles(pos, amount, original_at(host, pos)) {
+        drain_at(host, pos, amount);
+    }
 }
 
 /// One spot's plant-boost pass (`PlantBoostEffect.update`). The threshold, the
@@ -1529,10 +1644,21 @@ fn int_of(compound: &Compound, key: &str) -> Option<i32> {
     }
 }
 
+fn long_of(compound: &Compound, key: &str) -> Option<i64> {
+    match tag(compound, key) {
+        Some(Tag::Long(value)) => Some(*value),
+        _ => None,
+    }
+}
+
 fn read_int(nbt: &Compound, key: &str) -> i32 {
     int_of(nbt, key).unwrap_or(0)
 }
 
 fn write_int(nbt: &mut Compound, key: &str, value: i32) {
     nbt.insert(key.into(), Tag::Int(value));
+}
+
+fn write_long(nbt: &mut Compound, key: &str, value: i64) {
+    nbt.insert(key.into(), Tag::Long(value));
 }

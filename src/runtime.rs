@@ -51,6 +51,10 @@ pub const ALTAR_CHECK_TICKS: i64 = 40;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChunkAura {
     spots: BTreeMap<[i32; 3], i32>,
+    /// Per-spot spread origin (`DrainSpot.originalSpreadPos`): the position the
+    /// aura originally spread from. A spot with no entry never had spread aura
+    /// stored into it under a null origin; dropping a spot drops its origin.
+    origins: BTreeMap<[i32; 3], [i32; 3]>,
 }
 
 impl ChunkAura {
@@ -68,7 +72,46 @@ impl ChunkAura {
             .into_iter()
             .filter(|&(_, amount)| amount != 0)
             .collect();
-        Self { spots }
+        Self {
+            spots,
+            origins: BTreeMap::new(),
+        }
+    }
+
+    /// A store built from saved triples (`pos`, `amount`, optional spread
+    /// origin); pairs at 0 are dropped with their origin, as the Java store
+    /// drops a spot at 0.
+    #[must_use]
+    pub fn from_saved(spots: impl IntoIterator<Item = ([i32; 3], i32, Option<[i32; 3]>)>) -> Self {
+        let mut store = Self::default();
+        for (pos, amount, origin) in spots {
+            if amount != 0 {
+                store.spots.insert(pos, amount);
+                if let Some(origin) = origin {
+                    store.origins.insert(pos, origin);
+                }
+            }
+        }
+        store
+    }
+
+    /// The spread origin of one spot (`DrainSpot.originalSpreadPos`), when it
+    /// has one.
+    #[must_use]
+    pub fn original_at(&self, pos: [i32; 3]) -> Option<[i32; 3]> {
+        self.origins.get(&pos).copied()
+    }
+
+    /// Records the spread origin of an existing spot, answering whether the
+    /// spot exists — upstream sets the field on the live `DrainSpot` object,
+    /// which a spot emptied to 0 no longer has.
+    pub fn set_original(&mut self, pos: [i32; 3], origin: [i32; 3]) -> bool {
+        if self.spots.contains_key(&pos) {
+            self.origins.insert(pos, origin);
+            true
+        } else {
+            false
+        }
     }
 
     /// Every non-zero spot, in position order (deterministic for saving).
@@ -177,6 +220,7 @@ impl ChunkAura {
     fn set(&mut self, pos: [i32; 3], amount: i32) {
         if amount == 0 {
             self.spots.remove(&pos);
+            self.origins.remove(&pos);
         } else {
             self.spots.insert(pos, amount);
         }
@@ -888,6 +932,172 @@ pub fn balance_radius(positive_aura: i32) -> i32 {
 #[must_use]
 pub fn balance_amount(spot: i32) -> i32 {
     spot / 50
+}
+
+// ---------------------------------------------------------------------------
+// Drain-spot passive effect: spread (`SpreadEffect`)
+// ---------------------------------------------------------------------------
+
+/// The least spot magnitude the spread effect fires at (`|spot| < 500000` returns).
+pub const SPREAD_MIN_SPOT: i32 = 500_000;
+
+/// The radius whose aura deviation gates the effect (`getAuraInArea(pos, 25)`).
+pub const SPREAD_AREA_RADIUS: i32 = 25;
+
+/// The least radius-25 area deviation from [`DEFAULT_AURA`] that lets the
+/// effect fire (`|area - DEFAULT_AURA| < 1000000` returns; equality passes).
+pub const SPREAD_AREA_DEVIATION: i32 = 1_000_000;
+
+/// How far out the six candidate offsets sit (`pos.relative(facing, 15)`).
+pub const SPREAD_OFFSET: i32 = 15;
+
+/// The radius searched for the recipient spot around the chosen offset
+/// (`getLowestSpot`/`getHighestSpot(..., 14, ...)`).
+pub const SPREAD_TARGET_RADIUS: i32 = 14;
+
+/// How far spread aura may travel from its origin before a positive spot
+/// fizzles out (`ModConfig.maxAuraSpreadRange`, default 150; this port has no
+/// config surface, so the default is the value).
+pub const SPREAD_RANGE: i32 = 150;
+
+/// Defensive bound on one spread pass's installments. Upstream's
+/// `while (toMove > 0)` loop has no progress guard; the port breaks on a
+/// zero-move installment (see [`spread_installment`]), and this cap bounds the
+/// loop even in a pathological tiny-move chain. Legitimate passes take six
+/// installments plus at most one clamped remainder.
+pub const SPREAD_MAX_INSTALLMENTS: usize = 1024;
+
+/// One spread pass, planned from the effect spot's live value and its
+/// radius-25 area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpreadPlan {
+    /// True when the spot drains (a positive spot spreads outward); false
+    /// when a negative spot is filled from its offsets.
+    pub drain: bool,
+    /// The total aura the pass moves: the intended 72% of the spot.
+    pub to_move: i32,
+    /// The per-installment amount (`toMove / 6`, Java integer division).
+    pub per_side: i32,
+}
+
+/// The spread plan for one spot, or `None` when either floor refuses
+/// (`SpreadEffect.update`'s opening condition; both comparisons refuse
+/// strictly below, so equality passes).
+///
+/// `to_move` is the exact integer `ceil(|spot| * 72 / 100)` — the intended
+/// total. Upstream computes `Mth.ceil(Math.abs(spot) * 0.72F)` in f32 and
+/// then moves a fixed `perSide` per iteration without clamping the last one,
+/// which for a 600,000 spot moves 504,000 (84%) instead of 432,000; the port
+/// fixes that overshoot (recorded in `notes.md` under upstream defects).
+#[must_use]
+pub fn spread_gate(spot: i32, area: i32) -> Option<SpreadPlan> {
+    let magnitude = i64::from(spot).abs();
+    let deviation = (i64::from(area) - i64::from(DEFAULT_AURA)).abs();
+    if magnitude < i64::from(SPREAD_MIN_SPOT) || deviation < i64::from(SPREAD_AREA_DEVIATION) {
+        return None;
+    }
+    // ceil(|spot| * 72 / 100) in i64: |spot| <= 2^31, so this cannot overflow,
+    // and the result (<= 1,547,895,373) always fits i32.
+    let to_move = ((magnitude * 72) + 99) / 100;
+    let to_move = i32::try_from(to_move).unwrap_or(i32::MAX);
+    Some(SpreadPlan {
+        drain: spot > 0,
+        to_move,
+        per_side: to_move / 6,
+    })
+}
+
+/// One installment of a spread pass: `per_side`, clamped to what remains. A
+/// zero `per_side` (or nothing remaining) answers 0, and the caller must stop
+/// there — upstream's unguarded loop would spin forever on a 0-move.
+#[must_use]
+pub fn spread_installment(per_side: i32, remaining: i32) -> i32 {
+    per_side.clamp(0, remaining.max(0))
+}
+
+/// The six candidate offsets of a spread pass, in vanilla `Direction.values()`
+/// order (DOWN, UP, NORTH, SOUTH, WEST, EAST) — the order upstream's strict
+/// comparisons break ties by.
+#[must_use]
+pub fn spread_offsets(pos: [i32; 3]) -> [[i32; 3]; 6] {
+    let [x, y, z] = pos;
+    [
+        [x, y - SPREAD_OFFSET, z],
+        [x, y + SPREAD_OFFSET, z],
+        [x, y, z - SPREAD_OFFSET],
+        [x, y, z + SPREAD_OFFSET],
+        [x - SPREAD_OFFSET, y, z],
+        [x + SPREAD_OFFSET, y, z],
+    ]
+}
+
+/// The index of the chosen offset: the emptiest area when draining, the
+/// fullest when filling, strict comparisons so the first extreme wins.
+/// `None` entries are ineligible offsets (unloaded chunk or outside the
+/// build height); all-`None` answers `None` and the pass stops.
+#[must_use]
+pub fn spread_choice(amounts: &[Option<i32>], drain: bool) -> Option<usize> {
+    let mut best: Option<usize> = None;
+    for (index, amount) in amounts.iter().enumerate() {
+        let Some(amount) = amount else { continue };
+        let better = match best {
+            None => true,
+            Some(current) => {
+                let current_amount =
+                    amounts[current].unwrap_or(if drain { i32::MAX } else { i32::MIN });
+                if drain {
+                    *amount < current_amount
+                } else {
+                    *amount > current_amount
+                }
+            }
+        };
+        if better {
+            best = Some(index);
+        }
+    }
+    best
+}
+
+/// The origin a spread recipient inherits: the source spot's own origin when
+/// it has one, otherwise the source position itself
+/// (`bestSpot.originalSpreadPos = actualSpot.originalSpreadPos`, then `= pos`
+/// when still null).
+#[must_use]
+pub fn spread_origin_for(source_origin: Option<[i32; 3]>, source_pos: [i32; 3]) -> [i32; 3] {
+    source_origin.unwrap_or(source_pos)
+}
+
+/// Whether a spot fizzles out now (`AuraChunk.update`): positive, carrying a
+/// spread origin, and not strictly closer than [`SPREAD_RANGE`] to it
+/// (`closerThan` is `distSqr < range * range`, so exactly 150 fizzles). The
+/// caller drains the spot's whole value, as upstream does.
+#[must_use]
+pub fn spread_fizzles(pos: [i32; 3], amount: i32, origin: Option<[i32; 3]>) -> bool {
+    amount > 0
+        && origin.is_some_and(|origin| {
+            delta_squared(origin, pos) >= i64::from(SPREAD_RANGE) * i64::from(SPREAD_RANGE)
+        })
+}
+
+/// Packs a block position as vanilla `BlockPos.asLong` does: 26-bit x, 26-bit
+/// z, 12-bit y, the storage form of both the spot position and its spread
+/// origin upstream.
+#[must_use]
+pub fn pos_as_long(pos: [i32; 3]) -> i64 {
+    ((i64::from(pos[0]) & 0x3FF_FFFF) << 38)
+        | ((i64::from(pos[2]) & 0x3FF_FFFF) << 12)
+        | (i64::from(pos[1]) & 0xFFF)
+}
+
+/// Unpacks a vanilla `BlockPos.asLong` value (`BlockPos.of`): the fields are
+/// sign-extended from their packed widths.
+#[must_use]
+pub fn pos_of_long(packed: i64) -> [i32; 3] {
+    let x = (packed >> 38) as i32;
+    let z = ((packed << 26) >> 38) as i32;
+    let y = ((packed << 52) >> 52) as i32;
+    [x, y, z]
 }
 
 // ---------------------------------------------------------------------------
@@ -2013,6 +2223,245 @@ mod tests {
         let stored = capped.store(poor, balance_amount(600_000), true);
         assert_eq!(stored, 5_000);
         assert_eq!(capped.amount_at(poor), 0);
+    }
+
+    #[test]
+    fn spread_refuses_below_either_floor_and_passes_on_equality() {
+        // `|spot| < 500000` or `|area25 - DEFAULT| < 1000000` returns; equality passes.
+        assert_eq!(spread_gate(499_999, 2_000_000), None);
+        assert_eq!(spread_gate(-499_999, 0), None);
+        assert_eq!(spread_gate(0, 2_000_000), None);
+        // A lone 600,000 spot (area 1,600,000, deviation 600,000) does not fire.
+        assert_eq!(spread_gate(600_000, 1_600_000), None);
+        assert_eq!(spread_gate(600_000, 1_999_999), None);
+        assert_eq!(spread_gate(-600_000, 1), None);
+        assert_eq!(
+            spread_gate(600_000, 2_000_000),
+            Some(SpreadPlan {
+                drain: true,
+                to_move: 432_000,
+                per_side: 72_000,
+            })
+        );
+        assert_eq!(
+            spread_gate(-600_000, 0),
+            Some(SpreadPlan {
+                drain: false,
+                to_move: 432_000,
+                per_side: 72_000,
+            })
+        );
+        assert!(spread_gate(500_000, 2_000_000).is_some());
+        assert!(spread_gate(-500_000, 0).is_some());
+    }
+
+    #[test]
+    fn spread_moves_an_exact_seventy_two_percent_in_clamped_installments() {
+        // Exact integer ceil(|spot| * 72 / 100): the intended total, not the
+        // artefact's f32-plus-overshoot (see notes.md, upstream defects fixed).
+        assert_eq!(spread_gate(500_001, 2_000_000).unwrap().to_move, 360_001);
+        assert_eq!(spread_gate(999_999, 2_000_000).unwrap().to_move, 720_000);
+        assert_eq!(
+            spread_gate(-2_500_000, -1_500_000).unwrap().to_move,
+            1_800_000
+        );
+        let plan = spread_gate(500_001, 2_000_000).unwrap();
+        assert_eq!(plan.per_side, 60_000);
+        // Six full installments, then the clamped remainder of 1.
+        let mut remaining = plan.to_move;
+        let mut moved_total = 0;
+        for _ in 0..7 {
+            let installment = spread_installment(plan.per_side, remaining);
+            remaining -= installment;
+            moved_total += installment;
+        }
+        assert_eq!(moved_total, 360_001);
+        assert_eq!(remaining, 0);
+        // The 0-store bound: no progress is claimed from a zero installment.
+        assert_eq!(spread_installment(0, 360_001), 0);
+        assert_eq!(spread_installment(60_000, 0), 0);
+        assert_eq!(spread_gate(600_000, 2_000_000).unwrap().per_side, 72_000);
+    }
+
+    #[test]
+    fn spread_offsets_follow_direction_order_at_fifteen_blocks() {
+        // `Direction.values()` order: DOWN, UP, NORTH, SOUTH, WEST, EAST.
+        assert_eq!(
+            spread_offsets([980, 200, 40]),
+            [
+                [980, 185, 40],
+                [980, 215, 40],
+                [980, 200, 25],
+                [980, 200, 55],
+                [965, 200, 40],
+                [995, 200, 40],
+            ]
+        );
+    }
+
+    #[test]
+    fn spread_choice_takes_the_first_strict_extreme_and_skips_ineligible_offsets() {
+        let areas = [
+            Some(1_000_000),
+            Some(1_000_000),
+            Some(900_000),
+            Some(900_000),
+            None,
+            Some(1_400_000),
+        ];
+        // Drain: emptiest wins; the 900,000 tie keeps the first (North).
+        assert_eq!(spread_choice(&areas, true), Some(2));
+        // Fill: fullest wins.
+        assert_eq!(spread_choice(&areas, false), Some(5));
+        let tied = [Some(1_000_000), Some(1_000_000), None, None, None, None];
+        assert_eq!(spread_choice(&tied, true), Some(0));
+        assert_eq!(spread_choice(&tied, false), Some(0));
+        assert_eq!(spread_choice(&[None; 6], true), None);
+        assert_eq!(spread_choice(&[None; 6], false), None);
+    }
+
+    #[test]
+    fn spread_fizzles_a_positive_spot_at_or_beyond_the_configured_range() {
+        let pos = [980, 200, 40];
+        // `closerThan` is strict: exactly 150 does not count as closer.
+        assert!(!spread_fizzles(pos, 72_000, Some([980 - 149, 200, 40])));
+        assert!(spread_fizzles(pos, 72_000, Some([980 - 150, 200, 40])));
+        assert!(spread_fizzles(pos, 72_000, Some([980 - 151, 200, 40])));
+        assert!(!spread_fizzles(pos, 72_000, None));
+        assert!(!spread_fizzles(pos, -72_000, Some([0, 200, 40])));
+        assert!(!spread_fizzles(pos, 0, Some([0, 200, 40])));
+    }
+
+    #[test]
+    fn spread_origin_is_inherited_until_absent_then_the_source_position() {
+        assert_eq!(
+            spread_origin_for(Some([1, 2, 3]), [980, 200, 40]),
+            [1, 2, 3]
+        );
+        assert_eq!(spread_origin_for(None, [980, 200, 40]), [980, 200, 40]);
+    }
+
+    #[test]
+    fn chunk_aura_origins_survive_persistence_and_die_with_the_spot() {
+        let mut chunk = ChunkAura::from_saved([
+            ([980, 200, 40], 600_000, None),
+            ([980, 185, 40], 144_000, Some([980, 200, 40])),
+        ]);
+        assert_eq!(chunk.original_at([980, 185, 40]), Some([980, 200, 40]));
+        assert_eq!(chunk.original_at([980, 200, 40]), None);
+        // Setting an origin on an existing spot works once; absent spots refuse.
+        assert!(chunk.set_original([980, 200, 40], [980, 200, 40]));
+        assert!(!chunk.set_original([1, 2, 3], [980, 200, 40]));
+        // Storing into a persisting spot keeps its origin; draining it to 0 drops both.
+        chunk.store([980, 185, 40], 10, true);
+        assert_eq!(chunk.original_at([980, 185, 40]), Some([980, 200, 40]));
+        chunk.drain([980, 185, 40], 144_010, false);
+        assert_eq!(chunk.amount_at([980, 185, 40]), 0);
+        assert_eq!(chunk.original_at([980, 185, 40]), None);
+    }
+
+    #[test]
+    fn spread_packing_round_trips_block_positions() {
+        // `BlockPos.asLong` / `BlockPos.of`: 26-bit x, 26-bit z, 12-bit y.
+        for pos in [
+            [0, 0, 0],
+            [980, 200, 40],
+            [-400, 120, 40],
+            [-1, -64, -1],
+            [1_000_000, 319, -1_000_000],
+        ] {
+            assert_eq!(pos_of_long(pos_as_long(pos)), pos, "pos {pos:?}");
+        }
+        assert_eq!(pos_as_long([0, 0, 0]), 0);
+    }
+
+    #[test]
+    fn spread_drain_pass_conserves_the_area_and_propagates_origins() {
+        // The glue loop over one store, phase S geometry: rich 600,000 at P,
+        // partner 400,000 at P+14x (radius-25 area exactly 2,000,000).
+        let p = [980, 200, 40];
+        let q = [994, 200, 40];
+        let mut chunk = ChunkAura::from_spots([(p, 600_000), (q, 400_000)]);
+        let area = DEFAULT_AURA + chunk.sum_in(p, SPREAD_AREA_RADIUS);
+        assert_eq!(area, 2_000_000);
+        let plan = spread_gate(chunk.amount_at(p), area).unwrap();
+        let mut remaining = plan.to_move;
+        let mut guard = 0;
+        while remaining > 0 {
+            guard += 1;
+            assert!(guard <= 64, "installment loop did not terminate");
+            let offsets = spread_offsets(p);
+            let amounts: [Option<i32>; 6] = offsets
+                .map(|offset| Some(DEFAULT_AURA + chunk.sum_in(offset, SPREAD_TARGET_RADIUS)));
+            let index = spread_choice(&amounts, plan.drain).unwrap();
+            let offset = offsets[index];
+            let target = chunk
+                .lowest_in(offset, SPREAD_TARGET_RADIUS)
+                .map_or(offset, |(pos, _)| pos);
+            let installment = spread_installment(plan.per_side, remaining);
+            let moved = chunk.store(target, installment, true);
+            assert!(moved > 0, "a zero store must break the loop, not spin");
+            chunk.drain(p, moved, false);
+            if chunk.amount_at(target) != 0 && chunk.original_at(target).is_none() {
+                let origin = spread_origin_for(chunk.original_at(p), p);
+                assert!(chunk.set_original(target, origin));
+            }
+            remaining -= moved;
+        }
+        assert_eq!(chunk.amount_at(p), 168_000);
+        assert_eq!(chunk.amount_at(q), 400_000);
+        assert_eq!(chunk.amount_at([980, 185, 40]), 144_000);
+        assert_eq!(chunk.amount_at([980, 215, 40]), 72_000);
+        assert_eq!(chunk.amount_at([980, 200, 25]), 72_000);
+        assert_eq!(chunk.amount_at([980, 200, 55]), 72_000);
+        assert_eq!(chunk.amount_at([965, 200, 40]), 72_000);
+        assert_eq!(chunk.amount_at([995, 200, 40]), 0);
+        assert_eq!(chunk.sum_in(p, SPREAD_AREA_RADIUS), 1_000_000);
+        assert_eq!(chunk.count_in(p, SPREAD_AREA_RADIUS), 7);
+        assert_eq!(chunk.original_at([980, 185, 40]), Some(p));
+        assert_eq!(chunk.original_at([995, 200, 40]), None);
+    }
+
+    #[test]
+    fn spread_fill_pass_lifts_a_debt_by_exactly_seventy_two_percent() {
+        // Fill composition: -2,500,000 source, six offsets drained uncapped,
+        // source stored aimForZero; recipients inherit the source as origin.
+        let p = [150, 200, 40];
+        let mut chunk = ChunkAura::from_spots([(p, -2_500_000)]);
+        let area = DEFAULT_AURA + chunk.sum_in(p, SPREAD_AREA_RADIUS);
+        assert_eq!(area, -1_500_000);
+        let plan = spread_gate(chunk.amount_at(p), area).unwrap();
+        assert!(!plan.drain);
+        assert_eq!(plan.per_side, 300_000);
+        let mut remaining = plan.to_move;
+        let mut guard = 0;
+        while remaining > 0 {
+            guard += 1;
+            assert!(guard <= 64, "installment loop did not terminate");
+            let offsets = spread_offsets(p);
+            let amounts: [Option<i32>; 6] = offsets
+                .map(|offset| Some(DEFAULT_AURA + chunk.sum_in(offset, SPREAD_TARGET_RADIUS)));
+            let index = spread_choice(&amounts, plan.drain).unwrap();
+            let offset = offsets[index];
+            let target = chunk
+                .highest_in(offset, SPREAD_TARGET_RADIUS)
+                .map_or(offset, |(pos, _)| pos);
+            let installment = spread_installment(plan.per_side, remaining);
+            let moved = chunk.drain(target, installment, false);
+            assert!(moved > 0, "a zero drain must break the loop, not spin");
+            chunk.store(p, moved, true);
+            if chunk.amount_at(target) != 0 && chunk.original_at(target).is_none() {
+                let origin = spread_origin_for(chunk.original_at(p), p);
+                assert!(chunk.set_original(target, origin));
+            }
+            remaining -= moved;
+        }
+        assert_eq!(chunk.amount_at(p), -700_000);
+        for offset in spread_offsets(p) {
+            assert_eq!(chunk.amount_at(offset), -300_000, "offset {offset:?}");
+            assert_eq!(chunk.original_at(offset), Some(p), "offset {offset:?}");
+        }
+        assert_eq!(chunk.sum_in(p, 50), -2_500_000);
     }
 
     #[test]

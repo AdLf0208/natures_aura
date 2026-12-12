@@ -13,7 +13,7 @@
 # until the maintainer approves publishing (ARCHITECTURE.md §8).
 id = "naturesaura"
 name = "Nature's Aura"
-version = "0.2.13"
+version = "0.2.14"
 description = """A port of Nature's Aura for Horizon: the chunk aura store (1,000,000 at the base plus
 its drain spots), the aura bloom that fills 150,000 aura once when it appears, and the nature's
 altar — its 9x4x9 multiblock, its 500,000-aura container, 300 aura a tick pulled from the area it
@@ -36,7 +36,10 @@ Overworld and drains exactly 3,500 aura per valid growth from the fullest spot i
 nether-decay effect degrades glowstone to netherrack, nylium and netherrack to soul soil, and
 soul soil to soul sand, once a second. Every 200 ticks the balance effect moves a fiftieth of any
 spot of at least 100,000 aura into the deepest indebted spot in its radius, in every dimension,
-conserving the area's aura. The other
+conserving the area's aura. The spread effect moves 72% of any spot of at least 500,000 whose
+radius-25 area deviates by at least 1,000,000 toward the emptiest or fullest of the six spots
+15 blocks out, in every dimension, and a positive spot whose spread origin lies 150 or more blocks
+away fizzles out. The other
 blocks and items, 31 catalyst recipes, the RF converter and the client aura overlay are not
 ported yet."""
 authors = ["Ellpeck", "AdLf0208"]
