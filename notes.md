@@ -2251,27 +2251,213 @@ with a `SELFTEST=effect-netherdecay` inversion.
 
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
 
+## Slice — the balance drain-spot effect (0.2.13, 2026-12-12)
+
+**Version 0.2.13.** Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** / mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, for 26.3. This slice carries
+`BalanceEffect`: every 200 ticks, a spot of at least 100,000 aura hands a
+fiftieth of itself to the deepest indebted spot in its radius, in every
+dimension. It was not published by this job; the orchestrator appends it to
+PR #1859.
+
+### Derivation first (evidence: `balance-derivation.log`)
+
+Re-read at tag `41.10` (`70b93d37037f3559312834f0f42e824431090b64`) before any
+code, with `IAuraChunk`/`InternalHooks`/`AuraChunk` for the selection and
+store semantics:
+
+- `update`: `spot < 100000` refuses; `gameTime % 200 != 0` refuses;
+  `searchRadius = min(45, spot / 10000)`; `positiveAura` sums spots `> 0` in
+  that radius — the effect spot itself included, so `positiveAura >= spot`;
+  `radius = min(80, positiveAura / 5000)`; the lowest spot in `radius` with a
+  null default (null, hence a refusal, when no spot exists there or the
+  lowest is `>= 0`); `storeAura(lowest, spot / 50)` with `aimForZero`, then
+  `drainAura(pos, stored)` without it — the transfer conserves the area sum.
+- `appliesHere`: unconditional `true`; the class reads no config. Registered
+  fourth in `DrainSpotEffects.init`, between plant boost and nether decay's
+  later slot — the port calls effects in that registration order.
+
+Per-piece pin verdicts: every piece is present at `11cd443` as pure runtime
+arithmetic plus the port's existing `lowest_spot`/`store_at`/`drain_at`
+helpers (the store/drain pair already matches upstream's `aimForZero`
+convenience overloads exactly). Nothing is `blocked(...)` by this slice; the
+standing blocks are untouched — nether-decay fire branch
+`blocked(no-public-fire-helper)`, grass-die bush branch
+`blocked(no-faithful-bush-target-set)`, ore spawn and nether-grass
+`blocked(no-carried-*)`.
+
+One harness interaction had to be designed for, measured from the arena
+geometry (derivation log): the arena bloom spot (150,000 from phase B,
+drained afterwards only by the altar's pulls and by balance itself) sits
+within balance's radius-80 transfer reach of the phase-J/K/L drained spots
+(-2,500,000 each) whenever it is still at or above the 100,000 floor when
+they begin, and the phase-M moss blooms (150,000 each) sit within reach of
+the phase-L debt spot NX300. A boundary inside those phases' exact-read
+windows would move spot/50 between spots and break reads that balance
+legitimately owns. The setups now keep those spots below balance's floor
+without changing any asserted area: phase J drains the arena bloom to
+95,000 first when it is above that (72 blocks from GX, outside its
+radius-50 area; this run measured it at 35,100, already below),
+and phase M tunes with ten blooms drained to 99,500 each (the same 1,995,000
+area, the same 2,000,000 cap reads). Flower, oak and plant patches have no
+negative spot within radius 80 (nearest is NX300, 146+ blocks west), and the
+Nether leg has no rich spot, so those setups are unchanged.
+
+### Red, then green
+
+Red (tests only, `balance-red.log`, slot exit 101): `balance_search_radius`,
+`balance_radius`, `balance_amount`, `balance_due` and
+`ChunkAura::positive_sum_in` did not exist (30 errors).
+Green: **52 passed** (47 before + the floor refusal at 99,999 and the
+search-radius scale/cap, spot/50 exactness including truncation, the
+radius scale/cap, the 200-tick due gate, the positive-only sum, and the
+full transfer composition: deepest debt selected over a nearer shallower
+one, exactly 12,000 stored and drained for a 600,000 spot, area sum
+conserved, and the aimForZero cap storing only what the debt can take),
+`balance-lint.log` (one forwarded lease: fmt, clippy, test; exit 0 after one
+rustfmt import reflow).
+
+### The change and its deviations
+
+- `src/runtime.rs`: `balance_search_radius`, `balance_radius`,
+  `balance_amount`, `balance_due`, the constants (`BALANCE_MIN_SPOT`,
+  `BALANCE_TICKS`, `BALANCE_SEARCH_CAP`, `BALANCE_RADIUS_CAP`), and
+  `ChunkAura::positive_sum_in`.
+- `src/lib.rs`: `balance_at` beside `plant_boost_at` — fresh amount read,
+  positive sum over the search radius, `lowest_spot` in the transfer radius,
+  `store_at` then `drain_at` of exactly what was stored. `effects_second`
+  gains the balance-due flag (every tenth effect second) and no longer skips
+  non-Overworld/Nether levels wholesale: grass death, plant boost and nether
+  decay keep their dimension gates, balance runs everywhere, as its
+  unconditional `appliesHere` says.
+- Deviations, recorded: the 200-tick gate rides the port's running-tick
+  counter (period identical, absolute game-time phase differs — the driver
+  samples game time only every 20th tick, where an absolute `% 200` gate
+  could miss every boundary); `balance_at` re-reads its spot live, as
+  upstream's live `MutableInt` does, where the older effects use the
+  iteration snapshot; lowest-spot ties break deterministically by position
+  (the port's standing `lowest_in` order; upstream's is hash order).
+
+### In-game proof (phase R, one run with A-Q)
+
+Rich spot 600,000 at (780, 200, 40) from four blooms in one cell, poor spot
+-50,000 at +40, control spot 99,000 at +100. The baseline pair is captured by
+triple-read (rich, poor, rich agree) so no boundary inside the reads is ever
+asserted across; this run read the untouched baseline. One boundary later:
+
+```
+  Aura spot at 780, 200, 40: 600000
+  Aura spot at 820, 200, 40: -50000
+  Nature's Aura at 780, 200, 40 (radius 80): area=1550000 base=1000000 spots=550000 count=2
+  baseline: rich 600000, poor -50000, radius-80 area 1550000 (spots 550000); next boundary must store exactly 12000
+  poll 3: rich spot 600000 -> 588000
+  Aura spot at 820, 200, 40: -38000
+  Nature's Aura at 780, 200, 40 (radius 80): area=1550000 base=1000000 spots=550000 count=2
+  Aura spot at 880, 200, 40: 99000
+  rich 600000 -> 588000, control 99000, poor -50000 -> -38000, area 1550000 conserved: balance stored exactly 12000 (spot/50) into the deepest debt in radius 80 and drained the same from the rich spot, while the 99,000 control stayed below the floor untouched
+```
+
+The phase-J hygiene measured itself: the arena bloom spot read 35,100 at
+phase J in this run (the complete altar kept pulling and earlier balance
+boundaries had already moved aura into the phase-F debt), already below the
+floor; the conditional drain covers runs where it is not. Phase M read
+`area=1995000 spots=995000 count=10` at tune and generated exactly 5,000 as
+before. No screenshot claimed: the leg is `--offscreen` and asserts parsed
+spot/area readbacks. Fail-capable legs: `SELFTEST=effect-balance` ->
+`FAIL: the rich spot after balance (selftest: must fail) is 588000, expected
+600000` + `EXIT:1` (`e2e-selftest-effect-balance.log`); `SELFTEST=1` ->
+conservation `FAIL` + `EXIT:1` (`e2e-selftest.log`); `CONTROL=1` shows the
+unmodded game refusing the command and the bloom, then phases A-R pass
+modded in the same log + `EXIT:0` (`e2e-launcher-control.log`). Phases A-Q
+stayed green in the same default run.
+
+### Ladder (all through `build-slot.sh`; `BUILD_LOCAL=1` only for the scoped `check`/`fits` step)
+
+`check`/`fits` ran local because the remote runner cannot verify the signed
+SDK channel (`HORIZON_SDK_BASE=ports/_shared/sdk/11cd443/channel`); every
+other cargo step was forwarded with `BUILD_LOCAL` unset. The e2e legs stayed
+**local through leased `--step e2e` runs** (the script names absolute local
+paths and launches `--offscreen`, so the runner keeps it on this box and
+says why). Job `balance-na`.
+
+| Check | Result |
+|---|---|
+| `cargo test --offline` (red) | exit 101, 30 errors: the new balance API did not exist (`balance-red.log`) |
+| `cargo fmt --check` + clippy + test (green) | exit 0, **52 passed** (first attempt exit 1 on one rustfmt import reflow, fixed by hand) (`balance-lint.log`) |
+| Package twice (`rm -f Cargo.lock && cargo horizon-mod build` x2 in one lease) | `cmp`-identical, exit 0 (`balance-build.log`) |
+| `cargo horizon-mod check naturesaura.hmod` (local) | `naturesaura 0.2.13 (native-mod, format native-1/11cd4438f.../e59da90..., for 26.3)`, 93878 bytes, sha256 `4694084d8117c9b8cb6761f82e87b30959a3cbbf1acafad2b75704913ab58e5d`, exit 0 (`balance-check-fits.log`) |
+| `cargo horizon-mod fits naturesaura.hmod --build 11cd443` (local) | `11cd443  made for`, exit 0 (`balance-check-fits.log`) |
+| `verify-sdk-package.py naturesaura` | **1/1**, including package matches the tree (`balance-verify-package.log`) |
+| `data_shape.py` on tree and package | 11 recipe/loot files in the 26.3 dialect, exit 0 (`balance-data-shape.log`) |
+| Game build | `Compiling naturesaura (1 of 1)`, tag `native-11cd443-38f259e92363`, naturesaura 0.2.13 (`balance-launcher-build.log`) |
+| E2e default | phases A-R, `PASS:` + `EXIT:0` (`naturesaura-e2e/e2e-launcher.log`) |
+| Can fail | `SELFTEST=effect-balance` -> `FAIL: the rich spot after balance (selftest: must fail) is 588000, expected 600000` + `EXIT:1`; `SELFTEST=1` -> conservation `FAIL` + `EXIT:1` |
+| Control | `CONTROL=1` -> unmodded game refuses `/naturesaura` and `naturesaura:aura_bloom`, then all phases pass modded in the same log, `EXIT:0` |
+
+Evidence trap handled (moss/flower/oak/plant-boost/nether-decay precedent,
+re-verified this slice): a forwarded run's evidence pull-back overwrote the
+canonical `sdk-test.log` with a stale 26-test remote copy during this
+slice's lint lease. The `balance-*` logs are the cited evidence; the
+canonical `sdk-test.log`/`sdk-clippy.log`/`sdk-fmt.log` were restored from
+`balance-lint.log` after the last forwarded run, `sdk-check-fits.log` from
+`balance-check-fits.log`, and `verify-sdk-package.py` re-read 52 passed from
+the restored log. Canonical e2e logs in `naturesaura-e2e/` were re-read
+after every leg (both `--strict` gates below read them directly).
+
+### Coverage moved by this slice
+
+| Family | In 0.2.13 | Status | Proof |
+|---|---|---|---|
+| balance effect (`BalanceEffect`) | 100,000 floor, 200-tick cadence, search/transfer radii, positive-only sum including the effect spot, deepest-debt selection (negative-only, null default), spot/50 store with aimForZero and equal drain, every dimension | **tested** | 5 unit tests; phase R (600,000 rich spot falls by exactly spot/50, deepest debt rises by the same, radius-80 area conserved, 99,000 control untouched); `SELFTEST=effect-balance` inverts the rich-spot assertion |
+| harness interaction with phases J/K/L/M | arena bloom drained below the floor before J; moss tuned with ten 99,500 blooms (same areas) | **tested (unchanged areas)** | phases J/K/L exact spot reads and phase M cap reads green in the same default run |
+| everything from slices 1-5, leaf-tag, moss, flower, oak, plant-boost and nether-decay slices | unchanged code paths (plus the dimension-gate restructure above) | **tested (unchanged)** | phases A-Q green in the same default run; 52 unit tests green |
+| standing blocks | — | **blocked(no-public-fire-helper)** / **blocked(no-faithful-bush-target-set)** / **blocked(no-carried-*)** | unchanged; re-verified in the derivation log |
+
+### Delivery (0.2.13)
+
+`ports/naturesaura/naturesaura.hmod`: **93,878 B**, SHA-256
+`4694084d8117c9b8cb6761f82e87b30959a3cbbf1acafad2b75704913ab58e5d`, 103
+entries, no packed `Cargo.lock`. Changelog for the PR append: every 200
+ticks, a drain spot of at least 100,000 aura now hands a fiftieth of itself
+to the deepest indebted spot in its radius (positive spots in its search
+radius set that radius, capped at 80), in every dimension, storing with
+aimForZero and draining exactly what was stored so the area's aura is
+conserved. Proven in game in phase R (a 600,000 rich spot fell by exactly
+12,000 to 588,000, the -50,000 poor spot rose by the same to -38,000, the
+radius-80 area 1,550,000 was unchanged, and a 99,000 control spot below the
+floor was untouched), with a `SELFTEST=effect-balance` inversion. Phases
+J/K/L/M setups were made balance-proof without changing any asserted area
+(arena bloom below the floor before J; moss tuned with ten 99,500 blooms).
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
+
 ## Next slice
 
-- **Family:** the **balance drain-spot effect** (`chunk/effect/BalanceEffect`,
+- **Family:** the **spread drain-spot effect** (`chunk/effect/SpreadEffect`,
   from `FINDINGS.md` §3.1's remaining `chunk/effect/*` families; skimmed at
   tag `41.10` for this proposal: `appliesHere` is unconditional, `update`
-  returns below spot 100,000 and off the 200-tick cadence, takes
-  `searchRadius = min(45, spot / 10000)`, sums positive spots in that radius,
-  then stores `spot / 50` into the lowest spot within
-  `radius = min(80, positiveAura / 5000)` and drains the stored amount from
-  the effect spot). Re-read it fully at tag `41.10` before the brief.
+  returns while `|spot| < 500000` or `|aura(radius 25) - DEFAULT_AURA| <
+  1000000`, then moves `ceil(|spot| * 0.72)` aura in `perSide = toMove / 6`
+  installments to the emptiest (draining) or fullest (filling) of the six
+  spots 15 blocks away in the axis directions, storing/draining against the
+  lowest/highest spot within radius 14 of the chosen offset). Re-read it
+  fully at tag `41.10` before the brief — including its `originalSpreadPos`
+  propagation and the `AuraChunk.update` fizzle-out rule, which the port's
+  `ChunkAura` codec does not carry yet (a missing key must decode as absent).
 - **Why it fits:** `deep`-tier logic shape on owned infrastructure — pure spot
-  arithmetic over the port's existing `lowest_spot`/`drain_at`/`store_at`
-  helpers, no uncarried block, item or entity, no new API expected. The only
-  shape question is the 200-tick cadence against the 20-tick
-  `effects_second` driver (a seconds counter gate, no new hook).
-- **In-game assertion:** place a rich spot (a 600,000 spot from four blooms,
-  spot sum 600,000) and a poorer spot within its balance radius, tick past
-  the 200-tick cadence, and assert via `/naturesaura spot` that the rich
-  spot fell by exactly the stored amount (12,000 for a 600,000 spot, if the
-  lowest spot takes it whole) and the lowest spot rose by the same, with a
-  control spot below the 100,000 floor untouched; `/naturesaura aura` proves
-  the area sum is conserved by the transfer. A `SELFTEST=effect-balance`
-  leg inverts the transfer assertion to `EXIT:1`. Phases A-Q stay green in
-  the same run.
+  arithmetic over the existing `area_aura`/`lowest_spot`/`highest_spot`/
+  `store_at`/`drain_at` helpers, no uncarried block, item or entity, no new
+  API expected; the only shape questions are the spread-origin field in the
+  attachment codec and bounding upstream's `while (toMove > 0)` loop when an
+  installment stores 0.
+- **In-game assertion:** a 600,000 rich spot (four blooms in one cell, radius-25
+  area 1,600,000) spreads within one effect second: the rich spot falls by
+  exactly `ceil(432000)` in total across its installments, the six offset
+  spots (15 blocks out, the chosen lowest spot within radius 14 of the best
+  offset) rise by the parsed amounts, the radius-25 area sum is conserved, and
+  a 400,000 control spot (below the 500,000 floor) is untouched;
+  `/naturesaura spot`/`aura` prove both thresholds. A `SELFTEST=effect-spread`
+  leg inverts the rich-spot assertion to `EXIT:1`. Phases A-R stay green in
+  the same run — note balance (phase R) will also act on a 600,000 spot every
+  200 ticks, so the spread window must be read within one effect second or
+  the geometry must keep every indebted spot outside balance's radius.

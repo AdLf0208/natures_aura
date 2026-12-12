@@ -25,7 +25,9 @@
 //! in the Nether, at a negative spot whose radius-50 area is negative, the
 //! nether-decay effect degrades glowstone to netherrack, nylium and netherrack
 //! to soul soil, and soul soil to soul sand (its fire branch has no public pin
-//! helper and is not ported).
+//! helper and is not ported); every 200 ticks the balance effect moves a
+//! fiftieth of any spot of at least 100,000 aura into the deepest indebted
+//! spot in its radius, in every dimension, conserving the area's aura.
 //! The chunk aura store is a typed attachment on the chunk.
 //!
 //! The numbers, and every rule that decides aura, live in [`runtime`], which has no
@@ -52,11 +54,12 @@ use runtime::{
     GENERATE_RADIUS, GRASS_DIE_RADIUS, LEAVES_TAG, LEVEL_ADMINS, LOGS_TAG, MOSS_GENERATOR_AURA,
     MOSS_GENERATOR_TICKS, NETHER_DECAY_RADIUS, NYLIUM_TAG, OAK_GENERATOR_AURA, OakQueue,
     PLANT_BOOST_COST, PLANT_BOOST_DRAIN_RADIUS, PLANT_BOOST_RADIUS, SMALL_FLOWERS_TAG,
-    altar_complete, altar_parts, altar_recipe, can_generate, flower_diminished, flower_targets,
-    grass_die, grass_die_replacement, grass_die_targets, is_sapling_block, may_inspect,
-    moss_targets, nether_decay, nether_decay_replacement, nether_decay_targets,
-    oak_generator_search, oak_replacement, plant_boost, plant_boost_exempt, plant_boost_targets,
-    recipe_at, transfer_is_complete,
+    altar_complete, altar_parts, altar_recipe, balance_amount, balance_due, balance_radius,
+    balance_search_radius, can_generate, flower_diminished, flower_targets, grass_die,
+    grass_die_replacement, grass_die_targets, is_sapling_block, may_inspect, moss_targets,
+    nether_decay, nether_decay_replacement, nether_decay_targets, oak_generator_search,
+    oak_replacement, plant_boost, plant_boost_exempt, plant_boost_targets, recipe_at,
+    transfer_is_complete,
 };
 
 /// The aura bloom (`BlockAuraBloom("aura_bloom", …)`).
@@ -214,6 +217,19 @@ fn area_spots(host: &mut dyn ServerHost, center: [i32; 3], radius: i32) -> (i32,
         count += store.count_in(center, radius);
     }
     (sum, count)
+}
+
+/// The sum of the positive spots in radius, for the balance effect's
+/// `positiveAura` (`getSpotsInArea` over `otherSpot > 0`).
+fn positive_spots(host: &mut dyn ServerHost, center: [i32; 3], radius: i32) -> i32 {
+    let mut sum = 0i32;
+    for chunk in chunks_in_radius(center, radius) {
+        let Some(store) = store_of(host, chunk) else {
+            continue;
+        };
+        sum = sum.saturating_add(store.positive_sum_in(center, radius));
+    }
+    sum
 }
 
 /// The fullest spot in radius (`getHighestAuraDrainSpot`), if any holds aura.
@@ -824,23 +840,22 @@ const EFFECT_TICKS: u64 = 20;
 /// wider than the effect's own 75-block scatter and 50-block area radius.
 const EFFECT_CHUNKS: i32 = 8;
 
-/// One passing second: apply the grass-die, plant-boost and nether-decay
-/// effects at every spot the port can see. Upstream walks
-/// `LevelData.auraChunksWithSpots` and calls each effect's `update` per spot;
-/// here the spots live in chunk attachments and a loaded chunk is one a
-/// player keeps in memory.
-fn effects_second(host: &mut dyn ServerHost) {
+/// One passing second: apply the grass-die, plant-boost, balance and
+/// nether-decay effects at every spot the port can see, in the artefact's
+/// registration order. Upstream walks `LevelData.auraChunksWithSpots` and
+/// calls each effect's `update` per spot; here the spots live in chunk
+/// attachments and a loaded chunk is one a player keeps in memory.
+/// `balance` is the 200-tick gate: only every tenth second passes it.
+fn effects_second(host: &mut dyn ServerHost, balance: bool) {
     let players = host.players().server_players();
     for level in host.levels().list_levels() {
         // `GrassDieEffect.appliesHere`: overworld or nether only.
         // `PlantBoostEffect.appliesHere`: overworld only.
+        // `BalanceEffect.appliesHere`: unconditional — every dimension.
         // `NetherDecayEffect.appliesHere`: nether only. The pin's Nether
         // dimension id is `minecraft:the_nether`, not `minecraft:nether`.
         let in_overworld = host.level("minecraft:overworld") == Some(level);
         let in_nether = host.level("minecraft:the_nether") == Some(level);
-        if !in_overworld && !in_nether {
-            continue;
-        }
         let centers = players
             .iter()
             .filter(|player| player.level(host) == Some(level))
@@ -858,9 +873,14 @@ fn effects_second(host: &mut dyn ServerHost) {
                         continue;
                     };
                     for (pos, amount) in store.spots().collect::<Vec<_>>() {
-                        grass_die_at(host, level, pos, amount);
+                        if in_overworld || in_nether {
+                            grass_die_at(host, level, pos, amount);
+                        }
                         if in_overworld {
                             plant_boost_at(host, level, pos, amount);
+                        }
+                        if balance {
+                            balance_at(host, pos);
                         }
                         if in_nether {
                             nether_decay_at(host, level, pos, amount);
@@ -967,6 +987,28 @@ fn plant_pos_for(host: &dyn Host, level: LevelRef, raw: [i32; 3], dist: i32) -> 
     [raw[0], raw[1] - 1, raw[2]]
 }
 
+/// One spot's balance pass (`BalanceEffect.update`), due every 200 ticks in
+/// every dimension. The threshold, the search and transfer radii and the
+/// amount live in [`runtime`]; this function sums the positive spots in the
+/// search radius, picks the deepest indebted spot in the transfer radius
+/// (none in debt: upstream's `getLowestSpot(..., null)` is null and the pass
+/// does nothing), stores spot/50 there `aimForZero`, and drains exactly what
+/// was stored from the effect spot — so the area's aura is conserved. The
+/// amount is re-read live, as upstream reads the spot's current value: a
+/// grass/plant pass earlier in this second may already have moved it.
+fn balance_at(host: &mut dyn ServerHost, pos: [i32; 3]) {
+    let amount = amount_at(host, pos);
+    let Some(search_radius) = balance_search_radius(amount) else {
+        return;
+    };
+    let positive = positive_spots(host, pos, search_radius);
+    let Some(lowest) = lowest_spot(host, pos, balance_radius(positive)) else {
+        return;
+    };
+    let stored = store_at(host, lowest, balance_amount(amount));
+    drain_at(host, pos, stored);
+}
+
 /// One spot's plant-boost pass (`PlantBoostEffect.update`). The threshold, the
 /// target choice and the exemption list live in [`runtime`]; this function only
 /// resolves plants, asks the pin's public `LevelRef::bone_meal` handle to grow
@@ -1030,7 +1072,7 @@ impl Hooks for Mod {
         };
         let tick = self.tick.fetch_add(1, Ordering::Relaxed) + 1;
         if tick.is_multiple_of(EFFECT_TICKS) {
-            effects_second(host);
+            effects_second(host, balance_due(tick.cast_signed()));
         }
     }
 

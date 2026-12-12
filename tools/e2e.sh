@@ -62,6 +62,11 @@
 #       to netherrack within one effect second, while the same glowstone at
 #       an undrained spot 100 blocks away stays glowstone.
 #       SELFTEST=effect-netherdecay inverts the drained assertion and must FAIL.
+#  R    the balance drain-spot effect: a 600,000 rich spot hands exactly
+#       spot/50 (12,000) to the deepest indebted spot in its radius-80
+#       transfer radius every 200 ticks, the radius-80 area sum is conserved,
+#       and a 99,000 control spot below the 100,000 floor is untouched.
+#       SELFTEST=effect-balance inverts the rich-spot assertion and must FAIL.
 #
 # The game is a launcher-built client that carries the flat `.hmod` (the SDK
 # format, 2026-11-18): no `--dev-mod`, because `assets/` and `data/` travel in
@@ -151,8 +156,8 @@ PX=300
 PY=200
 PZ=-60
 # The moss generator's patch: 60 blocks from the phase-L stone spot (outside its
-# radius-35 area), with its own dirt floor. Seven blooms on that floor plus a
-# 55,000 drain tune the radius-35 area to exactly 1,995,000.
+# radius-35 area), with its own dirt floor. Ten blooms on that floor drained to
+# 99,500 each (below balance's floor) tune the radius-35 area to exactly 1,995,000.
 OX=360
 OY=200
 OZ=40
@@ -199,6 +204,21 @@ PLANT_BOOST_COST=3500
 PLANT_BOOST_SPOT=600000
 PLANT_BOOST_AREA=1600000
 PLANT_MAX_POLLS=80
+# The balance patch: 80 blocks east of the plant patch (outside its radius-30
+# area and radius-25 drain search, and outside its 80-block transfer radius).
+# The rich spot is four blooms in BLX's cell (600,000); the poor (indebted) spot
+# is 40 blocks east, inside the transfer radius min(80, positive/5000) = 80;
+# the control spot is a single 99,000 bloom spot 100 blocks east (below
+# balance's 100,000 floor, and outside the rich spot's radius-80 area read).
+BLX=780
+BLY=200
+BLZ=40
+BPX=820
+BCX=880
+BALANCE_RICH=600000
+BALANCE_POOR=-50000
+BALANCE_CONTROL=99000
+BALANCE_MAX_POLLS=16
 # The nether-decay patch: in the Nether at negative x, so its chunk coords share
 # no radius-50 area with any Overworld spot above (all at x >= 150). One
 # -2,500,000 spot: radius-50 area -1,500,000, count 1, so the artefact's
@@ -676,6 +696,20 @@ ctl command "clear @s" >/dev/null
 echo "  all nine carried loot tables dropped their block (decayed leaves only with silk touch)"
 
 echo "== J: a drained spot kills grass; an undrained spot under grass does not =="
+# Balance hygiene (the phase-R effect): the arena bloom spot is still at or
+# above balance's 100,000 floor and within its transfer radius of this
+# phase's drained spot, so a 200-tick boundary inside the waits below would
+# top the drained spot up by bloom/50 and break the exact reads. Drain the
+# bloom spot below the floor first: at 72 blocks from GX it is outside this
+# phase's radius-50 area, so the threshold reads are unchanged.
+spot "$BX" "$BY" "$BZ"
+if [ "$SPOT" -gt 95000 ]; then
+    say "naturesaura drain $BX $BY $BZ $((SPOT - 95000))"
+    ctl wait 10 >/dev/null
+    spot "$BX" "$BY" "$BZ"
+fi
+[ "$SPOT" -lt 100000 ] || fail "the arena bloom spot is still $SPOT, at balance's floor"
+echo "  arena bloom spot $SPOT is below balance's 100,000 floor, so the drained spots of phases J/K/L cannot be topped up from it"
 # Two identical grass blocks 100 blocks apart, outside each other's influence.
 ctl command "execute in minecraft:overworld run setblock $GX $GY $GZ minecraft:grass_block" >/dev/null
 ctl command "execute in minecraft:overworld run setblock $KX $KY $KZ minecraft:grass_block" >/dev/null
@@ -761,22 +795,29 @@ echo "  spot $SPOT, area $AREA: stone at the drained spot stayed stone while the
 
 echo "== M: the moss generator converts and generates 5,000 until the cap; a limit remover below lifts it =="
 # Stand at the moss patch so its chunks stay loaded, lay a dirt floor, then tune
-# the radius-35 area with seven blooms (+150,000 each) minus a 55,000 drain on
-# one bloom spot: 1,000,000 + 7*150,000 - 55,000 = 1,995,000 exactly.
+# the radius-35 area with ten blooms drained to 99,500 each:
+# 1,000,000 + 10*99,500 = 1,995,000 exactly (the same tuned area as before).
+# Every bloom spot stays below balance's 100,000 floor: at 150,000 each they
+# would hand spot/50 to the phase-L debt spot NX300 (-2,500,000, 66..75 blocks
+# west, inside their radius-80 transfer radius) at every 200-tick boundary and
+# drag 21,000 out of this radius-35 area between reads.
 ctl command "execute in minecraft:overworld run tp @s $((OX - 2)).5 $OY $OZ.5" >/dev/null
 ctl wait 40
-ctl command "execute in minecraft:overworld run fill $((OX - 10)) $((OY - 1)) $((OZ - 10)) $((OX + 14)) $((OY - 1)) $((OZ + 10)) minecraft:dirt" >/dev/null
+ctl command "execute in minecraft:overworld run fill $((OX - 10)) $((OY - 1)) $((OZ - 10)) $((OX + 16)) $((OY - 1)) $((OZ + 10)) minecraft:dirt" >/dev/null
 ctl wait 6 >/dev/null
-ctl command "execute in minecraft:overworld run fill $((OX - 10)) $OY $((OZ - 10)) $((OX + 14)) $((OY + 3)) $((OZ + 10)) minecraft:air" >/dev/null
+ctl command "execute in minecraft:overworld run fill $((OX - 10)) $OY $((OZ - 10)) $((OX + 16)) $((OY + 3)) $((OZ + 10)) minecraft:air" >/dev/null
 ctl wait 6 >/dev/null
-for i in 1 2 3 4 5 6 7; do
+for i in 1 2 3 4 5 6 7 8 9 10; do
     ctl command "execute in minecraft:overworld run setblock $((OX + 5 + i)) $OY $OZ naturesaura:aura_bloom" >/dev/null
 done
 ctl wait 30 >/dev/null
-say "naturesaura drain $((OX + 6)) $OY $OZ 55000"
+for i in 1 2 3 4 5 6 7 8 9 10; do
+    say "naturesaura drain $((OX + 5 + i)) $OY $OZ 50500" >/dev/null
+done
 ctl wait 10 >/dev/null
 aura "$OX" "$OY" "$OZ" 35
 expect "the tuned radius-35 area" "$AREA" "$TUNED_AREA"
+expect "the tuned radius-35 spot count" "$COUNT" 10
 # Below the cap: one mossy block in the range-2 cube, then the generator itself.
 ctl command "execute in minecraft:overworld run setblock $((OX + 1)) $OY $OZ minecraft:mossy_cobblestone" >/dev/null
 ctl command "execute in minecraft:overworld run setblock $OX $OY $OZ naturesaura:moss_generator" >/dev/null
@@ -1108,4 +1149,95 @@ spot "$NDCX" "$NDY" "$NDZ"
 expect "the control nether patch's spot" "$SPOT" 0
 echo "  spot $SPOT (control), drained spot -2500000, area $AREA: the drained glowstone became netherrack on the first pass and reached terminal soul sand, while the undrained glowstone 100 blocks east stayed glowstone"
 
-echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, both carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all twelve carried items read back, all nine carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone"
+echo "== R: balance moves spot/50 from a rich spot into the deepest debt in its radius and conserves the area; a sub-100,000 control is untouched =="
+# Stand at the balance patch so its chunks stay loaded, lay the floor, then put
+# the control spot down first (a bloom drained to 99,000, below balance's
+# floor), the rich spot next (four blooms in one cell, as in phase P), and the
+# poor spot last: with no negative spot in existence during the bloom
+# placements, no 200-tick boundary then can move aura anywhere.
+ctl command "execute in minecraft:overworld run tp @s $((BLX - 2)).5 $BLY $BLZ.5" >/dev/null
+ctl wait 40
+ctl command "execute in minecraft:overworld run fill $((BLX - 10)) $((BLY - 1)) $((BLZ - 10)) $((BCX + 10)) $((BLY - 1)) $((BLZ + 10)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run fill $((BLX - 10)) $BLY $((BLZ - 10)) $((BCX + 10)) $((BLY + 3)) $((BLZ + 10)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run setblock $BCX $BLY $BLZ naturesaura:aura_bloom" >/dev/null
+ctl wait 30 >/dev/null
+spot "$BCX" "$BLY" "$BLZ"
+expect "the control spot after its bloom" "$SPOT" "$BLOOM_AURA"
+say "naturesaura drain $BCX $BLY $BLZ 51000"
+ctl wait 10 >/dev/null
+spot "$BCX" "$BLY" "$BLZ"
+expect "the control spot below balance's floor" "$SPOT" "$BALANCE_CONTROL"
+for i in 1 2 3 4; do
+    ctl command "execute in minecraft:overworld run setblock $BLX $BLY $BLZ minecraft:air" >/dev/null
+    ctl wait 6 >/dev/null
+    ctl command "execute in minecraft:overworld run setblock $BLX $BLY $BLZ naturesaura:aura_bloom" >/dev/null
+    ctl wait 30 >/dev/null
+    spot "$BLX" "$BLY" "$BLZ"
+    expect "the rich spot after bloom $i in its cell" "$SPOT" $((i * BLOOM_AURA))
+done
+say "naturesaura drain $BPX $BLY $BLZ 50000"
+ctl wait 4 >/dev/null
+# Capture one consistent (rich, poor) baseline pair: read rich, poor, rich and
+# keep the pair only when the two rich reads agree. A 200-tick boundary that
+# lands inside the ~24-tick triple is simply re-read on the next pass, never
+# asserted across; the only reachable consistent baselines are the untouched
+# (600,000, -50,000) and the once-transferred (588,000, -38,000).
+bal_rich0=""
+bal_poor0=""
+bal_tries=0
+while [ "$bal_tries" -lt 6 ]; do
+    spot "$BLX" "$BLY" "$BLZ"
+    bal_r1=$SPOT
+    spot "$BPX" "$BLY" "$BLZ"
+    bal_p1=$SPOT
+    spot "$BLX" "$BLY" "$BLZ"
+    bal_rich0=$SPOT
+    bal_poor0=$bal_p1
+    [ "$bal_r1" = "$bal_rich0" ] && break
+    bal_tries=$((bal_tries + 1))
+done
+if [ "$bal_rich0" = "$BALANCE_RICH" ]; then
+    expect "the poor spot at the untouched baseline" "$bal_poor0" "$BALANCE_POOR"
+elif [ "$bal_rich0" = $((BALANCE_RICH - BALANCE_RICH / 50)) ]; then
+    expect "the poor spot at the once-transferred baseline" "$bal_poor0" $((BALANCE_POOR + BALANCE_RICH / 50))
+else
+    fail "unexpected balance baseline: rich $bal_rich0, poor $bal_poor0"
+fi
+bal_stored=$((bal_rich0 / 50))
+bal_rich1=$((bal_rich0 - bal_stored))
+bal_poor1=$((bal_poor0 + bal_stored))
+aura "$BLX" "$BLY" "$BLZ" 80
+bal_area0=$AREA
+bal_spots0=$SPOTS
+expect "the balance radius-80 spot sum at baseline" "$SPOTS" $((bal_rich0 + bal_poor0))
+expect "the balance radius-80 spot count at baseline" "$COUNT" 2
+echo "  baseline: rich $bal_rich0, poor $bal_poor0, radius-80 area $bal_area0 (spots $bal_spots0); next boundary must store exactly $bal_stored"
+# Poll one balance cadence at a time (200 ticks): the first changed read is
+# the one-boundary outcome, so poisoning by a second boundary is impossible.
+bal_polls=0
+while [ "$bal_polls" -lt "$BALANCE_MAX_POLLS" ]; do
+    ctl wait 20 >/dev/null
+    spot "$BLX" "$BLY" "$BLZ"
+    [ "$SPOT" != "$bal_rich0" ] && break
+    bal_polls=$((bal_polls + 1))
+done
+[ "$SPOT" != "$bal_rich0" ] || fail "the rich spot never fell within $bal_polls polls (${BALANCE_MAX_POLLS} x 20 ticks)"
+echo "  poll $bal_polls: rich spot $bal_rich0 -> $SPOT"
+bal_rich_seen=$SPOT
+if [ "$SELFTEST" = effect-balance ]; then
+    expect "the rich spot after balance (selftest: must fail)" "$SPOT" "$bal_rich0"
+else
+    expect "the rich spot after balance fell by exactly spot/50" "$SPOT" "$bal_rich1"
+fi
+spot "$BPX" "$BLY" "$BLZ"
+expect "the poor spot after balance rose by the same stored amount" "$SPOT" "$bal_poor1"
+aura "$BLX" "$BLY" "$BLZ" 80
+expect "the balance radius-80 area is conserved" "$AREA" "$bal_area0"
+expect "the balance radius-80 spot sum is conserved" "$SPOTS" "$bal_spots0"
+spot "$BCX" "$BLY" "$BLZ"
+expect "the sub-100,000 control spot is untouched" "$SPOT" "$BALANCE_CONTROL"
+echo "  rich $bal_rich0 -> $bal_rich_seen, control $BALANCE_CONTROL, poor $bal_poor0 -> $bal_poor1, area $bal_area0 conserved: balance stored exactly $bal_stored (spot/50) into the deepest debt in radius 80 and drained the same from the rich spot, while the 99,000 control stayed below the floor untouched"
+
+echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, both carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all twelve carried items read back, all nine carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone, and balance moves exactly spot/50 from a rich spot into the deepest debt in its radius-80 area while conserving the area's aura and leaving a sub-100,000 control spot untouched"

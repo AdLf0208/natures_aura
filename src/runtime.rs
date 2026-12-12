@@ -147,6 +147,15 @@ impl ChunkAura {
         self.spots_in(center, radius).count()
     }
 
+    /// The sum of the positive spots in radius, for the balance effect's
+    /// `positiveAura` (`otherSpot > 0` in `getSpotsInArea`).
+    #[must_use]
+    pub fn positive_sum_in(&self, center: [i32; 3], radius: i32) -> i32 {
+        self.spots_in(center, radius)
+            .filter(|&(_, amount)| amount > 0)
+            .fold(0i32, |sum, (_, amount)| sum.saturating_add(amount))
+    }
+
     /// The most indebted spot in radius, with its amount — `getLowestSpot`
     /// only answers one when it is below 0.
     #[must_use]
@@ -831,6 +840,54 @@ pub fn nether_decay_replacement(block: &str, in_nylium_tag: Option<bool>) -> Opt
         _ if in_nylium_tag == Some(true) => Some("minecraft:soul_soil"),
         _ => None,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Drain-spot passive effect: balance (`BalanceEffect`)
+// ---------------------------------------------------------------------------
+
+/// The least spot the balance effect fires at (`spot < 100000` returns).
+pub const BALANCE_MIN_SPOT: i32 = 100_000;
+
+/// How often the balance effect fires (`level.getGameTime() % 200 != 0`
+/// returns). The port's effects driver is a running-tick counter, so the
+/// period is the same 200 ticks at an arbitrary phase (recorded deviation).
+pub const BALANCE_TICKS: i64 = 200;
+
+/// The cap on the radius the effect sums positive spots over
+/// (`Math.min(45, spot / 10000)`).
+pub const BALANCE_SEARCH_CAP: i32 = 45;
+
+/// The cap on the radius the effect looks for its lowest spot in
+/// (`Math.min(80, positiveAura / 5000)`).
+pub const BALANCE_RADIUS_CAP: i32 = 80;
+
+/// Whether the balance effect fires on this tick (`gameTime % 200 == 0`).
+#[must_use]
+pub fn balance_due(tick: i64) -> bool {
+    tick % BALANCE_TICKS == 0
+}
+
+/// The radius the effect sums positive spots over, or `None` below the floor
+/// (`Math.min(45, spot / 10000)`; Java integer division).
+#[must_use]
+pub fn balance_search_radius(spot: i32) -> Option<i32> {
+    (spot >= BALANCE_MIN_SPOT).then(|| (spot / 10_000).min(BALANCE_SEARCH_CAP))
+}
+
+/// The radius the effect looks for its lowest spot in
+/// (`Math.min(80, positiveAura / 5000)`).
+#[must_use]
+pub fn balance_radius(positive_aura: i32) -> i32 {
+    (positive_aura / 5_000).clamp(0, BALANCE_RADIUS_CAP)
+}
+
+/// How much aura one balance pass stores into the lowest spot (`spot / 50`,
+/// Java integer division). The caller only asks at or above
+/// [`BALANCE_MIN_SPOT`], where the amount is at least 2,000.
+#[must_use]
+pub fn balance_amount(spot: i32) -> i32 {
+    spot / 50
 }
 
 // ---------------------------------------------------------------------------
@@ -1863,6 +1920,99 @@ mod tests {
             None
         );
         assert_eq!(nether_decay_replacement("minecraft:air", Some(false)), None);
+    }
+
+    #[test]
+    fn balance_refuses_below_the_floor_and_scales_its_search_radius() {
+        // `BalanceEffect.update`: `spot < 100000` returns; the search radius is
+        // `min(45, spot / 10000)` in Java integer division.
+        assert_eq!(balance_search_radius(99_999), None);
+        assert_eq!(balance_search_radius(0), None);
+        assert_eq!(balance_search_radius(-2_500_000), None);
+        assert_eq!(balance_search_radius(100_000), Some(10));
+        assert_eq!(balance_search_radius(449_999), Some(44));
+        assert_eq!(balance_search_radius(450_000), Some(45));
+        // 600,000 / 10,000 = 60, capped at 45.
+        assert_eq!(balance_search_radius(600_000), Some(45));
+        assert_eq!(balance_search_radius(i32::MAX), Some(45));
+    }
+
+    #[test]
+    fn balance_amount_is_a_fiftieth_and_its_radius_scales_with_positive_aura() {
+        // The stored amount is `spot / 50`, Java integer division (truncating).
+        assert_eq!(balance_amount(600_000), 12_000);
+        assert_eq!(balance_amount(100_000), 2_000);
+        assert_eq!(balance_amount(100_001), 2_000);
+        assert_eq!(balance_amount(599_999), 11_999);
+        // The transfer radius is `min(80, positiveAura / 5000)`.
+        assert_eq!(balance_radius(600_000), 80);
+        assert_eq!(balance_radius(400_000), 80);
+        assert_eq!(balance_radius(399_999), 79);
+        assert_eq!(balance_radius(100_000), 20);
+        assert_eq!(balance_radius(95_000), 19);
+        assert_eq!(balance_radius(4_999), 0);
+        assert_eq!(balance_radius(0), 0);
+    }
+
+    #[test]
+    fn balance_is_due_every_200_ticks() {
+        // `level.getGameTime() % 200 != 0` returns; the port's running-tick
+        // counter carries the same period (recorded phase deviation).
+        assert!(balance_due(0));
+        assert!(balance_due(200));
+        assert!(balance_due(400));
+        assert!(!balance_due(1));
+        assert!(!balance_due(199));
+        assert!(!balance_due(201));
+    }
+
+    #[test]
+    fn balance_positive_sum_counts_only_positive_spots_in_radius() {
+        // `getSpotsInArea` summed over `otherSpot > 0` only.
+        let chunk = ChunkAura::from_spots([
+            ([780, 200, 40], 600_000),
+            ([820, 200, 40], -50_000),
+            ([781, 200, 40], 100),
+            ([900, 200, 40], 150_000),
+        ]);
+        assert_eq!(chunk.positive_sum_in([780, 200, 40], 45), 600_100);
+        assert_eq!(chunk.positive_sum_in([780, 200, 40], 0), 600_000);
+    }
+
+    #[test]
+    fn balance_transfer_conserves_the_area_and_picks_the_deepest_debt() {
+        // The glue sequence over one store: threshold -> search -> positive sum
+        // -> radius -> lowest (negative-only) -> store spot/50 (aimForZero) ->
+        // drain exactly what was stored.
+        let rich = [780, 200, 40];
+        let poor = [820, 200, 40];
+        let deeper = [800, 200, 40];
+        let mut chunk = ChunkAura::from_spots([
+            (rich, 600_000),
+            (poor, -50_000),
+            (deeper, -80_000),
+            ([880, 200, 40], 99_000),
+        ]);
+        let before = chunk.sum_in(rich, 80);
+        assert_eq!(before, 470_000);
+        // The deepest debt wins within the radius, not the nearer shallower one;
+        // positive spots (rich itself, the 99,000 control) are never selected.
+        let lowest = chunk.lowest_in(rich, balance_radius(600_000)).unwrap();
+        assert_eq!(lowest, (deeper, -80_000));
+        let stored = chunk.store(lowest.0, balance_amount(600_000), true);
+        assert_eq!(stored, 12_000);
+        let drained = chunk.drain(rich, stored, false);
+        assert_eq!(drained, 12_000);
+        assert_eq!(chunk.amount_at(rich), 588_000);
+        assert_eq!(chunk.amount_at(deeper), -68_000);
+        assert_eq!(chunk.amount_at(poor), -50_000);
+        assert_eq!(chunk.amount_at([880, 200, 40]), 99_000);
+        assert_eq!(chunk.sum_in(rich, 80), before);
+        // aimForZero caps the store at the debt, and only the capped amount drains.
+        let mut capped = ChunkAura::from_spots([(rich, 600_000), (poor, -5_000)]);
+        let stored = capped.store(poor, balance_amount(600_000), true);
+        assert_eq!(stored, 5_000);
+        assert_eq!(capped.amount_at(poor), 0);
     }
 
     #[test]

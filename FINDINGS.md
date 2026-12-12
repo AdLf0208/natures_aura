@@ -157,11 +157,13 @@ the spot list, the altar's container, the slot's item).
   and the item-component outputs are a later slice.
 - **The aura drain-spot passive effects** (`chunk/effect/*`): carried so far are
   grass death's grass and leaf branches (0.2.4/0.2.5, leaf tag at runtime in
-  0.2.7), plant boost (0.2.11) and nether decay's degrade branch (0.2.12). The
+  0.2.7), plant boost (0.2.11), nether decay's degrade branch (0.2.12) and
+  balance (0.2.13: spot ≥ 100,000 hands spot/50 to the deepest debt in radius
+  every 200 ticks, all dimensions). The
   grass-die bush branch has no faithful target set at the pin
   (`blocked(no-faithful-bush-target-set)`), the nether-decay fire branch has no
   public pin helper (`blocked(no-public-fire-helper)`), and ore spawn and the
-  nether-grass branches stay blocked on uncarried blocks. The balance,
+  nether-grass branches stay blocked on uncarried blocks. The
   replenishing, spread, explosion, breathless, anger, animal, cache-recharge
   and nether-grass effects remain later slices.
 - **The other natural sources** (oak/moss/flower/potion/firework/chorus/animal
