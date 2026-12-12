@@ -355,7 +355,7 @@ and `PacketAuraChunk` sync.
 | The altar's waterlogging | the slice's block templates have no waterlogged state | not carried (`BlockNatureAltar.hasWaterlogging`) |
 | The bloom's ground set | `minecraft:poppy` allows mycelium, moss, mud and rooted dirt too | upstream's five grounds are covered; the four extra ones are a template deviation |
 | Aura-container items | the altar's "fill the held item's aura" branch | not in the slice (no such items carried); the tick goes straight to the recipe |
-| The generators' cap (`area + toAdd <= 2 * DEFAULT_AURA`) | upstream `canGenerateRightNow` on generators | **closed for the moss generator (0.2.8)** — the bloom stays uncapped upstream and in this port; the moss generator now carries the predicate `limit_remover_below || area + to_add <= 2 * DEFAULT_AURA` (see the moss generator section below). The flower and oak generators remain uncarried |
+| The generators' cap (`area + toAdd <= 2 * DEFAULT_AURA`) | upstream `canGenerateRightNow` on generators | **closed for the moss generator (0.2.8) and the flower generator (0.2.9)** — the bloom stays uncapped upstream and in this port; both generators now carry the predicate `limit_remover_below || area + to_add <= 2 * DEFAULT_AURA` (see the moss and flower generator sections below). The oak generator remains uncarried |
 | The altar's own recipe | upstream has none (the tree ritual makes it) | given by the harness in the e2e; a player gets it from the tree ritual, which is a later slice |
 | Block-entity writes in a tick | the altar writes its own state each tick | it writes the block entity's saved compound the tick part is handed (`event.entity.nbt`, the SDK's checked view) and leaves the reply `Changed`, so the chunk saves what the tick did; the 0.1.0 e2e proved the state survives across ticks and the ritual completes |
 
@@ -1511,3 +1511,186 @@ Skills: superpowers/using-superpowers,writing-plans,test-driven-development,syst
   parsed area is unchanged; with `generator_limit_remover` below assert the gain.
   A `SELFTEST=flower-cap` leg inverts the capped assertion to `EXIT:1`, and the
   moss phase M stays green in the same run.
+
+## Slice — the flower generator (0.2.9, 2026-12-12)
+
+**Version 0.2.9.** Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** / mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, for 26.3. This slice carries the flower
+generator with its diminishing rule, closing the generator-cap gap for this second
+gated generator. It was not published by this job; the orchestrator appends it to
+PR #1859.
+
+### Upstream semantics, re-derived at tag 41.10 (evidence: `flowergenerator-derivation.log`)
+
+- `BlockEntityFlowerGenerator.tick` (`:34-91`): server side, `gameTime % 10 == 0`.
+  Scans x -3..=3 outer, y -1..=1, z -3..=3 inner for blocks in
+  `BlockTags.SMALL_FLOWERS` (`minecraft:small_flowers`), picks one at random.
+  `addAmount = 25000`; `toAdd = max(0, addAmount - curr * 100)` where `curr` is
+  `consumedRecently[state]` (per-generator map keyed by `BlockState`).
+- The gate (`:57-64`): only when `toAdd > 0`, and only when the level's aura type
+  is similar to `TYPE_OVERWORLD` (present only in `minecraft:overworld`,
+  `api/NaturesAuraAPI.java:55`, `BasicAuraType` dimensions) **and**
+  `canGenerateRightNow(toAdd)` (radius-35 area + toAdd <= 2,000,000, allow-on-equal,
+  limit remover below bypasses; `wantsLimitRemover() = true` at `:96-98`) does it
+  `generateAura(toAdd)`; otherwise the amount is zeroed (aura only).
+- **After** the gate, unconditionally (`:66-75`, the moss order verified from the
+  jar): every other counter decrements by 1 when positive, the chosen flower's
+  counter gains 5, and `level.removeBlock(pos, false)` removes the flower. So a
+  capped, non-Overworld or fully diminished (curr >= 250) consumption still
+  consumes the flower and still advances the counters.
+- Persistence (`:100-133`): `consumed_recently` saved as a list of
+  `{block, amount}` and restored keyed by the block's default state. The port
+  keys by block id throughout (its persisted form collapses the same way;
+  recorded deviation).
+- `BlockFlowerGenerator` (`:18`): wood sounds, strength 2F, single-state
+  `cube_bottom_top`. Its jar recipe needs the uncarried `token_joy`, so it is not
+  carried; it is **not** in the jar's pickaxe tag (no `IPickaxeBreakable`), so the
+  port does not add it there either. Its loot drops itself.
+
+### Red, then green
+
+Red (new tests only, `flower-red.log`, slot exit 101): `flower_diminished`,
+`FlowerConsumed`, `flower_targets` and the six constants did not exist (24 errors).
+Green: **34 passed** (29 before + diminished amounts 0/5/249/250/251/MAX, the
+1,975,000 tune + cap + remover predicate, consume bookkeeping with decay-to-zero
+and the curr-250-still-counts case, saved-entry round trip, and the range-3/±1
+scan order with out-of-box and not-in-tag exclusions), `flower-green.log` and the
+post-glue `flower-lint.log`.
+
+Deviations, recorded in `runtime.rs`: upstream's random candidate pick becomes
+the first in scan order (moss precedent); counters key by block id, not full
+`BlockState`; a tag answer of `None` (tags not loaded) is inert, as the leaf
+branch treats it; cannot-generate particles are not ported (no client packet
+surface here, moss precedent).
+
+### The change
+
+- `src/runtime.rs`: `flower_diminished`, `FlowerConsumed` (with `consume`
+  returning the pre-bookkeeping amount), `flower_targets`, and the constants
+  above (`SMALL_FLOWERS_TAG` included).
+- `src/lib.rs`: `FlowerPart` on the new `flower_generator` block-entity type.
+  Every 10 ticks it probes the box through the installed game's merged
+  `minecraft:small_flowers` tag (`Host::block_in_tag`), gates on Overworld +
+  `can_generate` at the diminished amount, then updates and saves the counters
+  (`consumed_recently` list in the BE compound, upstream's shape) and sets the
+  flower to air — gate first, bookkeeping and removal either way, as upstream.
+- `tools/assemble_content.py`: `flower_generator` carried from the kept jar
+  (blockstate, block/item models, both textures, item definition, declaration,
+  loot table, creative-tab entry; `flower-carry.log`). The declaration's
+  `sounds` first named `minecraft:wood`, which the content root refuses
+  (*sounds minecraft:wood is not a block* — the first e2e launch crashed on it);
+  it now names `minecraft:oak_planks`, the wood-sounding template block.
+- E2e phase N, and phases H/I extended from seven blocks and ten items to eight
+  and eleven. Version bumped 0.2.8 to 0.2.9 in `horizon-mod.toml` and
+  `Cargo.toml`.
+
+### In-game proof (phase N, one run with A-M; evidence `naturesaura-e2e/e2e-launcher.log`)
+
+Tuning used only existing surfaces: seven blooms at x+6..+12 (outside the
+generator's range-3 scan, so a tuning bloom is never a candidate) plus one
+`/naturesaura drain` of 75,000, read back at radius 35.
+
+```
+Nature's Aura at 440, 200, 40 (radius 35): area=1975000 base=1000000 spots=975000 count=7
+Nature's Aura at 440, 200, 40 (radius 35): area=2000000 base=1000000 spots=1000000 count=8
+area 2000000: the flower generator consumed the poppy and generated exactly 25000
+Nature's Aura at 440, 200, 40 (radius 35): area=2000000 base=1000000 spots=1000000 count=8
+area 2000000: at the cap the poppy was consumed but no aura was generated
+Nature's Aura at 440, 200, 40 (radius 35): area=2024000 base=1000000 spots=1024000 count=8
+area 2024000: with the generator limit remover below, the flower generator generated its diminished 24000 past the cap
+```
+
+Below the cap a fresh poppy (curr 0) was removed and the parsed area gained
+exactly 25,000 (1,975,000 to 2,000,000). At exactly 2,000,000 without a remover
+the second poppy was still removed while the area stayed 2,000,000. With
+`naturesaura:generator_limit_remover` below, the third poppy was removed and the
+area gained its diminished 24,000 (curr 10 after two consumptions) to 2,024,000.
+Fail-capable legs: `SELFTEST=flower-cap` inverts the refused-area assertion —
+`FAIL: the capped flower area (selftest: must fail) is 2000000, expected 2024500`
++ `EXIT:1` (`e2e-selftest-flower-cap.log`); `SELFTEST=1` inverts the altar
+conservation to `EXIT:1`; the unmodded control leg shows `Unknown or incomplete
+command` for `/naturesaura aura` and `Unknown block type
+'naturesaura:aura_bloom'` in the same build with no package, then the modded run
+passes all phases in that same log (`e2e-launcher-control.log`, `EXIT:0`).
+Phases A-M (bloom, altar, recipes, items/blocks/loot, grass death, leaf tag,
+stone tag, moss generator) stayed green in the same default run.
+
+### Ladder (all through `build-slot.sh`; `BUILD_LOCAL=1` only for the scoped `check`/`fits` step)
+
+`check`/`fits` ran local because the remote runner cannot verify the signed SDK
+channel (`HORIZON_SDK_BASE=ports/_shared/sdk/11cd443/channel`, the recorded repin
+trap); every other cargo step was forwarded with `BUILD_LOCAL` unset. The e2e
+legs stayed local through leased `--step e2e` runs (the script names absolute
+local paths and launches `--offscreen`).
+
+| Check | Result |
+|---|---|
+| `cargo test --offline` | **34 passed**, 0 failed, exit 0 (`flower-lint.log`, `flower-green.log`) |
+| `cargo clippy --all-targets --offline -- -D warnings` | exit 0 (`flower-lint.log`) |
+| `cargo fmt --check` | clean, exit 0 (`flower-lint.log`, after five manual formatting fixes from its first diff) |
+| Package twice (`rm -f Cargo.lock && cargo horizon-mod build` x2 in one lease) | `cmp`-identical, exit 0 (`flower-build.log`) |
+| `cargo horizon-mod check naturesaura.hmod` (local) | `naturesaura 0.2.9 (native-mod, format native-1/11cd4438f.../e59da90..., for 26.3)`, 77664 bytes, sha256 `1d7cc3142edbdcc34bceb4dfa62098ba0b69c10fd89ed14d0a83537beed66510`, exit 0 (`flower-check-fits.log`) |
+| `cargo horizon-mod fits naturesaura.hmod --build 11cd443` (local) | `11cd443  made for`, exit 0 (`flower-check-fits.log`) |
+| `verify-sdk-package.py naturesaura` | **1/1**, including package matches the tree (`flower-verify-package.log`) |
+| `data_shape.py` on tree and package | 10 recipe/loot files in the 26.3 dialect, exit 0 (`flower-data-shape.log`) |
+| Game build | `Compiling naturesaura (1 of 1)`, tag `native-11cd443-faf31adfd3e4` (`flower-launcher-build.log`) |
+| E2e default | phases A-N, `PASS:` + `EXIT:0` (`naturesaura-e2e/e2e-launcher.log`) |
+| Can fail | `SELFTEST=flower-cap` -> `FAIL: the capped flower area (selftest: must fail) is 2000000, expected 2024500` + `EXIT:1`; `SELFTEST=1` -> conservation `FAIL` + `EXIT:1` |
+| Control | `CONTROL=1` -> `Unknown or incomplete command` / `Unknown block type` in the unmodded game, then all phases pass modded in the same log, `EXIT:0` |
+
+Evidence trap worth recording (the moss slice's, repeated): a forwarded run's
+evidence pull-back overwrites same-named canonical logs (`sdk-test.log`,
+`sdk-clippy.log`, `sdk-fmt.log`) with the remote tree's stale copies, so a fresh
+forwarded run can make a canonical log look older than it is; the slice's own
+`flower-*` logs are the unaffected cited evidence and the canonical names are
+restored from `flower-lint.log` after the last forwarded run.
+
+### Coverage moved by this slice
+
+| Family | In 0.2.9 | Status | Proof |
+|---|---|---|---|
+| flower generator (`BlockEntityFlowerGenerator`, range-3/±1 small-flower consumption) | 10-tick Part, merged `minecraft:small_flowers` tag probe, deterministic first-target pick | **tested** | 5 unit tests; phase N: three poppies consumed in one run (fresh, capped, limiter-assisted) |
+| diminishing rule (`max(0, 25000 - curr*100)`, others decay, chosen +5, removal outside the gate) | `flower_diminished` + `FlowerConsumed.consume`, counters saved in the BE compound | **tested** | unit tests (amounts, decay floor, curr-250 case, saved round trip); phase N parsed areas 1,975,000 -> 2,000,000 -> unchanged 2,000,000 -> 2,024,000; `SELFTEST=flower-cap` inverts the refused assertion |
+| generator cap at the flower call site | `can_generate` with the diminished amount, Overworld-only level rule, limit-remover-below bypass | **tested** | phase N in the same run; the Overworld-only branch is unit-shaped by the level equality in the glue (no nether leg in this slice) |
+| carried `flower_generator` block, item and loot table | blockstate/models/textures (incl. `_top`), declaration (oak-planks template, wood sounds via the template block), loot, creative tab; no recipe, no pickaxe tag | **tested** | phases H (give/place/read back, 11 items / 8 blocks), I (drops itself), N (generator ticks from the placed block) |
+| flower generator's recipe (`token_joy`) | — | **not ported** | `token_joy` is uncarried, as with the moss generator recipe; dead data otherwise |
+| oak generator (100,000) | — | **not ported** | uncarried block; the cap predicate it shares is in `runtime.rs` and unit-tested, with no gated call site for it yet |
+| cannot-generate and consume particles | — | **not ported** | no client packet surface in this port (moss precedent) |
+| everything from slices 1-4, the leaf-tag slice and the moss slice | unchanged code paths | **tested (unchanged)** | phases A-M green in the same default run; 34 unit tests green |
+
+### Delivery (0.2.9)
+
+`ports/naturesaura/naturesaura.hmod`: **77,664 B**, SHA-256
+`1d7cc3142edbdcc34bceb4dfa62098ba0b69c10fd89ed14d0a83537beed66510`, 93 entries, no
+`Cargo.lock` packed. Changelog for the PR append: the flower generator now
+consumes one small flower in its range-3 box every 10 ticks and generates 25,000
+aura diminished by 100 for each recent consumption of the same flower in the
+Overworld, gated by the same 2,000,000 radius-35 cap (a limit remover below
+lifts it); the flower is removed and the counters advance even when no aura is
+generated. Proven in game in phase N at parsed areas 1,975,000, 2,000,000
+(capped, unchanged) and 2,024,000 (remover below, diminished 24,000), with a
+`SELFTEST=flower-cap` inversion.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
+
+## Next slice
+
+- **Family:** the **oak generator** (`BlockEntityOakGenerator`, `toAdd = 100000`
+  gated on `canGenerateRightNow` at `BlockEntityOakGenerator.java:26-29` per the
+  generator-cap derivation, `wantsLimitRemover()` to be re-read) together with
+  its block. It is the generator-cap gap row's last remainder after moss (0.2.8)
+  and flower (0.2.9). Ore spawn and the nether-grass branch stay `blocked(...)`
+  from slice 5.
+- **Why it fits:** `deep` tier logic shape — one carried block + item and one
+  block-entity Part beside the moss/flower precedents, with the cap predicate
+  already unit-tested. Its tick/scheduled-tree shape (what it scans for, when
+  it generates relative to growth) must be re-read at tag `41.10` before the
+  brief; do not guess it from its name.
+- **In-game assertion:** tune a radius-35 area to `2,000,000 - 100,000`, place
+  the oak generator over its target with no recent consumption, tick it, and
+  assert via `/naturesaura aura <x> <y> <z> 35` that the parsed area gains
+  exactly 100,000 and the upstream outcome block/state is present; at
+  `2,000,000` without a limit remover assert the outcome per upstream with the
+  area unchanged; with `generator_limit_remover` below assert the gain.
+  A `SELFTEST=oak-cap` leg inverts the capped assertion to `EXIT:1`, and the
+  moss phase M and flower phase N stay green in the same run.

@@ -41,6 +41,7 @@ BLOCKS = [
     "infused_stone",
     "decayed_leaves",
     "moss_generator",
+    "flower_generator",
     "generator_limit_remover",
 ]
 ITEMS = ["infused_iron", "tainted_gold", "gold_fiber"]
@@ -55,6 +56,8 @@ CARRIED = [
     f"assets/{MOD}/textures/block/nature_altar_top.png",
     # The limiter's cube_bottom_top model names a separate top/bottom texture.
     f"assets/{MOD}/textures/block/generator_limit_remover_top.png",
+    # The flower generator's cube_bottom_top model does the same.
+    f"assets/{MOD}/textures/block/flower_generator_top.png",
     *(f"assets/{MOD}/textures/item/{name}.png" for name in ITEMS),
     f"assets/{MOD}/lang/en_us.json",
     *(f"data/{MOD}/tags/block/altar_{kind}.json" for kind in ("wood", "stone", "gold_brick", "fancy_brick")),
@@ -83,6 +86,13 @@ def item_definition(name: str) -> dict:
 #  - `moss_generator` is `BlockMossGenerator`: `Properties.of().strength(2.5F)
 #    .sound(SoundType.STONE)`, a single-state cube (`cube_all` model). Its block
 #    entity is the capped generator in `src/lib.rs`; the block itself is plain.
+#  - `flower_generator` is `BlockFlowerGenerator`:
+#    `Properties.of().sound(SoundType.WOOD).strength(2F)`, a single-state cube
+#    (`cube_bottom_top` model). Its block entity is the flower-consuming
+#    generator in `src/lib.rs`; the block itself is plain. Unlike the moss
+#    generator it is NOT in the jar's pickaxe tag (its class is no
+#    `IPickaxeBreakable`), so it is not added to `MINEABLE_PICKAXE` here, and
+#    its crafting recipe needs the uncarried `token_joy`, so it is not carried.
 #  - `generator_limit_remover` is `BlockGeneratorLimitRemover`:
 #    `Properties.of().strength(2F).sound(SoundType.STONE)`, a single-state cube
 #    (`cube_bottom_top` model). Upstream gives it an empty block entity for its
@@ -164,6 +174,18 @@ BLOCK_DECLARATIONS = {
             "explosion_resistance": 2.0,
             "sounds": "minecraft:stone",
             "requires_tool": True,
+        },
+    },
+    "flower_generator": {
+        "template": "minecraft:oak_planks",
+        "properties": {
+            "hardness": 2.0,
+            "explosion_resistance": 2.0,
+            # A declaration's `sounds` names a block whose sound type is taken
+            # (minecraft:wood is a sound type, not a block, and the content
+            # root refuses it); oak planks carry the wood sound upstream uses.
+            "sounds": "minecraft:oak_planks",
+            "requires_tool": False,
         },
     },
 }

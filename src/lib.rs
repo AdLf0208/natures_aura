@@ -4,12 +4,14 @@
 //! behaviour read from the jar and the upstream repository, and `notes.md` for the hook map,
 //! the gaps and the migration to the SDK format.
 //!
-//! The three generator blocks are **block entities**, so their moments are Parts attached to
+//! The generator blocks are **block entities**, so their moments are Parts attached to
 //! the types this mod declares, not global hooks: the aura bloom fills 150,000 aura at the
 //! emptiest drain spot in radius 35 once, when it appears; the moss generator strips moss from
 //! one block in its range-2 cube every 20 ticks and generates 5,000 aura for it unless the
 //! radius-35 area is at the 2,000,000 cap without a limit remover below (the block converts
-//! either way); the nature's altar checks its 9x4x9
+//! either way); the flower generator consumes one small flower in its range-3/±1 box every 10 ticks
+//! and generates its diminished amount (25,000 less 100 per recent consumption of the same flower)
+//! under the same cap and Overworld rule, removing the flower either way; the nature's altar checks its 9x4x9
 //! multiblock, pulls 300 aura a tick out of the area it stands in (only in the Overworld and
 //! the Nether, as upstream's `IAuraType` says), spends it on one of the three catalyst-free
 //! transmutations and puts the result in its one slot. The altar's click is a block Part
@@ -36,10 +38,11 @@ use mod_api::{
 };
 use runtime::{
     ALTAR_CHECK_TICKS, ALTAR_MAX_AURA, ALTAR_RADIUS, ALTAR_RECIPES, Altar, AltarPart,
-    BLOOM_GENERATED_AURA, ChunkAura, DEFAULT_AURA, GENERATE_RADIUS, GRASS_DIE_RADIUS, LEAVES_TAG,
-    LEVEL_ADMINS, MOSS_GENERATOR_AURA, MOSS_GENERATOR_TICKS, altar_complete, altar_parts,
-    altar_recipe, can_generate, grass_die, grass_die_replacement, grass_die_targets, may_inspect,
-    moss_targets, recipe_at, transfer_is_complete,
+    BLOOM_GENERATED_AURA, ChunkAura, DEFAULT_AURA, FLOWER_GENERATOR_TICKS, FlowerConsumed,
+    GENERATE_RADIUS, GRASS_DIE_RADIUS, LEAVES_TAG, LEVEL_ADMINS, MOSS_GENERATOR_AURA,
+    MOSS_GENERATOR_TICKS, SMALL_FLOWERS_TAG, altar_complete, altar_parts, altar_recipe,
+    can_generate, flower_diminished, flower_targets, grass_die, grass_die_replacement,
+    grass_die_targets, may_inspect, moss_targets, recipe_at, transfer_is_complete,
 };
 
 /// The aura bloom (`BlockAuraBloom("aura_bloom", …)`).
@@ -48,6 +51,8 @@ const BLOOM: &str = "naturesaura:aura_bloom";
 const ALTAR: &str = "naturesaura:nature_altar";
 /// The moss generator (`BlockMossGenerator`, the Swamp Homi).
 const MOSS_GENERATOR: &str = "naturesaura:moss_generator";
+/// The flower generator (`BlockFlowerGenerator`).
+const FLOWER_GENERATOR: &str = "naturesaura:flower_generator";
 /// The generator limit remover (`BlockGeneratorLimitRemover`, the Creational
 /// Catalyst): only its presence directly below a generator is gameplay.
 const LIMIT_REMOVER: &str = "naturesaura:generator_limit_remover";
@@ -56,6 +61,7 @@ const LIMIT_REMOVER: &str = "naturesaura:generator_limit_remover";
 const BLOOM_TYPE: &str = "aura_bloom";
 const ALTAR_TYPE: &str = "nature_altar";
 const MOSS_TYPE: &str = "moss_generator";
+const FLOWER_TYPE: &str = "flower_generator";
 
 /// The altar's one item slot (`ItemStackHandlerNA(1, this, true)`).
 const ALTAR_SLOT: u32 = 0;
@@ -69,6 +75,8 @@ const KEY_RECIPE: &str = "recipe";
 const KEY_COMPLETE: &str = "complete";
 /// The bloom's saved flag (`BlockEntityAuraBloom.just_generated`).
 const KEY_JUST_GENERATED: &str = "just_generated";
+/// The flower generator's saved counters (`consumed_recently`).
+const KEY_CONSUMED_RECENTLY: &str = "consumed_recently";
 /// `recipe = -1` and `complete = -1` in a fresh block entity: not decided yet.
 const UNSET: i32 = -1;
 
@@ -374,6 +382,121 @@ impl BlockEntityPart for MossPart {
             BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS,
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// The flower generator: a block entity Part
+// ---------------------------------------------------------------------------
+
+/// `BlockEntityFlowerGenerator`: every 10 ticks it consumes one small flower
+/// in the range-3/±1 box around it and generates that flower's diminished
+/// amount in the Overworld, unless the radius-35 area is at the cap without a
+/// limit remover below (or the level is not the Overworld). As upstream, the
+/// bookkeeping (other counters decay, this flower's gains 5) and the flower's
+/// removal happen either way — only the aura is gated.
+struct FlowerPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for FlowerPart {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for FlowerPart {
+    /// A fresh flower generator has consumed nothing yet.
+    fn block_entity(&self, _: LevelSide, _: &mut BlockEntityEvent<'_>) -> Option<Compound> {
+        Some(Compound::new())
+    }
+
+    fn block_entity_ticks(&self, _: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        let Some(level) = level_in_place(host) else {
+            *event.reply = mod_api::BlockEntityTickReply::Unchanged;
+            return;
+        };
+        if level.game_time(host).unwrap_or(0) % FLOWER_GENERATOR_TICKS != 0 {
+            *event.reply = mod_api::BlockEntityTickReply::Unchanged;
+            return;
+        }
+        let pos = event.pos;
+        // The installed game's merged small-flowers tag, like the leaves tag
+        // the grass-die effect asks; tags not loaded yet answer None and the
+        // block is inert this tick.
+        let targets = flower_targets(pos, |at| {
+            let Some(block_key) = level.block(host, at) else {
+                return (String::new(), false);
+            };
+            let in_small_flowers = host.block_in_tag(block_key, SMALL_FLOWERS_TAG) == Some(true);
+            (block_key.id(host), in_small_flowers)
+        });
+        let Some((target, block)) = targets.first().cloned() else {
+            *event.reply = mod_api::BlockEntityTickReply::Unchanged;
+            return;
+        };
+        let limit_remover_below =
+            block_id(host, level, [pos[0], pos[1] - 1, pos[2]]).as_deref() == Some(LIMIT_REMOVER);
+        let mut consumed = flower_consumed_of(&event.entity.nbt);
+        // The gate first, as upstream: generate only a positive diminished
+        // amount, only in the Overworld, only under the cap.
+        let to_add = flower_diminished(consumed.amount_of(&block));
+        if to_add > 0
+            && host.level("minecraft:overworld") == Some(level)
+            && can_generate(
+                area_aura(host, pos, GENERATE_RADIUS),
+                to_add,
+                limit_remover_below,
+            )
+        {
+            generate_aura(host, pos, to_add);
+        }
+        // Then the bookkeeping and the removal, either way.
+        consumed.consume(&block);
+        write_flower_consumed(&mut event.entity.nbt, &consumed);
+        let Some(state) = host.block_state_id("minecraft:air") else {
+            return;
+        };
+        let _ = level.set_block(
+            host,
+            target,
+            state,
+            BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS,
+        );
+    }
+}
+
+/// The flower generator's saved counters (`writeNBT`'s `consumed_recently`
+/// list of `{block, amount}` compounds; a missing or malformed entry is
+/// skipped, as `readNBT` skips a block id it does not know).
+fn flower_consumed_of(nbt: &Compound) -> FlowerConsumed {
+    let Some(Tag::List(list)) = tag(nbt, KEY_CONSUMED_RECENTLY) else {
+        return FlowerConsumed::new();
+    };
+    let mut entries = Vec::with_capacity(list.len());
+    for entry in list {
+        let Tag::Compound(saved) = entry else {
+            continue;
+        };
+        let (Some(Tag::String(block)), Some(amount)) =
+            (tag(saved, "block"), int_of(saved, "amount"))
+        else {
+            continue;
+        };
+        entries.push((block.to_string_lossy(), amount));
+    }
+    FlowerConsumed::from_entries(entries)
+}
+
+/// Writes the counters back in upstream's saved shape.
+fn write_flower_consumed(nbt: &mut Compound, consumed: &FlowerConsumed) {
+    let mut list = Vec::new();
+    for (block, amount) in consumed.entries() {
+        let mut saved = Compound::new();
+        saved.insert("block".into(), Tag::String(block.into()));
+        write_int(&mut saved, "amount", amount);
+        list.push(Tag::Compound(saved));
+    }
+    nbt.insert(KEY_CONSUMED_RECENTLY.into(), Tag::List(list));
 }
 
 // ---------------------------------------------------------------------------
@@ -705,7 +828,7 @@ impl Hooks for Mod {
         }
     }
 
-    /// Declare the three block entity types (each held by its own block), their Parts, the
+    /// Declare the four block entity types (each held by its own block), their Parts, the
     /// altar's one item slot, the click Part and the recipe outputs.
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
         assert_eq!(
@@ -729,6 +852,12 @@ impl Hooks for Mod {
             .blocks(&[MOSS_GENERATOR])
             .build();
         let _ = r.block_entity_part(&moss_type, MossPart);
+
+        let flower_type = r
+            .block_entity_type(FLOWER_TYPE)
+            .blocks(&[FLOWER_GENERATOR])
+            .build();
+        let _ = r.block_entity_part(&flower_type, FlowerPart);
 
         let altar_type = r.block_entity_type(ALTAR_TYPE).blocks(&[ALTAR]).build();
         let _ = r.block_entity_part(&altar_type, AltarEntityPart);

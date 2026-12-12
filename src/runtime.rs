@@ -679,6 +679,136 @@ pub fn moss_targets(
     targets
 }
 
+// ---------------------------------------------------------------------------
+// The flower generator (`BlockEntityFlowerGenerator`)
+// ---------------------------------------------------------------------------
+
+/// How much aura a fresh flower generates before diminishing
+/// (`var addAmount = 25000`).
+pub const FLOWER_GENERATOR_AURA: i32 = 25_000;
+
+/// The half-width in x and z the flower generator scans (`var range = 3`).
+pub const FLOWER_GENERATOR_RANGE: i32 = 3;
+
+/// The half-width in y the flower generator scans (its y loop is `-1..=1`).
+pub const FLOWER_GENERATOR_Y_RANGE: i32 = 1;
+
+/// How often the flower generator ticks (`level.getGameTime() % 10 == 0`).
+pub const FLOWER_GENERATOR_TICKS: i64 = 10;
+
+/// How much each recent consumption of the same flower diminishes the next
+/// generation (`curr * 100`).
+pub const FLOWER_DIMINISH_PER_RECENT: i32 = 100;
+
+/// How much the chosen flower's recent-consumption entry grows per consumption
+/// (`curr.add(5)`).
+pub const FLOWER_RECENT_STEP: i32 = 5;
+
+/// The block tag whose members a flower generator consumes
+/// (`BlockTags.SMALL_FLOWERS`).
+pub const SMALL_FLOWERS_TAG: &str = "minecraft:small_flowers";
+
+/// The aura one flower generates given how recently the same flower was
+/// consumed: `max(0, 25000 - curr * 100)` (`BlockEntityFlowerGenerator.tick`).
+/// Computed in `i64` so a hand-edited save cannot overflow; a `curr` of 250 or
+/// more gives 0, and upstream's counter only ever grows from there.
+#[must_use]
+pub fn flower_diminished(consumed_recently: i32) -> i32 {
+    let to_add = i64::from(FLOWER_GENERATOR_AURA)
+        - i64::from(consumed_recently) * i64::from(FLOWER_DIMINISH_PER_RECENT);
+    to_add.clamp(0, i64::from(i32::MAX)) as i32
+}
+
+/// Per-flower recent-consumption counters (`consumedRecently`): how much each
+/// flower's freshly generated aura is diminished by.
+///
+/// Upstream keys the map by full `BlockState` while ticking, but saves it by
+/// block id and restores it as the block's default state; the port keys by
+/// block id throughout (vanilla small flowers are single-state — recorded
+/// deviation). An entry at 0 stays in the map, as upstream's decay leaves it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FlowerConsumed {
+    entries: BTreeMap<String, i32>,
+}
+
+impl FlowerConsumed {
+    /// No flower consumed yet: every flower generates its full amount.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A store restored from saved `(block, amount)` pairs, as `readNBT`
+    /// rebuilds it; a repeated block keeps its last amount.
+    #[must_use]
+    pub fn from_entries(entries: impl IntoIterator<Item = (String, i32)>) -> Self {
+        Self {
+            entries: entries.into_iter().collect(),
+        }
+    }
+
+    /// How recently `block` was consumed (`computeIfAbsent` reads 0 for a new
+    /// flower).
+    #[must_use]
+    pub fn amount_of(&self, block: &str) -> i32 {
+        self.entries.get(block).copied().unwrap_or(0)
+    }
+
+    /// Every entry, in block order, for saving (`writeNBT`'s list).
+    pub fn entries(&self) -> impl Iterator<Item = (&str, i32)> + '_ {
+        self.entries
+            .iter()
+            .map(|(block, amount)| (block.as_str(), *amount))
+    }
+
+    /// Consumes one `block`, answering the aura it generates *before* the
+    /// bookkeeping: the diminished amount for its current counter. Then, as
+    /// upstream's tick does after the generation gate, every other entry
+    /// decrements by 1 when positive and the chosen entry gains
+    /// [`FLOWER_RECENT_STEP`] — even when the amount is 0.
+    pub fn consume(&mut self, block: &str) -> i32 {
+        let to_add = flower_diminished(self.amount_of(block));
+        self.entries.entry(block.to_owned()).or_insert(0);
+        for (other, amount) in &mut self.entries {
+            if other.as_str() != block && *amount > 0 {
+                *amount -= 1;
+            }
+        }
+        if let Some(curr) = self.entries.get_mut(block) {
+            *curr = curr.saturating_add(FLOWER_RECENT_STEP);
+        }
+        to_add
+    }
+}
+
+/// Every small flower in the range-[`FLOWER_GENERATOR_RANGE`] by
+/// ±[`FLOWER_GENERATOR_Y_RANGE`] box around `center`, in upstream's scan
+/// order (x outer, then y, then z), each with its block id. `probe` answers a
+/// block's id and whether it is in [`SMALL_FLOWERS_TAG`] (the glue asks the
+/// installed game's merged tag, so `false` for a tag not loaded yet is inert,
+/// as the leaf branch treats it). Upstream picks one at random; the caller
+/// takes the first, so repeated ticks consume the box in a fixed order and
+/// the end state is the same (recorded deviation, the moss precedent).
+#[must_use]
+pub fn flower_targets(
+    center: [i32; 3],
+    mut probe: impl FnMut([i32; 3]) -> (String, bool),
+) -> Vec<([i32; 3], String)> {
+    let mut targets = Vec::new();
+    for x in -FLOWER_GENERATOR_RANGE..=FLOWER_GENERATOR_RANGE {
+        for y in -FLOWER_GENERATOR_Y_RANGE..=FLOWER_GENERATOR_Y_RANGE {
+            for z in -FLOWER_GENERATOR_RANGE..=FLOWER_GENERATOR_RANGE {
+                let pos = [center[0] + x, center[1] + y, center[2] + z];
+                let (block, in_small_flowers) = probe(pos);
+                if in_small_flowers {
+                    targets.push((pos, block));
+                }
+            }
+        }
+    }
+    targets
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1196,5 +1326,128 @@ mod tests {
         );
         assert_eq!(MOSS_GENERATOR_RANGE, 2);
         assert_eq!(MOSS_GENERATOR_TICKS, 20);
+    }
+
+    #[test]
+    fn the_flower_generator_diminishes_by_recent_consumption_of_the_same_flower() {
+        // `toAdd = max(0, 25000 - curr * 100)` (BlockEntityFlowerGenerator.tick:55-56).
+        assert_eq!(FLOWER_GENERATOR_AURA, 25_000);
+        assert_eq!(flower_diminished(0), 25_000);
+        assert_eq!(flower_diminished(5), 24_500);
+        assert_eq!(flower_diminished(249), 100);
+        assert_eq!(
+            flower_diminished(250),
+            0,
+            "curr reaches addAmount/100 exactly"
+        );
+        assert_eq!(flower_diminished(251), 0, "clamped at 0, never negative");
+        assert_eq!(
+            flower_diminished(i32::MAX),
+            0,
+            "the multiplication saturates"
+        );
+    }
+
+    #[test]
+    fn the_flower_cap_allows_the_tuned_area_and_refuses_the_cap_without_a_remover() {
+        // The brief's tuning point: 1,975,000 + 25,000 lands exactly on the cap.
+        assert!(can_generate(1_975_000, flower_diminished(0), false));
+        assert!(!can_generate(1_975_001, flower_diminished(0), false));
+        assert!(!can_generate(2_000_000, flower_diminished(0), false));
+        // A limit remover below bypasses the cap for the diminished amount too.
+        assert!(can_generate(2_000_000, flower_diminished(0), true));
+        assert!(can_generate(2_000_000, flower_diminished(5), true));
+        assert!(!can_generate(2_000_000, flower_diminished(5), false));
+    }
+
+    #[test]
+    fn consuming_a_flower_decays_the_others_and_adds_five_to_the_chosen_one() {
+        // Upstream (:66-73), after the gate: every other entry decrements when
+        // positive, then the chosen flower's entry gains 5 — even at toAdd 0.
+        let mut consumed = FlowerConsumed::from_entries([
+            ("minecraft:poppy".to_owned(), 5),
+            ("minecraft:dandelion".to_owned(), 0),
+            ("minecraft:oxeye_daisy".to_owned(), 1),
+        ]);
+        assert_eq!(consumed.amount_of("minecraft:poppy"), 5);
+        assert_eq!(consumed.consume("minecraft:poppy"), 24_500);
+        assert_eq!(consumed.amount_of("minecraft:poppy"), 10, "5 + 5");
+        assert_eq!(
+            consumed.amount_of("minecraft:dandelion"),
+            0,
+            "an entry at 0 floors there and stays in the map"
+        );
+        assert_eq!(
+            consumed.amount_of("minecraft:oxeye_daisy"),
+            0,
+            "1 decays to 0"
+        );
+        assert_eq!(
+            consumed.consume("minecraft:poppy"),
+            24_000,
+            "curr is now 10"
+        );
+        // A flower never consumed before starts at 0 (computeIfAbsent), full amount.
+        assert_eq!(consumed.consume("minecraft:blue_orchid"), 25_000);
+        assert_eq!(consumed.amount_of("minecraft:blue_orchid"), 5);
+        assert_eq!(
+            consumed.amount_of("minecraft:poppy"),
+            14,
+            "decayed once more"
+        );
+        // At curr 250 the amount is 0, but the bookkeeping still runs.
+        let mut spent = FlowerConsumed::from_entries([("minecraft:poppy".to_owned(), 250)]);
+        assert_eq!(spent.consume("minecraft:poppy"), 0);
+        assert_eq!(spent.amount_of("minecraft:poppy"), 255);
+    }
+
+    #[test]
+    fn flower_generator_constants_and_saved_entries_round_trip() {
+        assert_eq!(FLOWER_GENERATOR_RANGE, 3);
+        assert_eq!(FLOWER_GENERATOR_Y_RANGE, 1);
+        assert_eq!(FLOWER_GENERATOR_TICKS, 10);
+        assert_eq!(SMALL_FLOWERS_TAG, "minecraft:small_flowers");
+        assert_eq!(FLOWER_DIMINISH_PER_RECENT, 100);
+        assert_eq!(FLOWER_RECENT_STEP, 5);
+        // The persisted form (writeNBT:100-116) keys by block id; entries come
+        // back in a stable order for saving.
+        let consumed = FlowerConsumed::from_entries([
+            ("minecraft:poppy".to_owned(), 10),
+            ("minecraft:dandelion".to_owned(), 0),
+        ]);
+        let saved: Vec<(&str, i32)> = consumed.entries().collect();
+        assert_eq!(
+            saved,
+            vec![("minecraft:dandelion", 0), ("minecraft:poppy", 10)]
+        );
+        assert!(FlowerConsumed::new().entries().next().is_none());
+    }
+
+    #[test]
+    fn flower_targets_scan_range_three_by_one_in_upstream_order() {
+        let center = [100, 200, 100];
+        let probe = |pos: [i32; 3]| -> (String, bool) {
+            match pos {
+                [97, 199, 103] => ("minecraft:poppy".to_owned(), true),
+                [97, 201, 97] => ("minecraft:dandelion".to_owned(), true),
+                [103, 200, 100] => ("minecraft:oxeye_daisy".to_owned(), true),
+                // y +2 and x +4 are outside the -1..=1 / -3..=3 box, even tagged.
+                [100, 202, 100] => ("minecraft:poppy".to_owned(), true),
+                [104, 200, 100] => ("minecraft:poppy".to_owned(), true),
+                [100, 199, 96] => ("minecraft:poppy".to_owned(), true),
+                // Inside the box but not in minecraft:small_flowers.
+                [98, 200, 100] => ("minecraft:stone".to_owned(), false),
+                _ => ("minecraft:air".to_owned(), false),
+            }
+        };
+        // x outer, then y (-1..=1), then z (-3..=3): BlockEntityFlowerGenerator.tick:37-45.
+        assert_eq!(
+            flower_targets(center, probe),
+            vec![
+                ([97, 199, 103], "minecraft:poppy".to_owned()),
+                ([97, 201, 97], "minecraft:dandelion".to_owned()),
+                ([103, 200, 100], "minecraft:oxeye_daisy".to_owned()),
+            ]
+        );
     }
 }
