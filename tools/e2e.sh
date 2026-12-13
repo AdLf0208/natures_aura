@@ -161,6 +161,17 @@
 #       same stone through a powder-free boundary and the stone 100
 #       blocks east at spot 0 both stay stone. SELFTEST=effect-ore
 #       inverts the converted-block assertion and must FAIL.
+#   AB  ore spawn, nether branch (OreSpawnEffect's else arm): the same
+#       tune in the Nether (main 600,000 + two 300,000 partners, radius-30
+#       area 2,200,000 count 3), netherrack under an active ore_spawn
+#       powder becomes, within one 40-tick boundary, the first member of
+#       a weighted nether c:ores family tag (ores/nether/* or
+#       ores/quartz; parsed id, membership and weight asserted against
+#       the carried tag files and ModRecipes' table), draining
+#       (20000 - 2*weight) * 2 from the main spot; the same netherrack
+#       through a powder-free boundary and the netherrack 100 blocks
+#       east at spot 0 both stay netherrack. SELFTEST=effect-ore-nether
+#       inverts the converted-block assertion and must FAIL.
 #
 # The game is a launcher-built client that carries the flat `.hmod` (the SDK
 # format, 2026-11-18): no `--dev-mod`, because `assets/` and `data/` travel in
@@ -460,6 +471,22 @@ ORE_PARTNER_SPOT=300000
 ORE_AREA30=2200000
 ORE_AREA30_AFTER_BASE=2200000
 ORE_MAX_POLLS=80
+# The ore-spawn nether patch (phase AB): the AA tune replayed in the
+# Nether at negative x far from phase Q's debt (600 blocks west), so no
+# nether-decay/balance spot interacts. Main spot 600,000 (four blooms)
+# with a 300,000 partner 28 blocks each side — radius-30 area 2,200,000
+# count 3, radius-25 deviation 600,000 (spread refuses), partner
+# radius-30 areas 1,900,000 (their own passes refuse). The control
+# netherrack is 100 blocks east at spot 0.
+ONX=-1000
+ONY=120
+ONZ=40
+ONWX=$((ONX - 28))
+ONEX=$((ONX + 28))
+ONCX=$((ONX + 100))
+ON_MAIN_SPOT=600000
+ON_AREA30=2200000
+ON_MAX_POLLS=80
 # The nether-decay patch: in the Nether at negative x, so its chunk coords share
 # no radius-50 area with any Overworld spot above (all at x >= 150). One
 # -2,500,000 spot: radius-50 area -1,500,000, count 1, so the artefact's
@@ -2636,4 +2663,201 @@ spot "$ORX" "$ORY" "$ORZ"
 expect "the ore main spot after the conversion and a further boundary" "$SPOT" $((ORE_MAIN_SPOT - ORE_DRAIN))
 echo "  spawned ${ore_spawned_block:-unfound} (first member of its carried c:ores tag, oracle above), main spot $ORE_MAIN_SPOT -> $ore_main_spot_after, radius-30 area $ORE_AREA30 -> $ore_area_after, control stone east kept minecraft:stone at spot 0: the stone under the active ore_spawn powder converted within one 40-tick boundary for exactly its family's drain, and stayed stone through the powder-free boundary before it"
 
-echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, all three carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all fifteen carried items read back, all ten carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone, and balance moves exactly spot/50 from a rich spot into the deepest debt in its radius-80 area while conserving the area's aura and leaving a sub-100,000 control spot untouched, and spread moves exactly 72% (432,000) out of a 600,000 spot whose radius-25 area deviates by 1,000,000 into its offset spots within one effect second while conserving the radius-25 area and leaving a 400,000 control below its floor untouched, and breathless gives the cow inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) 300 ticks of naturesaura:breathless at amplifier 0 every 100 ticks while the cow 100 blocks east at spot 0 carries none, and explosion destroys the floor cells at and beside a lone -29,000,000 spot's column (radius-85 area -28,000,000 at the gate: chance 0, strength 5, dist 100) within one 40-tick boundary while the patch 200 blocks east at spot 0 stays dirt, and anger sets the wolf inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) on the player — its parsed angry_at is exactly the pin's player reference UUID — while the wolf 100 blocks east at spot 0 carries none, and replenishing drains the ancient leaves on a -2,500,000 Overworld spot passively by exactly 500 aura into the spot within one effect second (radius-25 area 100,000 after the drain, held there by twenty sub-balance partner spots against spread) while the leaves 100 blocks east at spot 0 keep their full 2,000-aura container, and cache recharge stores exactly 6,400 aura (ceil(1600000/250/1)) into the player's aura cache within one effect second at a lone 600,000 spot whose radius-20 area is 1,600,000 while the player stands inside the box inflated by 15, draining the same from the spot, and gains the cache nothing while the player stands 100 blocks east at spot 0, and a plant_boost powder of count 30 placed over a sapling on a 600,000 spot (radius-30 area 1,600,000) keeps that sapling a sapling and its spot at exactly 600,000 through charged passes while the equal sapling 100 blocks east grows and drains multiples of 3,500 (retrieval by hitting the inhibitor is blocked at this pin: no local-player attack targeting for general entities, asserted by the swing changing nothing), and an aged egg (Age 3000, half its lifespan) under an active animal powder hatches into a baby chicken — first parsed Age in the just-hatched band under its exact -24,000 spawn age, baby:true — for exactly 2,000 aura drained from the fullest spot in radius 35 (spot 600,000 -> 598,000) with the egg count falling by exactly one, while the same egg stayed unhatched through a powder-free 200-tick boundary and its control twin 100 blocks east kept its count at spot 0, and ore spawn turns the stone in a tuned spot's cell (radius-30 area 2,200,000, count 3) under an active ore_spawn powder into the first member of a weighted c:ores tag family within one 40-tick boundary — parsed block id asserted against the carried tag files as the oracle, the main spot falling by exactly that family's (20000 - 2*weight) * 2 drain — while the same stone through a powder-free boundary and the stone 100 blocks east at spot 0 both stay minecraft:stone"
+echo "== AB: netherrack under an active ore_spawn powder at radius-30 area 2,200,000 in the Nether becomes a weighted nether c:ores member for exactly its family's drain; powder-free and spot-0 netherracks stay netherrack =="
+# The AA tune replayed in the Nether (phase-Q harness shape): stand in
+# the Nether so its chunks stay loaded, lay the netherrack floor, then
+# tune with blooms on dirt supports in the three spot cells (the bloom
+# template needs a dirt-like ground the netherrack floor is not), and
+# put netherrack in the main and control cells at the spot's own height.
+on_block_of() { # on_block_of X — ON_BLOCK holds the parsed block id at (X, ONY, ONZ)
+    ON_BLOCK=$(block_name "$1" "$ONY" "$ONZ")
+    echo "  block at $1,$ONY,$ONZ: $ON_BLOCK" >&2
+}
+ctl command "execute in minecraft:the_nether run tp @s $((ONWX - 30)).5 $ONY $ONZ.5" >/dev/null
+ctl wait 40
+on_loaded=false
+for _ in $(seq 1 120); do
+    ctl wait 5 >/dev/null
+    if [ "$(ctl block "$ONX" $((ONY - 1)) "$ONZ" | jq -r '.loaded // false')" = true ]; then
+        on_loaded=true
+        break
+    fi
+done
+[ "$on_loaded" = true ] || fail "the ore-nether chunk never loaded"
+# The main patch's floor is dirt, not netherrack: the pass's scatter
+# (dist 14, y halved) also lands on floor cells, and a netherrack floor
+# is a second conversion target on the next boundary — measured red
+# (`orenether-e2e-red2.log`: spot fell 16,000 for quartz's 8,000 drain,
+# the spot cell converted on pass one and a floor cell on pass two).
+# The control cell keeps a netherrack floor (its own block, 100 east).
+ctl command "execute in minecraft:the_nether run fill $((ONWX - 10)) $((ONY - 1)) $((ONZ - 10)) $((ONEX + 10)) $((ONY - 1)) $((ONZ + 10)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+# The air boxes are split and short: one wide fill over the whole patch
+# is 40,677 blocks, over the 32,768 fill limit, so it refuses silently
+# and natural netherrack stays in the way of the powder click's aim
+# (measured red, `orenether-e2e-red1.log`). Main box and control box
+# are cleared separately, the control after teleporting there so its
+# chunk is loaded.
+# The cleared volume must cover the pass's whole scatter box (dist 14
+# on x/z, 7 on y around the spot): a shallower box leaves natural
+# netherrack at y<119/y>123/z>50 as a second conversion target on the
+# next boundary (measured red twice, `orenether-e2e-red2/red3.log`:
+# spot fell by the spot cell's drain plus a second family's). Two
+# fills keep each under the 32,768-block limit. Below the spot level
+# the fill is dirt, not air: the player stands on it at the spot
+# height (an air pit drops them out of the click's reach, measured
+# red in `orenether-e2e-red4.log`), and dirt is no conversion target.
+ctl command "execute in minecraft:the_nether run fill $((ONWX - 5)) $((ONY - 8)) $((ONZ - 16)) $((ONEX + 5)) $((ONY - 1)) $((ONZ + 16)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:the_nether run fill $((ONWX - 5)) $ONY $((ONZ - 16)) $((ONEX + 5)) $((ONY + 8)) $((ONZ + 16)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:the_nether run tp @s $ONCX.5 $ONY $ONZ.5" >/dev/null
+ctl wait 40
+ctl command "execute in minecraft:the_nether run fill $((ONCX - 10)) $((ONY - 1)) $((ONZ - 10)) $((ONCX + 10)) $((ONY - 1)) $((ONZ + 10)) minecraft:netherrack" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:the_nether run fill $((ONCX - 10)) $ONY $((ONZ - 10)) $((ONCX + 10)) $((ONY + 3)) $((ONZ + 10)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:the_nether run kill @e[type=!player]" >/dev/null
+ctl command "execute in minecraft:the_nether run tp @s $((ONWX - 30)).5 $ONY $ONZ.5" >/dev/null
+ctl wait 20
+for cell in "$ONX" "$ONWX" "$ONEX"; do
+    ctl command "execute in minecraft:the_nether run setblock $cell $((ONY - 1)) $ONZ minecraft:dirt" >/dev/null
+done
+ctl wait 6 >/dev/null
+ctl command "clear @s" >/dev/null
+for i in 1 2 3 4; do
+    ctl command "execute in minecraft:the_nether run setblock $ONX $ONY $ONZ minecraft:air" >/dev/null
+    ctl wait 6 >/dev/null
+    ctl command "execute in minecraft:the_nether run setblock $ONX $ONY $ONZ naturesaura:aura_bloom" >/dev/null
+    ctl wait 30 >/dev/null
+    spot "$ONX" "$ONY" "$ONZ"
+    expect "the ore-nether main spot after bloom $i in its cell" "$SPOT" $((i * BLOOM_AURA))
+done
+for side in "$ONWX" "$ONEX"; do
+    for i in 1 2; do
+        ctl command "execute in minecraft:the_nether run setblock $side $ONY $ONZ minecraft:air" >/dev/null
+        ctl wait 6 >/dev/null
+        ctl command "execute in minecraft:the_nether run setblock $side $ONY $ONZ naturesaura:aura_bloom" >/dev/null
+        ctl wait 30 >/dev/null
+        spot "$side" "$ONY" "$ONZ"
+        expect "the ore-nether partner spot at $side after bloom $i in its cell" "$SPOT" $((i * BLOOM_AURA))
+    done
+done
+aura "$ONX" "$ONY" "$ONZ" 30
+expect "the tuned ore-nether radius-30 area" "$AREA" "$ON_AREA30"
+expect "the tuned ore-nether radius-30 spot count" "$COUNT" 3
+spot "$ONCX" "$ONY" "$ONZ"
+expect "the ore-nether control cell's spot" "$SPOT" 0
+ctl command "execute in minecraft:the_nether run setblock $ONX $ONY $ONZ minecraft:netherrack" >/dev/null
+ctl command "execute in minecraft:the_nether run tp @s $((ONCX - 2)).5 $ONY $ONZ.5" >/dev/null
+ctl wait 20
+ctl command "execute in minecraft:the_nether run setblock $ONCX $ONY $ONZ minecraft:netherrack" >/dev/null
+ctl wait 6 >/dev/null
+on_block_of "$ONCX"
+expect "the ore-nether control block before any boundary" "$ON_BLOCK" "minecraft:netherrack"
+ctl command "execute in minecraft:the_nether run tp @s $((ONWX - 30)).5 $ONY $ONZ.5" >/dev/null
+ctl wait 20
+on_block_of "$ONX"
+expect "the ore-nether target block before any boundary" "$ON_BLOCK" "minecraft:netherrack"
+ctl wait 60 >/dev/null
+on_block_of "$ONX"
+expect "the ore-nether target block after a powder-free boundary" "$ON_BLOCK" "minecraft:netherrack"
+ctl command "execute in minecraft:the_nether run tp @s $((ONCX - 2)).5 $ONY $ONZ.5" >/dev/null
+ctl wait 20
+on_block_of "$ONCX"
+expect "the ore-nether control block after a powder-free boundary" "$ON_BLOCK" "minecraft:netherrack"
+ctl command "execute in minecraft:the_nether run tp @s $((ONWX - 30)).5 $ONY $ONZ.5" >/dev/null
+ctl wait 20
+spot "$ONX" "$ONY" "$ONZ"
+expect "the ore-nether main spot after the powder-free boundary" "$SPOT" "$ON_MAIN_SPOT"
+ctl command "clear @s" >/dev/null
+ctl command "item replace entity @s hotbar.0 with naturesaura:effect_powder[naturesaura:effect_powder_data={effect:'naturesaura:ore_spawn'}] $POWDER_COUNT" >/dev/null
+ctl wait 4 >/dev/null
+ctl select 1 >/dev/null
+ctl wait 2 >/dev/null
+REPLY=$(ctl command "execute in minecraft:the_nether run data get entity @e[type=minecraft:player,x=$ONX,y=$ONY,z=$ONZ,distance=..200,limit=1,sort=nearest] Inventory[{Slot:0b}]" 2>&1 || true)
+echo "  data get entity player Inventory[{Slot:0b}]: $REPLY" >&2
+case "$REPLY" in
+    *'naturesaura:effect_powder_data'*'naturesaura:ore_spawn'*|*'naturesaura:ore_spawn'*'naturesaura:effect_powder_data'*) ;;
+    *) fail "the held powder does not carry the parsed ore_spawn component: $REPLY" ;;
+esac
+case "$REPLY" in
+    *"count: $POWDER_COUNT"*|*"count:$POWDER_COUNT"*) ;;
+    *) fail "the held ore_spawn powder stack is not exactly $POWDER_COUNT: $REPLY" ;;
+esac
+echo "  held powder: effect_powder_data ore_spawn, count $POWDER_COUNT (parsed)"
+# The click helper aims from the Overworld; this leg stands in the Nether,
+# so the placement click is spelled out in-dimension (phase-Q shape).
+ctl command "execute in minecraft:the_nether run tp @s $((ONX - 2)).5 $ONY $ONZ.5" >/dev/null
+ctl wait 6 >/dev/null
+ctl look-at-block "$ONX" "$ONY" "$ONZ" >/dev/null
+ctl wait 3 >/dev/null
+ctl interact "$ONX" "$ONY" "$ONZ" >/dev/null || fail "ctl interact at $ONX,$ONY,$ONZ failed"
+ctl wait 6 >/dev/null
+on_polls=0
+ON_BLOCK="minecraft:netherrack"
+while [ "$ON_BLOCK" = "minecraft:netherrack" ] && [ "$on_polls" -lt "$ON_MAX_POLLS" ]; do
+    on_block_of "$ONX"
+    [ "$ON_BLOCK" != "minecraft:netherrack" ] && [ -n "$ON_BLOCK" ] && break
+    ctl wait 3 >/dev/null
+    on_polls=$((on_polls + 1))
+done
+echo "  poll $on_polls: block at the ore-nether spot is ${ON_BLOCK:-unfound}"
+ctl wait 6 >/dev/null
+on_block_of "$ONX"
+on_spawned_block=$ON_BLOCK
+ctl command "execute in minecraft:the_nether run tp @s $((ONCX - 2)).5 $ONY $ONZ.5" >/dev/null
+ctl wait 20
+on_block_of "$ONCX"
+on_control_block=$ON_BLOCK
+ctl command "execute in minecraft:the_nether run tp @s $((ONWX - 30)).5 $ONY $ONZ.5" >/dev/null
+ctl wait 20
+spot "$ONX" "$ONY" "$ONZ"
+on_main_spot_after=$SPOT
+aura "$ONX" "$ONY" "$ONZ" 30
+on_area_after=$AREA
+on_count_after=$COUNT
+# The oracle: the carried nether c:ores tag files (ores/nether/* plus
+# ores/quartz). The spawned block must be the FIRST (only) member of
+# its family's tag file, and the family's ModRecipes weight prices the
+# drain (20000 - 2*weight) * 2.
+ON_TAG_FILE=""
+ON_DRAIN=0
+ON_FAMILY_WEIGHT=0
+for candidate in "$PORT"/data/c/tags/block/ores/nether/*.json "$PORT"/data/c/tags/block/ores/quartz.json; do
+    case "$candidate" in
+        *"/nether/coal.json") ON_FAMILY_WEIGHT=5000 ;;
+        *"/nether/iron.json") ON_FAMILY_WEIGHT=3000 ;;
+        *"/nether/gold.json") ON_FAMILY_WEIGHT=500 ;;
+        *"/nether/diamond.json") ON_FAMILY_WEIGHT=50 ;;
+        *"/nether/lapis.json") ON_FAMILY_WEIGHT=250 ;;
+        *"/nether/redstone.json") ON_FAMILY_WEIGHT=200 ;;
+        *"/nether/emerald.json") ON_FAMILY_WEIGHT=30 ;;
+        *"/nether/copper.json") ON_FAMILY_WEIGHT=2000 ;;
+        *"/ores/quartz.json") ON_FAMILY_WEIGHT=8000 ;;
+        *) ON_FAMILY_WEIGHT=0 ;;
+    esac
+    ON_FIRST=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["values"][0])' "$candidate" 2>/dev/null || true)
+    if [ "$ON_FIRST" = "$on_spawned_block" ]; then
+        ON_TAG_FILE=$candidate
+        break
+    fi
+done
+if [ "$SELFTEST" = effect-ore-nether ]; then
+    expect "the converted nether block (selftest: must fail)" "$on_spawned_block" "minecraft:netherrack"
+else
+    [ -n "$ON_TAG_FILE" ] \
+        || fail "the spawned block '${on_spawned_block:-unfound}' is the first member of no carried nether c:ores tag file under $PORT/data/c/tags/block/ores/nether or ores/quartz.json (the harness oracle)"
+    ON_DRAIN=$(( (20000 - 2 * ON_FAMILY_WEIGHT) * 2 ))
+    echo "  spawned $on_spawned_block is the first member of ${ON_TAG_FILE##*/} (weight $ON_FAMILY_WEIGHT, oracle: the carried nether tag files); drain $ON_DRAIN"
+    expect "the ore-nether control block at spot 0 after the conversion" "$on_control_block" "minecraft:netherrack"
+    expect "the ore-nether main spot after the conversion" "$on_main_spot_after" $((ON_MAIN_SPOT - ON_DRAIN))
+    expect "the ore-nether radius-30 area after the conversion" "$on_area_after" $((ON_AREA30 - ON_DRAIN))
+    expect "the ore-nether radius-30 spot count after the conversion" "$on_count_after" 3
+fi
+ctl wait 45 >/dev/null
+spot "$ONX" "$ONY" "$ONZ"
+expect "the ore-nether main spot after the conversion and a further boundary" "$SPOT" $((ON_MAIN_SPOT - ON_DRAIN))
+echo "  spawned ${on_spawned_block:-unfound} (first member of its carried nether c:ores tag, oracle above), main spot $ON_MAIN_SPOT -> $on_main_spot_after, radius-30 area $ON_AREA30 -> $on_area_after, control netherrack east kept minecraft:netherrack at spot 0: the netherrack under the active ore_spawn powder converted within one 40-tick boundary for exactly its family's drain, and stayed netherrack through the powder-free boundary before it"
+
+echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, all three carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all fifteen carried items read back, all ten carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone, and balance moves exactly spot/50 from a rich spot into the deepest debt in its radius-80 area while conserving the area's aura and leaving a sub-100,000 control spot untouched, and spread moves exactly 72% (432,000) out of a 600,000 spot whose radius-25 area deviates by 1,000,000 into its offset spots within one effect second while conserving the radius-25 area and leaving a 400,000 control below its floor untouched, and breathless gives the cow inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) 300 ticks of naturesaura:breathless at amplifier 0 every 100 ticks while the cow 100 blocks east at spot 0 carries none, and explosion destroys the floor cells at and beside a lone -29,000,000 spot's column (radius-85 area -28,000,000 at the gate: chance 0, strength 5, dist 100) within one 40-tick boundary while the patch 200 blocks east at spot 0 stays dirt, and anger sets the wolf inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) on the player — its parsed angry_at is exactly the pin's player reference UUID — while the wolf 100 blocks east at spot 0 carries none, and replenishing drains the ancient leaves on a -2,500,000 Overworld spot passively by exactly 500 aura into the spot within one effect second (radius-25 area 100,000 after the drain, held there by twenty sub-balance partner spots against spread) while the leaves 100 blocks east at spot 0 keep their full 2,000-aura container, and cache recharge stores exactly 6,400 aura (ceil(1600000/250/1)) into the player's aura cache within one effect second at a lone 600,000 spot whose radius-20 area is 1,600,000 while the player stands inside the box inflated by 15, draining the same from the spot, and gains the cache nothing while the player stands 100 blocks east at spot 0, and a plant_boost powder of count 30 placed over a sapling on a 600,000 spot (radius-30 area 1,600,000) keeps that sapling a sapling and its spot at exactly 600,000 through charged passes while the equal sapling 100 blocks east grows and drains multiples of 3,500 (retrieval by hitting the inhibitor is blocked at this pin: no local-player attack targeting for general entities, asserted by the swing changing nothing), and an aged egg (Age 3000, half its lifespan) under an active animal powder hatches into a baby chicken — first parsed Age in the just-hatched band under its exact -24,000 spawn age, baby:true — for exactly 2,000 aura drained from the fullest spot in radius 35 (spot 600,000 -> 598,000) with the egg count falling by exactly one, while the same egg stayed unhatched through a powder-free 200-tick boundary and its control twin 100 blocks east kept its count at spot 0, and ore spawn turns the stone in a tuned spot's cell (radius-30 area 2,200,000, count 3) under an active ore_spawn powder into the first member of a weighted c:ores tag family within one 40-tick boundary — parsed block id asserted against the carried tag files as the oracle, the main spot falling by exactly that family's (20000 - 2*weight) * 2 drain — while the same stone through a powder-free boundary and the stone 100 blocks east at spot 0 both stay minecraft:stone, and ore spawn's nether branch turns the netherrack in a tuned Nether spot's cell (radius-30 area 2,200,000, count 3) under an active ore_spawn powder into the first member of a weighted nether c:ores tag family within one 40-tick boundary — parsed block id asserted against the carried nether tag files as the oracle, the main spot falling by exactly that family's (20000 - 2*weight) * 2 drain — while the same netherrack through a powder-free boundary and the netherrack 100 blocks east at spot 0 both stay minecraft:netherrack"

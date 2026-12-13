@@ -300,7 +300,13 @@ MINEABLE_AXE = {
 # `minecraft:gold_ores` lists it). Only the families vanilla defines
 # are carried; the modded families (tin, lead, ...) stay memberless and
 # the effect's renormalized pick skips them, as upstream's re-pick loop
-# skips empty tags.
+# skips empty tags. The nether families are the same shape over the
+# nether-hosted member: each `ores/nether/<family>` carries the ore
+# block vanilla lists first under `minecraft:<family>_ores` (gold's is
+# `nether_gold_ore`, the member `minecraft:gold_ores` lists), and
+# `ores/quartz` carries `nether_quartz_ore`, the tail of
+# `minecraft:ores`. The deepslate variants stay overworld-only, as
+# they are in the prepared root's lists for the nether's sake.
 CONVENTION_TAGS = {
     "data/c/tags/item/nuggets/gold.json": {"values": ["minecraft:gold_nugget"]},
     "data/c/tags/block/ores/coal.json": {
@@ -331,6 +337,15 @@ CONVENTION_TAGS = {
     "data/c/tags/block/ores/copper.json": {
         "values": ["minecraft:copper_ore", "minecraft:deepslate_copper_ore"]
     },
+    "data/c/tags/block/ores/nether/coal.json": {"values": ["minecraft:coal_ore"]},
+    "data/c/tags/block/ores/nether/iron.json": {"values": ["minecraft:iron_ore"]},
+    "data/c/tags/block/ores/nether/gold.json": {"values": ["minecraft:nether_gold_ore"]},
+    "data/c/tags/block/ores/nether/diamond.json": {"values": ["minecraft:diamond_ore"]},
+    "data/c/tags/block/ores/nether/lapis.json": {"values": ["minecraft:lapis_ore"]},
+    "data/c/tags/block/ores/nether/redstone.json": {"values": ["minecraft:redstone_ore"]},
+    "data/c/tags/block/ores/nether/emerald.json": {"values": ["minecraft:emerald_ore"]},
+    "data/c/tags/block/ores/nether/copper.json": {"values": ["minecraft:copper_ore"]},
+    "data/c/tags/block/ores/quartz.json": {"values": ["minecraft:nether_quartz_ore"]},
 }
 
 def ingredient(value):

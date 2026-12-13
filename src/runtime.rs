@@ -1019,7 +1019,7 @@ pub const ORE_SPAWN_DRAIN_RADIUS: i32 = 30;
 /// (`WeightedOre`, `ModRecipes.java:45-96`). Families the installed game
 /// has no members for (every modded tag here in a vanilla-only game)
 /// are filtered out by the glue, which is upstream's re-pick loop
-/// renormalized; the nether table is not ported in this slice.
+/// renormalized.
 pub const OVERWORLD_ORES: &[(&str, i32)] = &[
     ("c:ores/coal", 5_000),
     ("c:ores/iron", 3_000),
@@ -1054,6 +1054,49 @@ pub const OVERWORLD_ORES: &[(&str, i32)] = &[
     ("c:ores/salt", 2_900),
     ("c:ores/draconium", 5),
 ];
+
+/// The nether ore families upstream registers (`ModRecipes.init`,
+/// `ModRecipes.java:46-95`): each entry is a NeoForge common block tag
+/// (`ore()` builds `c:<name>`) and its weight, appended to
+/// `NETHER_ORES` in this order. Quartz, `netherite_scrap`, firestone,
+/// cobalt and ardite carry no `nether/` segment in their tag names.
+/// Families the installed game has no members for are filtered out by
+/// the glue, exactly as in [`OVERWORLD_ORES`].
+pub const NETHER_ORES: &[(&str, i32)] = &[
+    ("c:ores/nether/coal", 5_000),
+    ("c:ores/nether/iron", 3_000),
+    ("c:ores/nether/gold", 500),
+    ("c:ores/nether/diamond", 50),
+    ("c:ores/nether/lapis", 250),
+    ("c:ores/nether/redstone", 200),
+    ("c:ores/nether/emerald", 30),
+    ("c:ores/quartz", 8_000),
+    ("c:ores/netherite_scrap", 30),
+    ("c:ores/nether/copper", 2_000),
+    ("c:ores/nether/tin", 1_800),
+    ("c:ores/nether/lead", 1_500),
+    ("c:ores/nether/silver", 1_000),
+    ("c:ores/nether/nickel", 100),
+    ("c:ores/nether/platinum", 20),
+    ("c:ores/firestone", 30),
+    ("c:ores/cobalt", 50),
+    ("c:ores/ardite", 50),
+];
+
+/// The dimension arm of one ore-spawn pass (`OreSpawnEffect.java:87-93`):
+/// the exact required base block and the family table for the level the
+/// spot stands in. The overworld arm requires `minecraft:stone` and
+/// reads [`OVERWORLD_ORES`]; the else arm — the nether, the only other
+/// type `appliesHere` (:154-157) admits — requires
+/// `minecraft:netherrack` and reads [`NETHER_ORES`].
+#[must_use]
+pub fn ore_branch(nether: bool) -> (&'static str, &'static [(&'static str, i32)]) {
+    if nether {
+        ("minecraft:netherrack", NETHER_ORES)
+    } else {
+        ("minecraft:stone", OVERWORLD_ORES)
+    }
+}
 
 /// What one ore-spawn pass derives from a spot (`OreSpawnEffect.calcValues`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4308,6 +4351,67 @@ mod tests {
         assert_eq!(weight("c:ores/emerald"), Some(30));
         assert_eq!(weight("c:ores/tin"), Some(1_800));
         assert_eq!(weight("c:ores/draconium"), Some(5));
+    }
+
+    #[test]
+    fn the_nether_ore_branch_is_netherrack_and_the_nether_table() {
+        // `OreSpawnEffect.update`'s else arm (`OreSpawnEffect.java:90-93`):
+        // not overworld-similar (and `appliesHere` :154-157 restricts to
+        // overworld/nether, so the else is exactly the nether) requires
+        // `Blocks.NETHERRACK` and reads `NETHER_ORES`; the overworld arm
+        // requires stone and reads `OVERWORLD_ORES`. `calcValues`
+        // (:48-60) runs before that choice, so the gate, cadence and
+        // drain are the same derivation in both dimensions — only the
+        // base block and the table switch.
+        assert_eq!(ore_branch(false).0, "minecraft:stone");
+        assert_eq!(ore_branch(true).0, "minecraft:netherrack");
+        assert_eq!(ore_branch(false).1, OVERWORLD_ORES);
+        assert_eq!(ore_branch(true).1, NETHER_ORES);
+        // The nether e2e tune shape (area 2,200,000, count 3) derives the
+        // same amount/dist through the shared `calcValues`.
+        assert_eq!(
+            ore_spawn(600_000, 2_200_000, 3),
+            Some(OreSpawn {
+                amount: 3,
+                dist: 14
+            })
+        );
+    }
+
+    #[test]
+    fn the_nether_ore_table_is_the_registrations_weights_in_order() {
+        // `ModRecipes.init` (`ModRecipes.java:46-95`): the `c:<name>` tag
+        // and weight per nether family, appended in this order
+        // (`ore()` :113-115 builds `c:` + name). Note quartz and
+        // netherite_scrap/firestone carry no `nether/` segment.
+        assert_eq!(NETHER_ORES.len(), 18);
+        assert_eq!(NETHER_ORES[0], ("c:ores/nether/coal", 5_000));
+        assert_eq!(NETHER_ORES[7], ("c:ores/quartz", 8_000));
+        let weight = |tag: &str| {
+            NETHER_ORES
+                .iter()
+                .find(|(name, _)| *name == tag)
+                .map(|(_, weight)| *weight)
+        };
+        assert_eq!(weight("c:ores/nether/iron"), Some(3_000));
+        assert_eq!(weight("c:ores/nether/gold"), Some(500));
+        assert_eq!(weight("c:ores/nether/diamond"), Some(50));
+        assert_eq!(weight("c:ores/nether/lapis"), Some(250));
+        assert_eq!(weight("c:ores/nether/redstone"), Some(200));
+        assert_eq!(weight("c:ores/nether/emerald"), Some(30));
+        assert_eq!(weight("c:ores/netherite_scrap"), Some(30));
+        assert_eq!(weight("c:ores/nether/copper"), Some(2_000));
+        assert_eq!(weight("c:ores/nether/tin"), Some(1_800));
+        assert_eq!(weight("c:ores/platinum"), None);
+        assert_eq!(weight("c:ores/nether/platinum"), Some(20));
+        assert_eq!(weight("c:ores/firestone"), Some(30));
+        assert_eq!(weight("c:ores/cobalt"), Some(50));
+        assert_eq!(weight("c:ores/ardite"), Some(50));
+        // The shared drain prices the likeliest nether family (quartz,
+        // 8000) at exactly 8,000 and the rarest carried vanilla one
+        // (emerald, 30) at 39,880.
+        assert_eq!(ore_drain(8_000), 8_000);
+        assert_eq!(ore_drain(30), 39_880);
     }
 
     #[test]

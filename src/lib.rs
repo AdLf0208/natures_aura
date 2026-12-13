@@ -48,8 +48,8 @@
 //! positive spot whose radius-30 area exceeds 2,000,000, the ore-spawn effect turns stone under
 //! an active ore_spawn powder into a weighted first member of the game's merged
 //! `c:ores` block tags, draining `(20000 - 2*weight) * 2` from the fullest spot in
-//! radius 30 of the ore (Overworld only in this slice; its nether branch
-//! is not ported); every 200 ticks the
+//! radius 30 of the ore — in the Nether the same pass requires netherrack
+//! and reads the `NETHER_ORES` families; every 200 ticks the
 //! balance effect moves a fiftieth of any spot of at least 100,000 aura into the deepest indebted
 //! spot in its radius, in every dimension, conserving the area's aura; and
 //! the spread effect moves 72% of any spot of at least 500,000 whose
@@ -88,19 +88,19 @@ use runtime::{
     DEFAULT_AURA, EXPLOSION_RADIUS, FLOWER_GENERATOR_TICKS, FlowerConsumed, GENERATE_RADIUS,
     GRASS_DIE_RADIUS, LEAVES_TAG, LEVEL_ADMINS, LOGS_TAG, MOSS_GENERATOR_AURA,
     MOSS_GENERATOR_TICKS, NETHER_DECAY_RADIUS, NYLIUM_TAG, OAK_GENERATOR_AURA,
-    ORE_SPAWN_DRAIN_RADIUS, ORE_SPAWN_RADIUS, OVERWORLD_ORES, OakQueue, PLANT_BOOST_COST,
-    PLANT_BOOST_DRAIN_RADIUS, PLANT_BOOST_RADIUS, POWDER_EFFECTS, PowderEntry, PowderStore,
-    REPLENISH_RADIUS, SMALL_FLOWERS_TAG, SPREAD_AREA_RADIUS, SPREAD_MAX_INSTALLMENTS,
-    SPREAD_TARGET_RADIUS, altar_complete, altar_parts, altar_recipe, anger, anger_target_player,
-    animal, animal_due, balance_amount, balance_due, balance_radius, balance_search_radius,
-    breathless, breathless_due, breathless_should_tick, cache_pick, cache_recharge, cache_store,
-    can_generate, explosion, explosion_due, explosion_target, flower_diminished, flower_targets,
-    grass_die, grass_die_replacement, grass_die_targets, hatch_ready, is_neutral_mob,
-    is_sapling_block, may_inspect, moss_targets, nether_decay, nether_decay_replacement,
-    nether_decay_targets, oak_generator_search, oak_replacement, ore_drain, ore_pick, ore_roll,
-    ore_spawn, ore_spawn_due, ore_targets, plant_boost, plant_boost_exempt, plant_boost_targets,
-    pos_as_long, pos_of_long, recipe_at, replenish_pick, spread_choice, spread_fizzles,
-    spread_gate, spread_installment, spread_offsets, spread_origin_for, transfer_is_complete,
+    ORE_SPAWN_DRAIN_RADIUS, ORE_SPAWN_RADIUS, OakQueue, PLANT_BOOST_COST, PLANT_BOOST_DRAIN_RADIUS,
+    PLANT_BOOST_RADIUS, POWDER_EFFECTS, PowderEntry, PowderStore, REPLENISH_RADIUS,
+    SMALL_FLOWERS_TAG, SPREAD_AREA_RADIUS, SPREAD_MAX_INSTALLMENTS, SPREAD_TARGET_RADIUS,
+    altar_complete, altar_parts, altar_recipe, anger, anger_target_player, animal, animal_due,
+    balance_amount, balance_due, balance_radius, balance_search_radius, breathless, breathless_due,
+    breathless_should_tick, cache_pick, cache_recharge, cache_store, can_generate, explosion,
+    explosion_due, explosion_target, flower_diminished, flower_targets, grass_die,
+    grass_die_replacement, grass_die_targets, hatch_ready, is_neutral_mob, is_sapling_block,
+    may_inspect, moss_targets, nether_decay, nether_decay_replacement, nether_decay_targets,
+    oak_generator_search, oak_replacement, ore_branch, ore_drain, ore_pick, ore_roll, ore_spawn,
+    ore_spawn_due, ore_targets, plant_boost, plant_boost_exempt, plant_boost_targets, pos_as_long,
+    pos_of_long, recipe_at, replenish_pick, spread_choice, spread_fizzles, spread_gate,
+    spread_installment, spread_offsets, spread_origin_for, transfer_is_complete,
 };
 
 /// The aura bloom (`BlockAuraBloom("aura_bloom", …)`).
@@ -1330,11 +1330,11 @@ fn effects_second(
                         if animal_due_now {
                             animal_hatch_at(host, level, pos, amount);
                         }
-                        // `OreSpawnEffect.appliesHere`: overworld (its
-                        // nether branch is not ported in this slice);
+                        // `OreSpawnEffect.appliesHere`: overworld or
+                        // nether (the else arm is exactly the nether);
                         // registered tenth, after animal.
-                        if ore_due_now && in_overworld {
-                            ore_spawn_at(host, level, pos, amount, tick);
+                        if ore_due_now && (in_overworld || in_nether) {
+                            ore_spawn_at(host, level, pos, amount, tick, in_nether);
                         }
                         if in_nether {
                             nether_decay_at(host, level, pos, amount);
@@ -1828,19 +1828,27 @@ fn animal_hatch_at(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], am
 }
 
 /// One spot's ore-spawn pass (`OreSpawnEffect.update`), due every 40
-/// ticks in the Overworld. The threshold, the weighted family table, the
-/// drain formula and the target scatter live in [`runtime`]; this
-/// function reads the installed game's merged `c:ores/*` tags through
-/// the pin's tag service (the artefact's
-/// `BuiltInRegistries.BLOCK.getTag` loop), converts the first found
-/// stone under an active ore_spawn powder to the picked family's first
-/// member, and drains by the family's weight from the fullest spot in
-/// radius 30. Deviations, recorded: the deterministic scatter and roll
-/// (runtime), the placement state is the block's default (upstream's
-/// fake-player context chooses the same for ores), the
-/// `SPAWN_EXCEPTIONS` config set is empty without a config surface, and
-/// the nether branch is not ported in this slice.
-fn ore_spawn_at(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], amount: i32, tick: i64) {
+/// ticks in the Overworld and the Nether. The threshold, the weighted
+/// family tables, the dimension arm, the drain formula and the target
+/// scatter live in [`runtime`]; this function reads the installed
+/// game's merged `c:ores/*` tags through the pin's tag service (the
+/// artefact's `BuiltInRegistries.BLOCK.getTag` loop), converts the
+/// first found base block (stone in the Overworld, netherrack in the
+/// Nether) under an active ore_spawn powder to the picked family's
+/// first member, and drains by the family's weight from the fullest
+/// spot in radius 30. Deviations, recorded: the deterministic scatter
+/// and roll (runtime), the placement state is the block's default
+/// (upstream's fake-player context chooses the same for ores), and the
+/// `SPAWN_EXCEPTIONS` config set is empty without a config surface.
+fn ore_spawn_at(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: [i32; 3],
+    amount: i32,
+    tick: i64,
+    nether: bool,
+) {
+    let (required_block, table) = ore_branch(nether);
     let (sum, count) = area_spots(host, pos, ORE_SPAWN_RADIUS);
     let area = DEFAULT_AURA.saturating_add(sum);
     let Some(params) = ore_spawn(amount, area, count as i32) else {
@@ -1857,7 +1865,7 @@ fn ore_spawn_at(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], amoun
     // non-air member in the tag's vanilla order (upstream iterates the
     // holders and places the first usable one).
     let mut entries: Vec<(&str, i32, String)> = Vec::new();
-    for &(tag, weight) in OVERWORLD_ORES {
+    for &(tag, weight) in table {
         let Ok(id) = Identifier::parse(tag) else {
             continue;
         };
@@ -1900,7 +1908,7 @@ fn ore_spawn_at(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], amoun
         let Some(block_key) = level.block(host, target) else {
             continue;
         };
-        if block_key.id(&*host) != "minecraft:stone" {
+        if block_key.id(&*host) != required_block {
             continue;
         }
         let Some(state) = host.block_state_id(target_block) else {
