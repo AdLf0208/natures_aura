@@ -212,11 +212,12 @@ the spot list, the altar's container, the slot's item).
   inhibition; retrieval by hitting the carrier is
   `blocked(no-player-attack-targeting-for-general-entities)` at this pin —
   see `notes.md`'s powder section and `powder-derivation.log`). The animal
-  effect itself remains unimplemented: its hatch branch's powder gate is
-  now satisfiable (spawn surfaces `spawn_mob` + `set_baby` at exactly age
-  -24,000 are present), and its breed write stays
-  `blocked(no-set-in-love-handle)` — see `notes.md`'s animal section and
-  `animal-derivation.log`).
+  effect's hatch branch landed in 0.2.21 (every 200 ticks at a positive
+  spot whose radius-30 area reaches 1,500,000, an egg past half its
+  lifespan under an active animal powder hatches into a baby chicken,
+  exactly 2,000 drained from the highest spot in radius 35; breed write
+  stays `blocked(no-set-in-love-handle)` — see `notes.md`'s animal-hatch
+  section and `animalhatch-derivation.log`).
   The nether-grass effect remains a later slice.
 - **The other natural sources** (oak/moss/flower/potion/firework/chorus/animal
   generators), the **aura detector/timer**, the **aura containers for items**

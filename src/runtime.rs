@@ -888,6 +888,106 @@ impl PowderStore {
 }
 
 // ---------------------------------------------------------------------------
+// Drain-spot passive effect: animal, hatch branch (`AnimalEffect`)
+// ---------------------------------------------------------------------------
+
+/// The radius the animal effect measures the area over
+/// (`getAuraAndSpotAmountInArea(level, pos, 30)`).
+pub const ANIMAL_RADIUS: i32 = 30;
+
+/// The least signed radius-30 area aura the effect fires at
+/// (`aura < 1500000` returns).
+pub const ANIMAL_MIN_AREA: i32 = 1_500_000;
+
+/// How often the effect fires (`level.getGameTime() % 200 != 0` returns).
+/// The port's effects driver is a running-tick counter, so the period is
+/// the same 200 ticks at an arbitrary phase (balance precedent).
+pub const ANIMAL_TICKS: i64 = 200;
+
+/// The cap on the inflated-box reach (`Mth.clamp(|aura| / 150000, 5, 35)`).
+pub const ANIMAL_MAX_DIST: i32 = 35;
+
+/// What one hatched egg drains from the fullest spot in radius 35 of the
+/// item (`drainAura(closestSpot, 2000)`).
+pub const ANIMAL_HATCH_COST: i32 = 2_000;
+
+/// The radius the hatch drain searches for its spot
+/// (`getHighestSpot(level, item.blockPosition(), 35, pos)`).
+pub const ANIMAL_DRAIN_RADIUS: i32 = 35;
+
+/// The animal count at which the whole update returns
+/// (`ModConfig.maxAnimalsAroundPowder`, default 200).
+pub const ANIMAL_MAX_ANIMALS: usize = 200;
+
+/// A vanilla item entity's lifespan in ticks (`ItemEntity.lifespan`):
+/// upstream's hatch gate is half of the ITEM's lifespan, and the pin
+/// despawns item entities at 6000, so no shipped item entity carries
+/// another lifespan to read.
+pub const EGG_ITEM_LIFESPAN: i32 = 6_000;
+
+/// The age a freshly hatched chicken starts at (`chicken.setAge(-24000)`):
+/// the pin's `set_baby(true)` sets exactly this for a chicken
+/// (`baby_start_age`, pin `mobs/finalize.rs`).
+pub const CHICKEN_BABY_AGE: i32 = -24_000;
+
+/// What one animal pass derives from a spot (`AnimalEffect.calcValues`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Animal {
+    /// The amount the spot's block box is inflated by on every side (`dist`).
+    pub dist: i32,
+    /// The breed branch's chance (`min(50, ceil(|aura| / 500000 / count))`):
+    /// computed for fidelity; the breed branch itself is
+    /// `blocked(no-set-in-love-handle)` and does not consume it yet.
+    pub chance: i32,
+}
+
+/// Whether an animal hatch pass fires, and with what reach and chance.
+///
+/// Upstream fires only at a *strictly positive* spot whose signed
+/// radius-30 area aura reaches 1,500,000. `chance =
+/// min(50, ceil(|aura| / 500000 / spotCount))` (the float ceil becomes
+/// exact integer ceil-division in i64, the spread precedent) and `dist =
+/// clamp(|aura| / 150000, 5, 35)` (Java integer division). A spot count of
+/// 0 cannot occur for a spot that exists; the guard keeps the division
+/// total at the port's widths.
+#[must_use]
+pub fn animal(spot: i32, area_aura: i32, spot_count: i32) -> Option<Animal> {
+    if spot <= 0 || spot_count <= 0 || area_aura < ANIMAL_MIN_AREA {
+        return None;
+    }
+    let magnitude = i64::from(area_aura.unsigned_abs());
+    let denominator = 500_000_i64 * i64::from(spot_count);
+    let chance = ((magnitude + denominator - 1) / denominator).min(50);
+    if chance <= 0 {
+        return None;
+    }
+    let dist = (magnitude / 150_000).clamp(5, i64::from(ANIMAL_MAX_DIST));
+    Some(Animal {
+        dist: dist as i32,
+        chance: chance as i32,
+    })
+}
+
+/// Whether the animal pass is due on this tick (`gameTime % 200 == 0`).
+#[must_use]
+pub fn animal_due(tick: i64) -> bool {
+    tick % ANIMAL_TICKS == 0
+}
+
+/// Whether an item entity's stack is an egg past half its lifespan, ready
+/// to hatch (`stack.getItem() instanceof EggItem` and
+/// `item.getAge() >= item.lifespan / 2`).
+///
+/// The pin exposes no `EggItem` class test, so the port matches the
+/// vanilla egg id (the anger species-set precedent); modded `EggItem`
+/// subclasses are missed. Turtle and sniffer eggs are blocks upstream,
+/// never thrown-egg items.
+#[must_use]
+pub fn hatch_ready(item_id: &str, age: i32) -> bool {
+    item_id == "minecraft:egg" && age >= EGG_ITEM_LIFESPAN / 2
+}
+
+// ---------------------------------------------------------------------------
 // Drain-spot passive effect: nether decay (`NetherDecayEffect`)
 // ---------------------------------------------------------------------------
 
@@ -3843,5 +3943,86 @@ mod tests {
             ]
         );
         assert_eq!(POWDER_CANDIDATE_RANGE, 64.0);
+    }
+
+    #[test]
+    fn animal_hatch_gate_fires_only_at_a_positive_spot_over_the_radius_30_floor() {
+        // `AnimalEffect.calcValues`: spot <= 0 refuses (strictly positive,
+        // unlike the >= floors of the other positive effects); the signed
+        // radius-30 area must reach 1,500,000 (equality passes).
+        // Phase Z tune: a lone 600,000 spot -> area 1,600,000, count 1,
+        // dist = clamp(1600000/150000, 5, 35) = 10.
+        assert_eq!(
+            animal(600_000, 1_600_000, 1),
+            Some(Animal {
+                dist: 10,
+                chance: 4
+            })
+        );
+        assert_eq!(animal(0, 1_600_000, 1), None);
+        assert_eq!(animal(-1, 1_600_000, 1), None);
+        assert_eq!(animal(600_000, 1_499_999, 1), None);
+        assert_eq!(animal(600_000, -2_000_000, 1), None);
+        // At exactly the floor: dist = 1500000/150000 = 10 pre-clamp,
+        // chance = ceil(1500000/500000/1) = 3.
+        assert_eq!(
+            animal(1, 1_500_000, 1),
+            Some(Animal {
+                dist: 10,
+                chance: 3
+            })
+        );
+        // The dist cap: area 10,500,000 -> 70 pre-clamp, capped at 35;
+        // chance = ceil(10500000/500000) = 21.
+        assert_eq!(
+            animal(600_000, 10_500_000, 1),
+            Some(Animal {
+                dist: 35,
+                chance: 21
+            })
+        );
+        // The chance cap and the count dilution:
+        // ceil(30000000/500000/1) = 60 -> capped 50.
+        assert_eq!(animal(600_000, 30_000_000, 1).map(|a| a.chance), Some(50));
+        // ceil(1500000/500000/4) = ceil(0.75) = 1.
+        assert_eq!(animal(600_000, 1_500_000, 4).map(|a| a.chance), Some(1));
+        assert_eq!(animal(600_000, 1_600_000, 0), None);
+        assert_eq!(ANIMAL_RADIUS, 30);
+        assert_eq!(ANIMAL_MIN_AREA, 1_500_000);
+        assert_eq!(ANIMAL_MAX_DIST, 35);
+    }
+
+    #[test]
+    fn animal_hatch_is_due_every_200_ticks_and_costs_what_the_artefact_costs() {
+        // `update`: gameTime % 200 gate; the hatch drains exactly 2000 from
+        // the highest spot in radius 35 of the item; at/over 200 animals in
+        // the box the whole update returns; a chicken hatched by
+        // setAge(-24000) starts its life at exactly -24000.
+        assert!(animal_due(200));
+        assert!(animal_due(400));
+        assert!(!animal_due(199));
+        assert!(!animal_due(201));
+        assert!(!animal_due(20));
+        assert_eq!(ANIMAL_TICKS, 200);
+        assert_eq!(ANIMAL_HATCH_COST, 2_000);
+        assert_eq!(ANIMAL_DRAIN_RADIUS, 35);
+        assert_eq!(ANIMAL_MAX_ANIMALS, 200);
+        assert_eq!(CHICKEN_BABY_AGE, -24_000);
+    }
+
+    #[test]
+    fn only_an_egg_past_half_its_lifespan_hatches() {
+        // `item.getAge() < item.lifespan / 2` refuses; vanilla lifespan is
+        // 6000 and the pin despawns item entities at 6000, so the gate is
+        // age >= 3000 on the vanilla egg id (the EggItem class test has no
+        // pin handle; matched by id, anger/oak precedent).
+        assert!(hatch_ready("minecraft:egg", 3_000));
+        assert!(hatch_ready("minecraft:egg", 5_999));
+        assert!(!hatch_ready("minecraft:egg", 2_999));
+        assert!(!hatch_ready("minecraft:egg", 0));
+        assert!(!hatch_ready("minecraft:stone", 5_999));
+        assert!(!hatch_ready("minecraft:turtle_egg", 5_999));
+        assert_eq!(EGG_ITEM_LIFESPAN, 6_000);
+        assert_eq!(EGG_ITEM_LIFESPAN / 2, 3_000);
     }
 }

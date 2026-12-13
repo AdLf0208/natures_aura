@@ -13,7 +13,7 @@
 # until the maintainer approves publishing (ARCHITECTURE.md §8).
 id = "naturesaura"
 name = "Nature's Aura"
-version = "0.2.20"
+version = "0.2.21"
 description = """A port of Nature's Aura for Horizon: the chunk aura store (1,000,000 at the base plus
 its drain spots), the aura bloom that fills 150,000 aura once when it appears, and the nature's
 altar — its 9x4x9 multiblock, its 500,000-aura container, 300 aura a tick pulled from the area it
@@ -56,7 +56,10 @@ ceil(area/250/spotCount) aura into the aura cache of every player in the spot's 
 (reach capped at 15), draining the same from the spot. An effect powder stack (its effect
 in the naturesaura:effect_powder_data component, its count as the range) placed on a block
 leaves an inhibitor entity above it that inhibits plant boost and cache recharge within its
-range for as long as it stands; hitting the inhibitor retrieves the exact stack. The other
+range for as long as it stands; hitting the inhibitor retrieves the exact stack. Every 200
+ticks, at a positive spot whose radius-30 area reaches 1,500,000 aura, an egg item entity past
+half its lifespan under an active animal powder hatches into a baby chicken, draining exactly
+2,000 aura from the fullest spot in radius 35 of the egg. The other
 blocks and items, 31 catalyst recipes, the RF converter and the client aura overlay are not
 ported yet."""
 authors = ["Ellpeck", "AdLf0208"]

@@ -4287,3 +4287,241 @@ Skills: superpowers/using-superpowers,writing-plans,test-driven-development,syst
   without the powder (or 100 blocks east at spot 0) the egg stays.
   `SELFTEST=effect-animal` inverts the hatch assertion to `EXIT:1`;
   phases A-Y stay green in the same run.
+
+## Slice — the animal effect's hatch branch (0.2.21, 2026-12-13)
+
+**Version 0.2.21.** Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** / mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, for 26.3. This slice carries the
+hatch branch of `AnimalEffect` on the powder system 0.2.20 landed: an aged
+egg under an active animal powder hatches into a baby chicken. It was not
+published by this job (0.2.20 was just published on PR #2063); the
+orchestrator appends it to the retained open PR for this id (publisher
+resolves it).
+
+### Gate first (evidence: `animalhatch-derivation.log`, `animalhatch-probe.log`, `animalhatch-probe2.log`)
+
+`AnimalEffect.java` re-read in full at tag `41.10`
+(`70b93d37037f3559312834f0f42e824431090b64`) before any code: `calcValues`
+(:35-48, strictly positive spot, signed radius-30 area at least 1,500,000,
+`chance = min(50, ceil(|area|/500000/count))`, `dist = clamp(|area|/150000,
+5, 35)`, box `AABB(pos).inflate(dist)`); the 200-tick cadence and the
+200-animal cap before both branches (:68-75); the hatch branch (:77-104,
+powder gate at the item's block position :81-82, `EggItem` :85, age at
+least half the item's lifespan :87, consume/shrink :90-95,
+`setAge(-24000)` chicken at the item :97-100, exactly 2,000 drained from
+the highest spot in radius 35 of the item :102-103). Per-part pin verdicts
+at `11cd443`, fresh greps in the derivation log: every hatch part is
+**present** — the powder gate on the landed 0.2.20 store
+(`powder_active_at`, enabling polarity), the egg scan/age/shrink through
+`Host::item_entity` + `ItemEntityRef::stack/age/set_stack` + `discard`,
+`LevelRef::spawn_mob` + `MobRef::set_baby(true)` (the pin sets a chicken's
+age to exactly `baby_start_age` = -24,000, `mobs/finalize.rs:1093-1099`),
+the radius-35 highest-spot drain, and `entity_type_is_animal` for the
+200 cap. No part is `blocked(<symbol>)` for the hatch branch. The breed
+branch stays `blocked(no-set-in-love-handle)`, ore spawn stays
+`blocked(no-carried-naturesaura-ore)`, and retrieval stays
+`blocked(no-player-attack-targeting-for-general-entities)` — none
+attempted, as ordered.
+
+Two probes against the existing 0.2.20 game settled the harness before
+phase Z was written: a summoned egg keeps the Age from its summon NBT
+(`{Item:{id:"minecraft:egg",count:3},Age:3000}` reads back `3008s` — Age
+is a short on item entities), while a plain egg summoned at the player's
+own cell vanishes (the creative player picks it up instantly); and a
+chicken summoned at `Age:-24000` reads `-23995` two ticks later — ageing
+is +1/tick, so the exact spawn age is unreachable by any later readback,
+and phase Z asserts the just-hatched band (below).
+
+### Red, then green
+
+Red (tests only, `animalhatch-red.log`, forwarded slot exit 101): `animal`,
+`Animal`, `animal_due`, `hatch_ready` and the constants did not exist
+(34 errors). Green: **83 passed** (80 before + the gate with its
+600,000/1,600,000 tune (dist 10, chance 4), both area boundaries, the dist
+and chance caps and count dilution, the strict-positive spot refusal, the
+200-tick due gate and costs, and the egg-age rule against the 6,000
+lifespan), `animalhatch-lint.log` (one forwarded lease: fmt, clippy, test;
+first attempt exit 1 on fmt reflows and one clippy identity-op in the new
+tests, fixed by hand, then exit 0).
+
+### The change and its deviations
+
+- `src/runtime.rs`: `animal`, `Animal`, `animal_due`, `hatch_ready`, and
+  the constants (`ANIMAL_RADIUS = 30`, `ANIMAL_MIN_AREA = 1_500_000`,
+  `ANIMAL_TICKS = 200`, `ANIMAL_MAX_DIST = 35`, `ANIMAL_HATCH_COST =
+  2_000`, `ANIMAL_DRAIN_RADIUS = 35`, `ANIMAL_MAX_ANIMALS = 200`,
+  `EGG_ITEM_LIFESPAN = 6_000`, `CHICKEN_BABY_AGE = -24_000`). The chance
+  is computed exactly as upstream's `calcValues` derives it (integer
+  ceil-division, the spread precedent) though only the blocked breed
+  branch consumes it.
+- `src/lib.rs`: `animal_hatch_at` after cache-recharge in
+  `effects_second` (registration order, riding its own 200-tick due
+  flag): the inflated-box scan, the 200-animal cap before any hatch, the
+  per-item powder/egg/age checks in upstream's order, consume one egg
+  (`discard` at count 1, `set_stack` shrink above), `spawn_mob` chicken +
+  `set_baby(true)`, and exactly 2,000 drained from `highest_spot(item,
+  35)` defaulting to the effect spot. Deviations, recorded: the
+  `EggItem` class test matches the vanilla `minecraft:egg` id (no pin
+  class handle; modded subclasses missed, anger/oak precedent); the
+  lifespan is the constant 6,000 the pin despawns at (no lifespan
+  handle); `spawn_mob` finalizes the chicken where upstream's
+  `addFreshEntity` does not (animal derivation, vanilla-trivial for a
+  chicken); the 200-tick gate rides the running-tick counter (period
+  identical, phase arbitrary); the `animalEffect` config gate and the
+  `isActiveHere` visualisation are not ported.
+- Version bumped 0.2.20 to 0.2.21 in `horizon-mod.toml` and `Cargo.toml`,
+  with the description gaining the hatch sentences. No content file
+  changed (the powder item and component are 0.2.20's).
+
+### In-game proof (phase Z, one run with A-Y)
+
+A lone 600,000 spot at (2680, 200, 40) (radius-30 area 1,600,000, count 1,
+dist 10), its control cell 100 blocks east at spot 0. The west egg is
+summoned at Age 3000 with count 2, the east at Age 3000 with count 1.
+Geometry keeps every other effect off the read: spread refuses the lone
+spot (radius-25 deviation 600,000), balance finds no debt within radius
+80, cache-recharge cannot store (the player holds no aura cache in this
+phase), and plant boost never charges the bloom under the egg.
+
+```
+  summoned egg Age 3017 (>= 3000, half the 6000 lifespan the pin despawns at)
+  data get entity item Item at 2680: {count: 2, id: "minecraft:egg"}
+  data get entity item Item at 2680: {count: 2, id: "minecraft:egg"}   (after a powder-free 200-tick boundary)
+  data get entity chicken Age: {"chat":["No entity was found"],"ok":true}
+  no chicken without the powder (parsed)
+  Aura spot at 2680, 200, 40: 600000
+  held powder: effect_powder_data animal, count 30 (parsed)
+  poll 1: chicken Age -23996
+  ctl entities baby chickens near the player: 1
+  Aura spot at 2680, 200, 40: 598000
+  Nature's Aura at 2680, 200, 40 (radius 30): area=1598000 base=1000000 spots=598000 count=1
+  data get entity item Item at 2680: {count: 1, id: "minecraft:egg"}
+```
+
+The chicken's first parsed Age is **-23996** at poll 1 (the selftest leg
+read -23995): spawned at exactly -24,000 by the pin's `set_baby` and aged
+4-5 ticks before the first readback could land, per the probe. Phase Z
+asserts that just-hatched band [-24000, -23900] plus `baby:true` in
+`ctl entities` — the breathless duration-band precedent, stated plainly
+rather than claiming an exact -24,000 parse no readback can produce.
+The egg fell exactly 2 -> 1, the spot exactly 600,000 -> 598,000 and the
+radius-30 area 1,600,000 -> 1,598,000 (exactly 2,000, the highest spot in
+radius 35 being the rich spot itself), the control egg kept its 1 at
+spot 0, and the spot held 598,000 after the remaining egg was removed.
+Fail-capable legs: `SELFTEST=effect-animal` inverts the hatched-age
+assertion — `FAIL: the hatched chicken age (selftest: must fail) is
+-23995, expected 0` + `EXIT:1` (`animalhatch-e2e-selftest-animal.log`);
+`CONTROL=1` shows the unmodded game refusing `/naturesaura aura`
+(`Unknown or incomplete command`) and `naturesaura:aura_bloom` (`Unknown
+block type`), then phases A-Z pass modded in the same log + `EXIT:0`.
+Phases A-Y stayed green in the same default run. No screenshot claimed:
+the leg is `--offscreen` and asserts parsed readbacks (Age, counts,
+spot, area, baby flag).
+
+Harness defects measured and fixed without touching any asserted value:
+the first default run failed phase Z's own stack parse (the JSON reply
+escapes the egg id, so the quoted match never fired — the reply line is
+in `animalhatch-e2e-default.log`'s first attempt, superseded by the
+green rerun); the second run exhausted phase V's 80 polls (the inside
+wolf's AI wander carried it out of the 25-block player reach — the same
+binary set it at poll 13 in the first run), so phase V now re-centres the
+inside wolf on its cell each poll cycle (setup only, the anger slice's
+poll precedent extended). The remaining egg is killed after the hatch
+reads so no second 200-boundary can land inside the stability read.
+
+### Ladder (forwarded first per step; fits passed forwarded this slice)
+
+Every cargo step ran forwarded with `BUILD_LOCAL` unset and passed —
+including `fits` (`11cd443  made for` on the remote runner this time, so
+the scoped local pair the powder slice needed was not used). The e2e legs
+ran forwarded-first and stayed **local leased** (`--step e2e`; the script
+names absolute local paths and launches `--offscreen`, so the runner kept
+it on this box and said so; the probe's first forwarded attempt exited
+127 on the relative script path, the animal slice's recorded trap). Job
+`animalhatch-na`.
+
+| Check | Result |
+|---|---|
+| `cargo test --offline` (red) | exit 101, 34 errors: the animal API did not exist (`animalhatch-red.log`) |
+| `cargo fmt --check` + clippy + test (green) | exit 0, **83 passed** (`animalhatch-lint.log`) |
+| Package twice (`rm -f Cargo.lock && cargo horizon-mod build` x2 in one lease) | `cmp`-identical, exit 0 (`animalhatch-build.log`) |
+| `cargo horizon-mod check naturesaura.hmod` (forwarded) | `naturesaura 0.2.21 (native-mod, format native-1/11cd4438f.../e59da90..., for 26.3)`, 134592 bytes, sha256 `fe3f5d9c75b24b4bd222ba413fe317bfa5274aa82d0f81f7783aa8366819cadc`, exit 0 |
+| `cargo horizon-mod fits naturesaura.hmod --build 11cd443` (forwarded) | **`11cd443  made for`**, exit 0 (`animalhatch-check-fits-forwarded.log`) |
+| `verify-sdk-package.py naturesaura` | **1/1**, including package matches the tree (`animalhatch-verify-package.log`) |
+| `data_shape.py` on tree and package | 13 recipe/loot files in the 26.3 dialect, exit 0 (`animalhatch-data-shape.log`) |
+| Game build | `Compiling naturesaura (1 of 1)`, tag `native-11cd443-67125803377e` (`animalhatch-launcher-build.log`) |
+| E2e default | phases A-Z, `PASS:` + `EXIT:0` (`animalhatch-e2e-default.log`, canonical `e2e-launcher.log`) |
+| Can fail | `SELFTEST=effect-animal` -> `FAIL: the hatched chicken age (selftest: must fail) is -23995, expected 0` + `EXIT:1` |
+| Control | `CONTROL=1` -> unmodded game refuses `/naturesaura` and `naturesaura:aura_bloom`, then all phases pass modded in the same log, `EXIT:0` |
+
+Evidence trap handled (standing, observed again this slice): the
+canonical `sdk-test.log` still held a stale 26-test run; the canonical
+`sdk-test.log`/`sdk-clippy.log`/`sdk-fmt.log` were restored from the
+sections of `animalhatch-lint.log` and `sdk-check-fits.log` from
+`animalhatch-check-fits-forwarded.log` after the last forwarded run, and
+`verify-sdk-package.py` re-read 83 passed from the restored log;
+canonical e2e logs in `naturesaura-e2e/` were copied from the slice's
+`animalhatch-e2e-*.log` after the last leg (both `--strict` gates below
+read them directly).
+
+### Coverage moved by this slice
+
+| Family | In 0.2.21 | Status | Proof |
+|---|---|---|---|
+| animal effect — hatch branch (`AnimalEffect.update` egg branch) | positive-spot/radius-30 gate, 200-tick cadence, 200-animal cap, inflated-box item scan, powder-at-the-item enable, egg id + half-lifespan age gate, consume/shrink, baby chicken spawn, exactly 2,000 from the highest spot in radius 35, every dimension | **tested** | 3 unit tests; phase Z (Age 3017 parsed, count 2 unhatched through a powder-free boundary at spot 600,000, then held powder parsed, chicken -23996 at poll 1 with baby:true, egg 2 -> 1, spot 600,000 -> 598,000, area30 1,600,000 -> 1,598,000, control egg kept 1 at spot 0); `SELFTEST=effect-animal` inverts the age |
+| animal effect — breed branch | — | **blocked(no-set-in-love-handle)** | unchanged from the animal audit; not attempted |
+| ore-spawn effect | — | **blocked(no-carried-naturesaura-ore)** | unchanged; not attempted (its powder gate is now satisfiable, see Next slice) |
+| retrieval by hitting the inhibitor | implemented in 0.2.20 | **blocked(no-player-attack-targeting-for-general-entities)** | unchanged; not retried |
+| everything from slices 1-5 and the leaf-tag, moss, flower, oak, plant-boost, nether-decay, balance, spread, breathless, explosion, anger, replenishing, cache-recharge and powder slices | unchanged code paths (plus the new hatch pass in registration order and the phase-V poll hardening) | **tested (unchanged)** | phases A-Y green in the same default run; 83 unit tests green |
+| standing blocks | — | **blocked(no-public-fire-helper)** / **blocked(no-faithful-bush-target-set)** / **blocked(no-carried-\*)** / **blocked(no-living-heal-effect-read)** / **blocked(no-neutralmob-class-test)** / **blocked(no-carried-naturesaura:aura_trove)** | unchanged |
+
+### Delivery (0.2.21)
+
+`ports/naturesaura/naturesaura.hmod`: **134,592 B**, SHA-256
+`fe3f5d9c75b24b4bd222ba413fe317bfa5274aa82d0f81f7783aa8366819cadc`, 121
+entries, no packed `Cargo.lock`. Changelog for the PR append: every 200
+ticks, at a positive drain spot whose radius-30 area reaches 1,500,000
+aura (box reach clamped 5-35 blocks), an egg item entity past half its
+6,000-tick lifespan under an active animal powder now hatches into a
+baby chicken — spawned at exactly age -24,000 through the pin's baby
+write — consuming one egg and draining exactly 2,000 aura from the
+fullest spot in radius 35 of the egg, while the same egg without the
+powder stays. The breed branch stays blocked on the missing love write.
+Proven in game in phase Z (egg Age 3017 and count 2 through a
+powder-free boundary at spot 600,000; under the powder a chicken at
+parsed Age -23996 on the first poll with baby:true in ctl entities, egg
+2 -> 1, spot 600,000 -> 598,000, control egg east keeping its 1), with a
+`SELFTEST=effect-animal` inversion.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
+
+## Next slice
+
+- **Family:** the **ore-spawn drain-spot effect** (`chunk/effect/
+  OreSpawnEffect`), re-gated: slice 5 measured it
+  `blocked(no-carried-naturesaura-ore)` when the port carried neither an
+  ore block nor the `ore_spawn` powder — the powder landed in 0.2.20
+  (its gate is satisfiable here), so the remaining question is the
+  outcome: slice 5 read the outcome as a member of the
+  `OVERWORLD_ORES`/`NETHER_ORES` block tags over a stone/netherrack base
+  at a positive spot whose radius-30 area exceeds 2,000,000, every 40
+  ticks. Re-read `OreSpawnEffect`, `WeightedOre` and the two tag
+  definitions at tag `41.10` first and measure at `11cd443` whether the
+  tag-member outcome is faithfully expressible (runtime tag read +
+  deterministic pick, the landed precedents) or truly needs a carried
+  ore id; absent a part it stays `blocked(<symbol>)` per part. The breed
+  branch stays `blocked(no-set-in-love-handle)`; retrieval stays
+  `blocked(no-player-attack-targeting-for-general-entities)`.
+- **Why it fits:** `deep`-tier logic on owned infrastructure — the
+  40-tick driver shape beside explosion, the powder store's enabling
+  polarity this slice proved for animal, and the block-write helpers
+  every effect uses; no new machine, renderer or API expected.
+- **In-game assertion:** at a rich spot tuned so its radius-30 area
+  exceeds 2,000,000 (parsed via `/naturesaura aura … 30`) with an active
+  ore_spawn powder over a stone block in its box, tick past one 40-tick
+  boundary and assert via `ctl block` that the stone became a parsed
+  member of the artefact's ore tag set, while the same stone without
+  the powder (and a stone 100 blocks east at spot 0) stays stone;
+  `/naturesaura spot`/`aura` prove the threshold crossing.
+  `SELFTEST=effect-ore` inverts the spawned-ore assertion to `EXIT:1`;
+  phases A-Z stay green in the same run.

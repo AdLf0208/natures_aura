@@ -137,6 +137,19 @@
 #       general entities); the swing's no-op is asserted in game.
 #       SELFTEST=effect-powder inverts the powdered sapling's assertion
 #       and must FAIL.
+#  Z    the animal effect's hatch branch: at a lone 600,000 spot (radius-30
+#       area 1,600,000, dist 10) an egg item entity summoned at Age 3000
+#       (half the 6000 lifespan) stays unhatched with its count intact
+#       through a 200-tick boundary with no powder over it; once an animal
+#       powder (count 30) stands over it, the next 200-tick boundary
+#       hatches a baby chicken at its cell (spawned at exactly age
+#       -24,000; the first tight poll reads it in the just-hatched band
+#       [-24000, -23900] plus ctl entities baby:true), the egg count falls
+#       by exactly one (2 -> 1) and exactly 2,000 drains from the spot
+#       (600,000 -> 598,000, radius-30 area 1,600,000 -> 1,598,000), while
+#       the aged egg 100 blocks east at spot 0 stays.
+#       SELFTEST=effect-animal inverts the hatched-age assertion and
+#       must FAIL.
 #
 # The game is a launcher-built client that carries the flat `.hmod` (the SDK
 # format, 2026-11-18): no `--dev-mod`, because `assets/` and `data/` travel in
@@ -401,6 +414,23 @@ PDZ=40
 PDCX=$((PDX + 100))
 POWDER_COUNT=30
 POWDER_MAX_POLLS=40
+# The animal-hatch patch (phase Z): a lone 600,000 spot 200 blocks east of
+# the powder patch (outside every earlier radius: balance's 80, the hatch
+# drain's 35, the area-30 read), control cell 100 blocks east at spot 0.
+# Four blooms tune it; the radius-30 area is 1,600,000 (count 1), so
+# dist = clamp(1600000/150000, 5, 35) = 10. Spread refuses it (radius-25
+# deviation 600,000 < 1,000,000); balance finds no debt within radius 80.
+ZX=2680
+ZY=200
+ZZ=40
+ZCX=$((ZX + 100))
+ANIMAL_SPOT=600000
+ANIMAL_AREA30=1600000
+ANIMAL_HATCH_COST=2000
+ANIMAL_SPOT_AFTER=$((ANIMAL_SPOT - ANIMAL_HATCH_COST))
+ANIMAL_AREA30_AFTER=$((ANIMAL_AREA30 - ANIMAL_HATCH_COST))
+ANIMAL_EGG_AGE=3000
+ANIMAL_MAX_POLLS=80
 # The nether-decay patch: in the Nether at negative x, so its chunk coords share
 # no radius-50 area with any Overworld spot above (all at x >= 150). One
 # -2,500,000 spot: radius-50 area -1,500,000, count 1, so the artefact's
@@ -1948,10 +1978,16 @@ ctl wait 10 >/dev/null
 # non-player angry_at in between (the wolf's own goals deriving anger
 # at a mob) is logged against the baseline UUIDs and polling continues
 # to the next boundary — measured in the first V run (anger-probe.log
-# identifies the player value on a clean rig).
+# identifies the player value on a clean rig). The inside wolf is
+# re-centred on its cell each cycle: its AI wander can carry it out of
+# the 25-block nearest-player reach (measured: one default run exhausted
+# all 80 polls with the wolf never targeted, the same binary having set
+# it at poll 13 in the previous run) — setup only, the assertion is
+# untouched.
 anger_polls=0
 INSIDE_INTS=""
 while [ "$anger_polls" -lt "$ANGER_MAX_POLLS" ]; do
+    ctl command "execute in minecraft:overworld run tp @e[type=minecraft:wolf,x=$ANX,y=$ANY,z=$ANZ,distance=..80,limit=1,sort=nearest] $ANX.5 $ANY $ANZ.5" >/dev/null
     angry_at_of "$ANX" "$ANY" "$ANZ" 30
     INSIDE_INTS=$(ints_of "$REPLY")
     if [ "$INSIDE_INTS" = "$PLAYER_REF_INTS" ]; then
@@ -2295,4 +2331,131 @@ spot "$PDX" "$PDY" "$PDZ"
 expect "the powdered spot after the swing (retrieval blocked at this pin)" "$SPOT" 600000
 echo "  retrieval blocked(no-player-attack-targeting-for-general-entities): the swing dropped no stack and the sapling stayed inhibited at spot $SPOT"
 
-echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, all three carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all fifteen carried items read back, all ten carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone, and balance moves exactly spot/50 from a rich spot into the deepest debt in its radius-80 area while conserving the area's aura and leaving a sub-100,000 control spot untouched, and spread moves exactly 72% (432,000) out of a 600,000 spot whose radius-25 area deviates by 1,000,000 into its offset spots within one effect second while conserving the radius-25 area and leaving a 400,000 control below its floor untouched, and breathless gives the cow inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) 300 ticks of naturesaura:breathless at amplifier 0 every 100 ticks while the cow 100 blocks east at spot 0 carries none, and explosion destroys the floor cells at and beside a lone -29,000,000 spot's column (radius-85 area -28,000,000 at the gate: chance 0, strength 5, dist 100) within one 40-tick boundary while the patch 200 blocks east at spot 0 stays dirt, and anger sets the wolf inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) on the player — its parsed angry_at is exactly the pin's player reference UUID — while the wolf 100 blocks east at spot 0 carries none, and replenishing drains the ancient leaves on a -2,500,000 Overworld spot passively by exactly 500 aura into the spot within one effect second (radius-25 area 100,000 after the drain, held there by twenty sub-balance partner spots against spread) while the leaves 100 blocks east at spot 0 keep their full 2,000-aura container, and cache recharge stores exactly 6,400 aura (ceil(1600000/250/1)) into the player's aura cache within one effect second at a lone 600,000 spot whose radius-20 area is 1,600,000 while the player stands inside the box inflated by 15, draining the same from the spot, and gains the cache nothing while the player stands 100 blocks east at spot 0, and a plant_boost powder of count 30 placed over a sapling on a 600,000 spot (radius-30 area 1,600,000) keeps that sapling a sapling and its spot at exactly 600,000 through charged passes while the equal sapling 100 blocks east grows and drains multiples of 3,500 (retrieval by hitting the inhibitor is blocked at this pin: no local-player attack targeting for general entities, asserted by the swing changing nothing)"
+echo "== Z: an aged egg under an active animal powder hatches a baby chicken for exactly 2,000 aura; without the powder it stays =="
+# The egg is summoned with its Age in the NBT (probe: it loads and reads
+# back as a short, `3008s`), at exactly half the 6000 lifespan the pin
+# despawns at. The player stands 30 blocks west while it ages (a creative
+# player picks an item entity up at its own cell instantly — probe), then
+# 2 blocks west for the powder click. The bloom in the egg's cell is the
+# powder's click target, as in phase Y; plant boost never charges the
+# bloom (bone_meal refuses it, phases P/Y prove), and the player holds no
+# aura cache, so cache-recharge cannot move the spot in the window.
+egg_age_of() { # egg_age_of X — EGG_AGE holds the parsed item Age (empty when unfound)
+    REPLY=$(ctl command "execute in minecraft:overworld run data get entity @e[type=minecraft:item,x=$1,y=$ZY,z=$ZZ,distance=..8,limit=1,sort=nearest] Age" 2>&1 || true)
+    echo "  data get entity item Age at $1: $REPLY" >&2
+    EGG_AGE=$(sed -n 's/.*entity data: \(-\{0,1\}[0-9][0-9]*\).*/\1/p' <<<"$REPLY" | head -1)
+}
+egg_item_of() { # egg_item_of X — EGG_COUNT holds the parsed stack count (empty when unfound or not an egg)
+    REPLY=$(ctl command "execute in minecraft:overworld run data get entity @e[type=minecraft:item,x=$1,y=$ZY,z=$ZZ,distance=..8,limit=1,sort=nearest] Item" 2>&1 || true)
+    echo "  data get entity item Item at $1: $REPLY" >&2
+    EGG_COUNT=$(sed -n 's/.*count: \([0-9][0-9]*\).*/\1/p' <<<"$REPLY" | head -1)
+    case "$REPLY" in *'minecraft:egg'*) ;; *) EGG_COUNT="" ;; esac
+}
+chicken_age_of() { # chicken_age_of — CHICKEN_AGE holds the parsed chicken Age (empty when unfound)
+    REPLY=$(ctl command "execute in minecraft:overworld run data get entity @e[type=minecraft:chicken,x=$ZX,y=$ZY,z=$ZZ,distance=..8,limit=1,sort=nearest] Age" 2>&1 || true)
+    echo "  data get entity chicken Age: $REPLY" >&2
+    CHICKEN_AGE=$(sed -n 's/.*entity data: \(-\{0,1\}[0-9][0-9]*\).*/\1/p' <<<"$REPLY" | head -1)
+}
+ctl command "execute in minecraft:overworld run tp @s $((ZX - 30)).5 $ZY $ZZ.5" >/dev/null
+ctl wait 40
+ctl command "execute in minecraft:overworld run fill $((ZX - 10)) $((ZY - 1)) $((ZZ - 10)) $((ZCX + 10)) $((ZY - 1)) $((ZZ + 10)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run fill $((ZX - 10)) $ZY $((ZZ - 10)) $((ZCX + 10)) $((ZY + 12)) $((ZZ + 10)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "clear @s" >/dev/null
+for i in 1 2 3 4; do
+    ctl command "execute in minecraft:overworld run setblock $ZX $ZY $ZZ minecraft:air" >/dev/null
+    ctl wait 6 >/dev/null
+    ctl command "execute in minecraft:overworld run setblock $ZX $ZY $ZZ naturesaura:aura_bloom" >/dev/null
+    ctl wait 30 >/dev/null
+    spot "$ZX" "$ZY" "$ZZ"
+    expect "the animal spot after bloom $i in its cell" "$SPOT" $((i * BLOOM_AURA))
+done
+aura "$ZX" "$ZY" "$ZZ" 30
+expect "the tuned animal radius-30 area" "$AREA" "$ANIMAL_AREA30"
+expect "the tuned animal radius-30 spot count" "$COUNT" 1
+spot "$ZCX" "$ZY" "$ZZ"
+expect "the animal control cell's spot" "$SPOT" 0
+ctl command "execute in minecraft:overworld run summon minecraft:item $ZX.5 $((ZY + 1)).5 $ZZ.5 {Item:{id:\"minecraft:egg\",count:2},Age:$ANIMAL_EGG_AGE}" >/dev/null
+ctl command "execute in minecraft:overworld run summon minecraft:item $ZCX.5 $((ZY + 1)).5 $ZZ.5 {Item:{id:\"minecraft:egg\",count:1},Age:$ANIMAL_EGG_AGE}" >/dev/null
+ctl wait 10 >/dev/null
+egg_age_of "$ZX"
+[ -n "$EGG_AGE" ] && [ "$EGG_AGE" -ge "$ANIMAL_EGG_AGE" ] \
+    || fail "the summoned egg's parsed Age is '${EGG_AGE:-unfound}', expected >= $ANIMAL_EGG_AGE: $REPLY"
+echo "  summoned egg Age $EGG_AGE (>= $ANIMAL_EGG_AGE, half the 6000 lifespan the pin despawns at)"
+egg_item_of "$ZX"
+expect "the summoned egg stack count" "${EGG_COUNT:-unfound}" 2
+egg_item_of "$ZCX"
+expect "the control egg stack count" "${EGG_COUNT:-unfound}" 1
+# The no-powder differential: one full 200-tick boundary passes over the
+# aged egg with no powder standing. It must stay exactly as summoned.
+ctl wait 210 >/dev/null
+egg_item_of "$ZX"
+expect "the egg stack after a powder-free 200-tick boundary" "${EGG_COUNT:-unfound}" 2
+chicken_age_of
+[ -z "$CHICKEN_AGE" ] || fail "a chicken hatched without the powder (Age $CHICKEN_AGE): $REPLY"
+echo "  no chicken without the powder (parsed)"
+spot "$ZX" "$ZY" "$ZZ"
+expect "the rich spot after the powder-free boundary" "$SPOT" "$ANIMAL_SPOT"
+# Place the animal powder on the bloom in the egg's cell (count 30 = its
+# range, phase-Y placement shape).
+ctl command "clear @s" >/dev/null
+ctl command "item replace entity @s hotbar.0 with naturesaura:effect_powder[naturesaura:effect_powder_data={effect:'naturesaura:animal'}] $POWDER_COUNT" >/dev/null
+ctl wait 4 >/dev/null
+ctl select 1 >/dev/null
+ctl wait 2 >/dev/null
+REPLY=$(ctl command "execute in minecraft:overworld run data get entity @e[type=minecraft:player,x=$ZX,y=$ZY,z=$ZZ,distance=..200,limit=1,sort=nearest] Inventory[{Slot:0b}]" 2>&1 || true)
+echo "  data get entity player Inventory[{Slot:0b}]: $REPLY" >&2
+case "$REPLY" in
+    *'naturesaura:effect_powder_data'*'naturesaura:animal'*|*'naturesaura:animal'*'naturesaura:effect_powder_data'*) ;;
+    *) fail "the held powder does not carry the parsed animal component: $REPLY" ;;
+esac
+case "$REPLY" in
+    *"count: $POWDER_COUNT"*|*"count:$POWDER_COUNT"*) ;;
+    *) fail "the held animal powder stack is not exactly $POWDER_COUNT: $REPLY" ;;
+esac
+echo "  held powder: effect_powder_data animal, count $POWDER_COUNT (parsed)"
+click "$ZX" "$ZY" "$ZZ"
+ctl wait 4 >/dev/null
+# Tight poll for the hatch: passes fall every 200 ticks and the poll cycle
+# is a few ticks, so the first read inside the band [-24000, -23900] is the
+# just-hatched chicken (spawned at exactly -24000; ageing is +1/tick and
+# no readback can precede the spawn tick's own ageing — probe).
+animal_polls=0
+CHICKEN_AGE=""
+while [ -z "$CHICKEN_AGE" ] && [ "$animal_polls" -lt "$ANIMAL_MAX_POLLS" ]; do
+    chicken_age_of
+    [ -n "$CHICKEN_AGE" ] && break
+    ctl wait 1 >/dev/null
+    animal_polls=$((animal_polls + 1))
+done
+echo "  poll $animal_polls: chicken Age ${CHICKEN_AGE:-unfound}"
+BABIES=$(ctl entities 12 minecraft:chicken 2>/dev/null | jq '[.entities[]? | select(.type == "minecraft:chicken" and .baby == true)] | length' 2>/dev/null || echo 0)
+echo "  ctl entities baby chickens near the player: $BABIES"
+spot "$ZX" "$ZY" "$ZZ"
+aura "$ZX" "$ZY" "$ZZ" 30
+egg_item_of "$ZX"
+east_egg_count=$EGG_COUNT
+egg_item_of "$ZCX"
+east_control_count=$EGG_COUNT
+if [ "$SELFTEST" = effect-animal ]; then
+    expect "the hatched chicken age (selftest: must fail)" "${CHICKEN_AGE:-unfound}" 0
+else
+    [ -n "$CHICKEN_AGE" ] && [ "$CHICKEN_AGE" -ge -24000 ] && [ "$CHICKEN_AGE" -le -23900 ] \
+        || fail "the hatched chicken's first parsed Age is '${CHICKEN_AGE:-unfound}', expected the just-hatched band [-24000, -23900] (spawned at exactly -24000)"
+    [ "$BABIES" -ge 1 ] || fail "ctl entities found no baby chicken near the hatch (baby count $BABIES)"
+    expect "the rich spot after the hatch" "$SPOT" "$ANIMAL_SPOT_AFTER"
+    expect "the radius-30 area after the hatch" "$AREA" "$ANIMAL_AREA30_AFTER"
+    expect "the radius-30 spot count after the hatch" "$COUNT" 1
+    expect "the egg stack after the hatch (exactly one consumed)" "${east_egg_count:-unfound}" 1
+    expect "the control egg stack after the hatch" "${east_control_count:-unfound}" 1
+fi
+# Take the remaining egg out so no second hatch can land, then stability:
+# the spot keeps exactly the one 2,000 drain.
+ctl command "execute in minecraft:overworld run kill @e[type=minecraft:item,x=$ZX,y=$ZY,z=$ZZ,distance=..8]" >/dev/null
+ctl wait 45 >/dev/null
+spot "$ZX" "$ZY" "$ZZ"
+expect "the rich spot after the hatch and the egg's removal" "$SPOT" "$ANIMAL_SPOT_AFTER"
+echo "  chicken Age ${CHICKEN_AGE:-unfound} (spawned at exactly -24000, baby:true in ctl entities), egg 2 -> 1, spot $ANIMAL_SPOT -> $ANIMAL_SPOT_AFTER, radius-30 area $ANIMAL_AREA30 -> $ANIMAL_AREA30_AFTER, control egg east kept its 1 at spot 0: the aged egg hatched under the active animal powder for exactly $ANIMAL_HATCH_COST drained from the fullest spot in radius 35, and stayed unhatched through a powder-free boundary before it"
+
+echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, all three carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all fifteen carried items read back, all ten carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone, and balance moves exactly spot/50 from a rich spot into the deepest debt in its radius-80 area while conserving the area's aura and leaving a sub-100,000 control spot untouched, and spread moves exactly 72% (432,000) out of a 600,000 spot whose radius-25 area deviates by 1,000,000 into its offset spots within one effect second while conserving the radius-25 area and leaving a 400,000 control below its floor untouched, and breathless gives the cow inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) 300 ticks of naturesaura:breathless at amplifier 0 every 100 ticks while the cow 100 blocks east at spot 0 carries none, and explosion destroys the floor cells at and beside a lone -29,000,000 spot's column (radius-85 area -28,000,000 at the gate: chance 0, strength 5, dist 100) within one 40-tick boundary while the patch 200 blocks east at spot 0 stays dirt, and anger sets the wolf inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) on the player — its parsed angry_at is exactly the pin's player reference UUID — while the wolf 100 blocks east at spot 0 carries none, and replenishing drains the ancient leaves on a -2,500,000 Overworld spot passively by exactly 500 aura into the spot within one effect second (radius-25 area 100,000 after the drain, held there by twenty sub-balance partner spots against spread) while the leaves 100 blocks east at spot 0 keep their full 2,000-aura container, and cache recharge stores exactly 6,400 aura (ceil(1600000/250/1)) into the player's aura cache within one effect second at a lone 600,000 spot whose radius-20 area is 1,600,000 while the player stands inside the box inflated by 15, draining the same from the spot, and gains the cache nothing while the player stands 100 blocks east at spot 0, and a plant_boost powder of count 30 placed over a sapling on a 600,000 spot (radius-30 area 1,600,000) keeps that sapling a sapling and its spot at exactly 600,000 through charged passes while the equal sapling 100 blocks east grows and drains multiples of 3,500 (retrieval by hitting the inhibitor is blocked at this pin: no local-player attack targeting for general entities, asserted by the swing changing nothing), and an aged egg (Age 3000, half its lifespan) under an active animal powder hatches into a baby chicken — first parsed Age in the just-hatched band under its exact -24,000 spawn age, baby:true — for exactly 2,000 aura drained from the fullest spot in radius 35 (spot 600,000 -> 598,000) with the egg count falling by exactly one, while the same egg stayed unhatched through a powder-free 200-tick boundary and its control twin 100 blocks east kept its count at spot 0"

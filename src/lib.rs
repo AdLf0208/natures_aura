@@ -41,7 +41,10 @@
 //! blocks through `MobRef::set_target`; every effect second, at a spot of at least
 //! 100,000 whose radius-20 area reaches 1,500,000, the cache-recharge effect stores
 //! `ceil(area/250/spotCount)` aura into each player in the inflated box's aura
-//! cache, draining the same from the spot; every 200 ticks the
+//! cache, draining the same from the spot; every 200 ticks, at a positive spot
+//! whose radius-30 area reaches 1,500,000, an aged egg under an active animal
+//! powder hatches into a baby chicken for 2,000 aura from the fullest spot in
+//! radius 35 (its breed branch has no pin love write and is not ported); every 200 ticks the
 //! balance effect moves a fiftieth of any spot of at least 100,000 aura into the deepest indebted
 //! spot in its radius, in every dimension, conserving the area's aura; and
 //! the spread effect moves 72% of any spot of at least 500,000 whose
@@ -69,26 +72,28 @@ use mod_api::{
     HostSide, HostTransaction, InteractionResult, ItemKey, ItemPart, ItemPlace, ItemResource,
     ItemStack, LevelDimension, LevelRandomHost, LevelRef, LevelSide, ModBlockEntityView,
     ModContainer, RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent,
-    ServerHost, ServerTickEvent, ServerTickPhase, ShouldApplyEffectTickThisTickEvent, Tag, Text,
-    UseItemOnEvent, UseOnEvent, UseWithoutItemEvent,
+    ServerHost, ServerTickEvent, ServerTickPhase, ShouldApplyEffectTickThisTickEvent, SpawnReason,
+    Tag, Text, UseItemOnEvent, UseOnEvent, UseWithoutItemEvent,
 };
 use runtime::{
     ALTAR_CHECK_TICKS, ALTAR_MAX_AURA, ALTAR_RADIUS, ALTAR_RECIPES, ANCIENT_LEAVES_AURA,
-    ANGER_RADIUS, Altar, AltarPart, BLOOM_GENERATED_AURA, BREATHLESS_DURATION, BREATHLESS_RADIUS,
-    CACHE_RECHARGE_RADIUS, ChunkAura, DEFAULT_AURA, EXPLOSION_RADIUS, FLOWER_GENERATOR_TICKS,
-    FlowerConsumed, GENERATE_RADIUS, GRASS_DIE_RADIUS, LEAVES_TAG, LEVEL_ADMINS, LOGS_TAG,
-    MOSS_GENERATOR_AURA, MOSS_GENERATOR_TICKS, NETHER_DECAY_RADIUS, NYLIUM_TAG, OAK_GENERATOR_AURA,
-    OakQueue, PLANT_BOOST_COST, PLANT_BOOST_DRAIN_RADIUS, PLANT_BOOST_RADIUS, POWDER_EFFECTS,
-    PowderEntry, PowderStore, REPLENISH_RADIUS, SMALL_FLOWERS_TAG, SPREAD_AREA_RADIUS,
-    SPREAD_MAX_INSTALLMENTS, SPREAD_TARGET_RADIUS, altar_complete, altar_parts, altar_recipe,
-    anger, anger_target_player, balance_amount, balance_due, balance_radius, balance_search_radius,
+    ANGER_RADIUS, ANIMAL_DRAIN_RADIUS, ANIMAL_MAX_ANIMALS, ANIMAL_RADIUS, Altar, AltarPart,
+    BLOOM_GENERATED_AURA, BREATHLESS_DURATION, BREATHLESS_RADIUS, CACHE_RECHARGE_RADIUS, ChunkAura,
+    DEFAULT_AURA, EXPLOSION_RADIUS, FLOWER_GENERATOR_TICKS, FlowerConsumed, GENERATE_RADIUS,
+    GRASS_DIE_RADIUS, LEAVES_TAG, LEVEL_ADMINS, LOGS_TAG, MOSS_GENERATOR_AURA,
+    MOSS_GENERATOR_TICKS, NETHER_DECAY_RADIUS, NYLIUM_TAG, OAK_GENERATOR_AURA, OakQueue,
+    PLANT_BOOST_COST, PLANT_BOOST_DRAIN_RADIUS, PLANT_BOOST_RADIUS, POWDER_EFFECTS, PowderEntry,
+    PowderStore, REPLENISH_RADIUS, SMALL_FLOWERS_TAG, SPREAD_AREA_RADIUS, SPREAD_MAX_INSTALLMENTS,
+    SPREAD_TARGET_RADIUS, altar_complete, altar_parts, altar_recipe, anger, anger_target_player,
+    animal, animal_due, balance_amount, balance_due, balance_radius, balance_search_radius,
     breathless, breathless_due, breathless_should_tick, cache_pick, cache_recharge, cache_store,
     can_generate, explosion, explosion_due, explosion_target, flower_diminished, flower_targets,
-    grass_die, grass_die_replacement, grass_die_targets, is_neutral_mob, is_sapling_block,
-    may_inspect, moss_targets, nether_decay, nether_decay_replacement, nether_decay_targets,
-    oak_generator_search, oak_replacement, plant_boost, plant_boost_exempt, plant_boost_targets,
-    pos_as_long, pos_of_long, recipe_at, replenish_pick, spread_choice, spread_fizzles,
-    spread_gate, spread_installment, spread_offsets, spread_origin_for, transfer_is_complete,
+    grass_die, grass_die_replacement, grass_die_targets, hatch_ready, is_neutral_mob,
+    is_sapling_block, may_inspect, moss_targets, nether_decay, nether_decay_replacement,
+    nether_decay_targets, oak_generator_search, oak_replacement, plant_boost, plant_boost_exempt,
+    plant_boost_targets, pos_as_long, pos_of_long, recipe_at, replenish_pick, spread_choice,
+    spread_fizzles, spread_gate, spread_installment, spread_offsets, spread_origin_for,
+    transfer_is_complete,
 };
 
 /// The aura bloom (`BlockAuraBloom("aura_bloom", …)`).
@@ -1253,6 +1258,7 @@ fn effects_second(
     balance: bool,
     breathless_due_now: bool,
     explosion_due_now: bool,
+    animal_due_now: bool,
 ) {
     let players = host.players().server_players();
     for level in host.levels().list_levels() {
@@ -1308,6 +1314,13 @@ fn effects_second(
                         // `CacheRechargeEffect.appliesHere` is unconditional
                         // (its config aside); registered eighth, after spread.
                         cache_recharge_at(host, level, pos);
+                        // `AnimalEffect.appliesHere` is its config (default
+                        // true); registered ninth, after cache-recharge.
+                        // Only the hatch branch is ported (the breed branch
+                        // is blocked(no-set-in-love-handle)).
+                        if animal_due_now {
+                            animal_hatch_at(host, level, pos, amount);
+                        }
                         if in_nether {
                             nether_decay_at(host, level, pos, amount);
                         }
@@ -1714,6 +1727,91 @@ fn cache_recharge_at(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) 
     }
 }
 
+/// One spot's animal hatch pass (`AnimalEffect.update`'s egg branch), due
+/// every 200 ticks in every dimension. The threshold, reach and egg-age
+/// rule live in [`runtime`]; this function applies the artefact's own
+/// order: at or over [`ANIMAL_MAX_ANIMALS`] animals in the inflated box
+/// the whole pass returns; per item entity in the box, an active animal
+/// powder at the item's block position enables the hatch (the enabling
+/// polarity, against plant-boost/cache-recharge inhibition), one egg is
+/// consumed (the entity dies at count 1), a baby chicken spawns at the
+/// item through `LevelRef::spawn_mob` + `MobRef::set_baby(true)` — the
+/// pin's exactly -24,000 start age — and exactly
+/// [`runtime::ANIMAL_HATCH_COST`] drains from the fullest spot in radius
+/// 35 of the item, defaulting to the effect spot. The breed branch is
+/// `blocked(no-set-in-love-handle)` and is not attempted; the
+/// `animalEffect` config gate is not ported (default-on, as every landed
+/// effect slice).
+fn animal_hatch_at(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], amount: i32) {
+    let (sum, count) = area_spots(host, pos, ANIMAL_RADIUS);
+    let area = DEFAULT_AURA.saturating_add(sum);
+    let Some(params) = animal(amount, area, count as i32) else {
+        return;
+    };
+    let dist = f64::from(params.dist);
+    let min = [
+        f64::from(pos[0]) - dist,
+        f64::from(pos[1]) - dist,
+        f64::from(pos[2]) - dist,
+    ];
+    let max = [
+        f64::from(pos[0]) + 1.0 + dist,
+        f64::from(pos[1]) + 1.0 + dist,
+        f64::from(pos[2]) + 1.0 + dist,
+    ];
+    let Some(entities) = level.entities_in(host, min, max) else {
+        return;
+    };
+    let animals = entities
+        .iter()
+        .filter(|entity| {
+            entity
+                .kind(&*host)
+                .is_some_and(|kind| host.entity_type_is_animal(&kind.id(&*host)))
+        })
+        .count();
+    if animals >= ANIMAL_MAX_ANIMALS {
+        return;
+    }
+    for entity in entities {
+        let Some(item) = host.item_entity(entity) else {
+            continue;
+        };
+        let Some(stack) = item.stack(&*host) else {
+            continue;
+        };
+        let Some(age) = item.age(&*host) else {
+            continue;
+        };
+        if !hatch_ready(&stack.item().id(&*host), age) {
+            continue;
+        }
+        let Some(at) = entity.position(&*host) else {
+            continue;
+        };
+        let block = [
+            at[0].floor() as i32,
+            at[1].floor() as i32,
+            at[2].floor() as i32,
+        ];
+        if !powder_active_at(host, "naturesaura:animal", block) {
+            continue;
+        }
+        if stack.count() <= 1 {
+            let _ = entity.discard(host);
+        } else if let Some(smaller) = ItemStack::new(stack.item(), stack.count() - 1) {
+            let _ = item.set_stack(host, smaller);
+        }
+        if let Some(chicken) = level.spawn_mob(host, "minecraft:chicken", at, SpawnReason::Breeding)
+            && let Some(mob) = host.mob(chicken)
+        {
+            let _ = mob.set_baby(host, true);
+        }
+        let spot = highest_spot(host, block, ANIMAL_DRAIN_RADIUS).unwrap_or(pos);
+        drain_at(host, spot, runtime::ANIMAL_HATCH_COST);
+    }
+}
+
 /// One spot's breathless pass (`BreathlessEffect.update`), due every 100
 /// ticks in every dimension. The threshold, reach and amplifier live in
 /// [`runtime`]; this function inflates the spot block's box by `dist` on
@@ -1974,6 +2072,7 @@ impl Hooks for Mod {
                 balance_due(tick.cast_signed()),
                 breathless_due(tick.cast_signed()),
                 explosion_due(tick.cast_signed()),
+                animal_due(tick.cast_signed()),
             );
         }
     }
