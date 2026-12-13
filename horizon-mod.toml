@@ -13,7 +13,7 @@
 # until the maintainer approves publishing (ARCHITECTURE.md §8).
 id = "naturesaura"
 name = "Nature's Aura"
-version = "0.2.17"
+version = "0.2.18"
 description = """A port of Nature's Aura for Horizon: the chunk aura store (1,000,000 at the base plus
 its drain spots), the aura bloom that fills 150,000 aura once when it appears, and the nature's
 altar — its 9x4x9 multiblock, its 500,000-aura container, 300 aura a tick pulled from the area it
@@ -48,7 +48,9 @@ is at most -5,000,000, the explosion effect sets off a blast at the spot's surfa
 chance gate that always passes once the debt reaches 27,800,000), destroying blocks around it.
 Every 100 ticks, at a negative drain spot whose radius-50 area is not positive, the anger
 effect sets every neutral mob in the spot's inflated box (reach |area|/50000 capped at 75) on
-the nearest player within 25 blocks. The other
+the nearest player within 25 blocks. At a negative drain spot in the Overworld, the replenishing
+effect drains the nearest ancient leaves' passive aura container within 25 blocks by up to 500
+aura and stores it back into the spot, once a second. The other
 blocks and items, 31 catalyst recipes, the RF converter and the client aura overlay are not
 ported yet."""
 authors = ["Ellpeck", "AdLf0208"]

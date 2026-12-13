@@ -3410,3 +3410,271 @@ Skills: superpowers/using-superpowers,writing-plans,test-driven-development,syst
   `ReplenishingEffect` and `BlockAncientLeaves`/`BlockEntityAncientLeaves`
   in full at tag `41.10` before writing the brief — do not guess the
   container's initial aura, drain amount or type rule from this note.
+
+## Slice — the replenishing drain-spot effect (0.2.18, 2026-12-13)
+
+**Version 0.2.18.** Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** / mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, for 26.3. This slice carries
+`ReplenishingEffect` together with the `ancient_leaves` block and its block
+entity. It was not published by this job; the orchestrator appends it to the
+retained open PR for this id (publisher resolves it).
+
+### Derivation and gate first (evidence: `replenishing-derivation.log`, `replenish-probe.log`)
+
+`ReplenishingEffect.java` (62 lines) re-read in full at tag `41.10`
+(`70b93d37037f3559312834f0f42e824431090b64`) before any code, with
+`ISpotDrainable`, `NaturalAuraContainer`, `BasicAuraContainer`,
+`BlockEntityAncientLeaves`, `BlockAncientLeaves`, `Helper` and
+`DrainSpotEffects`:
+
+- `update` fires only at a **negative** spot, every effect second (no
+  internal cadence gate; `AuraChunk.update` is the once-a-second driver).
+  Registered **third** (after grass death and plant boost, before balance);
+  `appliesHere` unconditional, and no `ModConfig` gate exists for it
+  (`grep eplenish` hits only the class and its registration).
+- Candidates: every `ISpotDrainable` block entity with `distSqr <= 25²` in
+  loaded chunks (`Helper.getBlockEntitiesInArea`). A repo-wide grep finds
+  exactly **one** construction: `BlockEntityAncientLeaves`'s
+  `NaturalAuraContainer(TYPE_OVERWORLD, 2000, 500)` — stored and maximum
+  2,000 (the constructor starts it full), passive drain 500, saved under
+  `BasicAuraContainer.writeNBT`'s `aura` key when the save is not the
+  block-item form, and `storeAura` always answers 0 (passive-drain only).
+- Picks: `nextInt(6) + 1` uniformly random tiles with replacement (the
+  anger skim's "up to 7 picks" is corrected: the loop runs `i0 + 1` times).
+  Per pick: the container's type must accept the level's aura type
+  (`isSimilar` is identity, the container's type is `TYPE_OVERWORLD`, so
+  the pass drains only in the Overworld); `drained = drainAuraPassively(-spot)`
+  = `min(500, -spot, stored)`; draining `<= 0` wastes the pick; otherwise
+  the drained aura is stored into the effect spot with the
+  `aimForZero=true` convenience overload and the local spot tracking
+  advances. The `spot >= drained` break can only exit early near zero (the
+  drain is capped by the debt), so the observable behaviour is the picks'
+  sum.
+
+Per-part gate verdicts at `11cd443` (fresh greps, in the derivation log):
+
+- `ancient_leaves` carry **present**: the jar's single-variant blockstate,
+  block/item models, texture and silk-touch loot table (7 new files), no
+  recipe in the jar. Declaration on the `minecraft:oak_leaves` template
+  (upstream's class is `LeavesBlock`); the `""` variant binds over the
+  template's `distance`/`persistent`/`waterlogged` states — proven in game
+  (phase H readback and the probe's full state strings).
+- Block-entity enumeration **present**: `LevelRef::block_entities(host, min,
+  max)` — loaded chunks of the box, maxima exclusive, sorted by position,
+  `None` over more than 64 chunks; a radius-25 box spans at most 5x5
+  chunks, so the cap cannot fire.
+- Container read/write and the fresh compound **present**: the Parts idiom
+  moss/flower/oak already use (`block_entity` answers `{aura: 2000}` — no
+  tick subscription, upstream's tile never ticks), reads through
+  `entity.data(host)`, writes through the port's `merge_data` helper (its
+  client update is upstream's `sendToClients`).
+- Spot store **present**: `store_at` is `aimForZero=true`, upstream's
+  `storeAura(pos, amount)` overload.
+- The deterministic pick is a **recorded deviation**, below.
+
+### Red, then green
+
+Red (tests only, `replenish-red.log`, slot exit 101): `replenish_drain`,
+`replenish_pick`, `Replenish` and the constants did not exist. Green: **74
+passed** (72 before + the drain caps — passive 500, debt, stored, empty and
+`i32::MIN` — and the pick: nearest drainable candidate inside the sphere,
+exactly-25 counted, equidistant tie by position, empty nearest skipped,
+debt-capped pick), `replenish-lint.log` (one forwarded lease: fmt, clippy,
+test; exit 0 after hand-applying the fmt reflows it printed and one
+`then_some` clippy fix).
+
+### The change and its deviations
+
+- `src/runtime.rs`: `replenish_drain`, `replenish_pick`, `Replenish`, and
+  the constants (`REPLENISH_RADIUS = 25`, `REPLENISH_PASSIVE = 500`,
+  `ANCIENT_LEAVES_AURA = 2_000`).
+- `src/lib.rs`: `AncientPart` (initial compound `{aura: 2000}`, no tick)
+  on the new `ancient_leaves` block-entity type; `replenish_at` after
+  plant boost in `effects_second` (registration order), Overworld only:
+  live spot read, `block_entities` over the radius-25 box (maxima
+  exclusive, hence `+1`), ancient-leaves filter by block key, container
+  read clamped to 2,000, picked container written back through
+  `merge_data`, and only then the drained amount stored into the spot.
+  Deviations, recorded: upstream's 1–6 random picks become **one
+  deterministic pick on the nearest drainable candidate** (upstream's
+  minimum pick count, the grass-die/plant-boost minimum-attempts
+  precedent; the moss first-target precedent for the choice) — with a
+  full container the rise is then exactly 500 a second instead of upstream's
+  random 500–2,000; candidates that would drain nothing are skipped (in
+  the nearest-drainable reading), where upstream can waste its picks on
+  them; the block's empty-container random tick to decayed leaves is not
+  ported (the decayed leaves' own random tick is likewise not ported,
+  slice 4), nor are the client colour provider (`0xE55B97`) or the
+  `animateTick` particles (no client surface here, moss precedent).
+- `tools/assemble_content.py`: `ancient_leaves` carried from the kept jar
+  (7 new files: blockstate, both models, texture, item definition,
+  declaration, loot table; the leaves tag gains it beside decayed leaves —
+  upstream's jar tag lists both, and `LeavesBlock` ancestry is exactly what
+  the grass-die leaf branch targets — and the creative tab gains it;
+  `replenish-carry.log`: only those files differ). Version bumped 0.2.17
+  to 0.2.18 in `horizon-mod.toml` and `Cargo.toml`, with the description
+  gaining the replenishing sentences.
+
+### Harness fixes (measured red first, without touching any asserted value)
+
+Three harness defects surfaced, each reproduced before its fix
+(`replenish-e2e-red.log`, `replenish-e2e-red2.log`,
+`replenish-e2e-red3.log`, `replenish-probe.log`):
+
+- **Leaves-template decay.** The H block (default state: `distance=7`,
+  `persistent=false`) decayed to air on a random tick before phase I could
+  break it — the probe measures a default-state block gone within 2,000
+  ticks while a `persistent=true` block stands. H/I placements (and phase
+  W's, already) are `persistent=true`, the phase-K oak-leaves precedent.
+- **Arena fill edge.** Breaking the row's east end stands the player past
+  the old `AX+12` fill edge; the player fell to the terrain and died (the
+  probe's `ctl break` answers "the dead screen is open"). The arena floor
+  now reaches `AX+20`.
+- **The F recipient inside radius 25.** Phase F's spread left a −144,000
+  recipient at (200,200,15); the H ancient leaves in the arena row sat
+  inside its radius 25, so replenishing rose that spot by 500 a second
+  between H and I and phase K read −143,000 against its exact −144,000.
+  The H/I ancient cell moved remote (`AX+50`, its own dirt floor in phase
+  I), where no negative spot is near; it is broken in phase I, before any
+  later debt exists near it.
+
+One flake with no harness change: in one default run the phase-V control
+wolf gained a mob-derived `angry_at` from ambient mobs (the race the anger
+slice recorded for the inside wolf); the re-run was green with the
+assertions untouched (`replenish-e2e-red4.log`).
+
+### In-game proof (phase W, one run with A-V)
+
+Twenty partner blooms inside radius 25, each drained to exactly 80,000
+(below balance's floor), hold the radius-25 area at exactly 2,600,000
+before the debt; the debt is drained **last**, so no balance boundary can
+find a debt to fill during tuning. After the −2,500,000 drain the
+radius-25 area is exactly 100,000 (deviation 900,000 < spread's
+1,000,000 floor at the debt and at every partner), so spread can never
+fire in the window; grass death, breathless and anger refuse on the
+positive radius-50 area (100,000), explosion on the radius-85 area above
+its floor. Polls read the first changed spot (passes every 20 ticks, poll
+cycles a few ticks):
+
+```
+  Nature's Aura at 2080, 200, 40 (radius 25): area=2600000 base=1000000 spots=1600000 count=20
+  data get block at 2080,200,40 (whole-compound probe): {"chat":["2080, 200, 40 has the following block data: {x: 2080, y: 200, z: 40, id: \"naturesaura:ancient_leaves\", aura: 2000}"],"ok":true}
+  data get block at 2080,200,40 aura: {"chat":["2080, 200, 40 has the following block data: 2000"],"ok":true}
+  data get block at 2180,200,40 aura: {"chat":["2180, 200, 40 has the following block data: 2000"],"ok":true}
+  Aura spot at 2180, 200, 40: 0
+  Aura spot at 2080, 200, 40: -2499500
+  poll 0: debt spot -2500000 -> -2499500
+  Nature's Aura at 2080, 200, 40 (radius 25): area=100500 base=1000000 spots=-899500 count=21
+  data get block at 2080,200,40 aura: {"chat":["2080, 200, 40 has the following block data: 1500"],"ok":true}
+  data get block at 2180,200,40 aura: {"chat":["2180, 200, 40 has the following block data: 2000"],"ok":true}
+  Aura spot at 2180, 200, 40: 0
+```
+
+The readback surface is the pin's `/data get block … aura` through
+`ctl command` (the unit-answer form `... block data: 2000`; the
+whole-compound probe line shows the saved keys, `id:
+"naturesaura:ancient_leaves"` among them). Fail-capable legs:
+`SELFTEST=effect-replenishing` inverts the risen-spot assertion —
+`FAIL: the debt spot after replenishing (selftest: must fail) is -2499500,
+expected -2500000` + `EXIT:1` (`e2e-selftest-effect-replenishing.log`);
+`SELFTEST=1` inverts the altar conservation to `EXIT:1`; `CONTROL=1`
+shows the unmodded game refusing `/naturesaura aura` (`Unknown or
+incomplete command`) and `naturesaura:aura_bloom` (`Unknown block type`),
+then phases A-W pass modded in the same log + `EXIT:0`. Phases A-V stayed
+green in the same default run. No screenshot claimed: the leg is
+`--offscreen` and asserts parsed readbacks (spot, area, container).
+
+### Ladder (all through `build-slot.sh`; `BUILD_LOCAL=1` only for the scoped `check`/`fits` step after the forwarded failure)
+
+`check`/`fits` were tried forwarded first (`BUILD_LOCAL` unset): `check`
+passed forwarded, `fits` failed on the remote runner with no SDK release
+for the build (`replenish-check-fits-forwarded.log` — the signed-channel
+trap), so the scoped local pair ran with `BUILD_LOCAL=1` and
+`HORIZON_SDK_BASE=ports/_shared/sdk/11cd443/channel` (`11cd443  made for`).
+Every other cargo step was forwarded with `BUILD_LOCAL` unset. The e2e
+legs stayed **local through leased `--step e2e` runs** (the script names
+absolute local paths and launches `--offscreen`). Job `replenish-na`.
+
+| Check | Result |
+|---|---|
+| `cargo test --offline` (red) | exit 101: the new replenish API did not exist (`replenish-red.log`) |
+| `cargo fmt --check` + clippy + test (green) | exit 0, **74 passed** (`replenish-lint.log`) |
+| Package twice (`rm -f Cargo.lock && cargo horizon-mod build` x2 in one lease) | `cmp`-identical, exit 0 (`replenish-build.log`) |
+| `cargo horizon-mod check naturesaura.hmod` (forwarded, then local) | `naturesaura 0.2.18 (native-mod, format native-1/11cd4438f.../e59da90..., for 26.3)`, 116596 bytes, sha256 `889b2bbd54d511409fc88e1819a97ee472a15f77c1bea77969b840925936cbb1`, exit 0 |
+| `cargo horizon-mod fits naturesaura.hmod --build 11cd443` | forwarded: exit 2, no SDK release on the remote runner (`replenish-check-fits-forwarded.log`); local pair: **`11cd443  made for`**, exit 0 (`replenish-check-fits.log`) |
+| `verify-sdk-package.py naturesaura` | **1/1**, including package matches the tree (`replenish-verify-package.log`) |
+| `data_shape.py` on tree and package | 12 recipe/loot files in the 26.3 dialect, exit 0 (`replenish-data-shape.log`) |
+| Game build | `Compiling naturesaura (1 of 1)`, tag `native-11cd443-98f3c3bc5b4c` (`replenish-launcher-build.log`) |
+| E2e default | phases A-W, `PASS:` + `EXIT:0` (`naturesaura-e2e/e2e-launcher.log`) |
+| Can fail | `SELFTEST=effect-replenishing` → `FAIL: the debt spot after replenishing (selftest: must fail) is -2499500, expected -2500000` + `EXIT:1`; `SELFTEST=1` → conservation `FAIL` + `EXIT:1` |
+| Control | `CONTROL=1` → unmodded game refuses `/naturesaura` and `naturesaura:aura_bloom`, then all phases pass modded in the same log, `EXIT:0` |
+
+Evidence trap handled (explosion/anger precedent, re-verified this slice):
+the canonical `sdk-test.log`/`sdk-clippy.log`/`sdk-fmt.log` were restored
+from `replenish-lint.log` after the last forwarded cargo run,
+`sdk-check-fits.log` from `replenish-check-fits.log`, and
+`verify-sdk-package.py` re-read 74 passed from the restored log; canonical
+e2e logs in `naturesaura-e2e/` were re-read after every leg (default
+`PASS`/`EXIT:0`, selftest-replenishing `FAIL`/`EXIT:1`, selftest
+`FAIL`/`EXIT:1`, control `PASS`/`EXIT:0`).
+
+### Coverage moved by this slice
+
+| Family | In 0.2.18 | Status | Proof |
+|---|---|---|---|
+| replenishing effect (`ReplenishingEffect`) | negative-spot gate, radius-25 sphere enumeration, passive `min(500, -spot, stored)` drain, `aimForZero` store into the spot, Overworld-only type rule, every effect second; one deterministic nearest-drainable pick (deviation above) | **tested** | 2 unit tests; phase W (spot −2,500,000 → −2,499,500 at poll 0, radius-25 area 2,600,000 → 100,500, inside container 2,000 → 1,500, control 2,000 at spot 0); `SELFTEST=effect-replenishing` inverts the risen spot |
+| carried `ancient_leaves` block, item, loot table, block entity and leaves tag | blockstate/models/texture/declaration/loot, creative tab, `minecraft:leaves` entry; container starts full at 2,000 in the fresh compound, reads/writes through the saved `aura` key | **tested** | phases H (give/place/read back, 13 items / 10 blocks), I (plain pickaxe 0, silk touch 1, like decayed leaves), W (`/data get block` whole-compound probe shows `id` and `aura`) |
+| ancient leaves empty-container random tick to decayed leaves; client colour `0xE55B97` and `animateTick` particles | — | **not ported** | deviations above (slice-4 random-tick and moss particle precedents) |
+| cache-recharge, animal effects; ore spawn, nether-grass branches | — | **not ported** / **blocked(no-carried-\*)** | cache-recharge needs player-aura insertion and the `aura_cache` item, animal an effect powder and egg-to-chicken spawn — carried neither; standing blocks unchanged |
+| everything from slices 1-5, leaf-tag, moss, flower, oak, plant-boost, nether-decay, balance, spread, breathless, explosion and anger slices | unchanged code paths (plus the new effect pass in registration order) | **tested (unchanged)** | phases A-V green in the same default run; 74 unit tests green |
+
+### Delivery (0.2.18)
+
+`ports/naturesaura/naturesaura.hmod`: **116,596 B**, SHA-256
+`889b2bbd54d511409fc88e1819a97ee472a15f77c1bea77969b840925936cbb1`, 112
+entries, no packed `Cargo.lock`. Changelog for the PR append: at a negative
+drain spot in the Overworld, the replenishing effect now drains the nearest
+ancient leaves' passive aura container within 25 blocks by up to 500 aura
+and stores it back into the spot once a second; the carried ancient leaves'
+container starts full at 2,000 aura and is passive-drain only (upstream
+makes 1–6 random picks, the port one deterministic nearest-drainable pick).
+Proven in game in phase W (spot −2,500,000 → −2,499,500 within one effect
+second, radius-25 area 100,500 with the 500 counted, inside container
+2,000 → 1,500 read back through `/data get block`, control leaves 100
+blocks east keeping 2,000 at spot 0), with a `SELFTEST=effect-replenishing`
+inversion.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
+
+## Next slice
+
+- **Family:** the **cache-recharge drain-spot effect**
+  (`chunk/effect/CacheRechargeEffect`, from `FINDINGS.md` §3.1's remaining
+  `chunk/effect/*` families; skimmed at tag `41.10`: at a spot ≥ 100,000
+  whose radius-20 area reaches 1,500,000, every player in the box inflated
+  by `clamp(aura/3500, 3, 15)` has `ceil(aura/250/spotCount)` aura inserted
+  into their player aura (effect-powder inhibited), draining the same from
+  the spot). Gate first in the brief on the two missing surfaces: a public
+  player-aura insertion/read at the pin (`insertAuraIntoPlayer`'s analogue)
+  and carrying the `aura_cache` item its display icon names; absent a part
+  it is `blocked(<symbol>)`. Animal (effect powder, egg-to-chicken spawn,
+  animals in love) stays behind it; ore spawn, the nether-grass branches
+  and the standing blocks (`no-public-fire-helper`,
+  `no-faithful-bush-target-set`, `no-carried-*`,
+  `no-living-heal-effect-read`, `no-neutralmob-class-test`) are untouched.
+- **Why it fits:** `deep`-tier logic on owned infrastructure (the
+  per-second driver, the spot store, the box scan breathless/anger already
+  use) — if the player-aura surface exists; otherwise it is a
+  gate-and-stop slice like the generator-cap derivation.
+- **In-game assertion:** a rich spot (four blooms in one cell, 600,000
+  spot, radius-20 area exactly tuned via `/naturesaura aura … 20`) with the
+  player standing inside the inflated box gains exactly the parsed
+  per-player amount within one effect second (read back through whatever
+  player-aura readout the gate finds, or the spot falling by exactly that
+  amount per player in the box), while a player 100 blocks east at spot 0
+  gains nothing; `/naturesaura spot`/`aura` prove the threshold.
+  `SELFTEST=effect-cacherecharge` inverts the inside-player assertion to
+  `EXIT:1`; phases A-W stay green in the same run. Re-read
+  `CacheRechargeEffect` and the player-aura API in full at tag `41.10`
+  before writing the brief — do not guess the amount formula or the
+  insertion surface from this note.

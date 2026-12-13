@@ -22,6 +22,8 @@
 //! harness surface; at a positive spot whose radius-30 area reaches 1,500,000 the
 //! plant-boost effect bonemeals plants near it through `LevelRef::bone_meal` and drains
 //! 3,500 aura per valid growth from the fullest spot in radius 25 (Overworld only);
+//! at a negative spot the replenishing effect drains the nearest ancient leaves'
+//! passive container within radius 25 by 500 aura back into the spot (Overworld only);
 //! in the Nether, at a negative spot whose radius-50 area is negative, the
 //! nether-decay effect degrades glowstone to netherrack, nylium and netherrack
 //! to soul soil, and soul soil to soul sand (its fire branch has no public pin
@@ -66,20 +68,21 @@ use mod_api::{
     UseItemOnEvent, UseWithoutItemEvent,
 };
 use runtime::{
-    ALTAR_CHECK_TICKS, ALTAR_MAX_AURA, ALTAR_RADIUS, ALTAR_RECIPES, ANGER_RADIUS, Altar, AltarPart,
-    BLOOM_GENERATED_AURA, BREATHLESS_DURATION, BREATHLESS_RADIUS, ChunkAura, DEFAULT_AURA,
-    EXPLOSION_RADIUS, FLOWER_GENERATOR_TICKS, FlowerConsumed, GENERATE_RADIUS, GRASS_DIE_RADIUS,
-    LEAVES_TAG, LEVEL_ADMINS, LOGS_TAG, MOSS_GENERATOR_AURA, MOSS_GENERATOR_TICKS,
-    NETHER_DECAY_RADIUS, NYLIUM_TAG, OAK_GENERATOR_AURA, OakQueue, PLANT_BOOST_COST,
-    PLANT_BOOST_DRAIN_RADIUS, PLANT_BOOST_RADIUS, SMALL_FLOWERS_TAG, SPREAD_AREA_RADIUS,
-    SPREAD_MAX_INSTALLMENTS, SPREAD_TARGET_RADIUS, altar_complete, altar_parts, altar_recipe,
-    anger, anger_target_player, balance_amount, balance_due, balance_radius, balance_search_radius,
-    breathless, breathless_due, breathless_should_tick, can_generate, explosion, explosion_due,
-    explosion_target, flower_diminished, flower_targets, grass_die, grass_die_replacement,
-    grass_die_targets, is_neutral_mob, is_sapling_block, may_inspect, moss_targets, nether_decay,
+    ALTAR_CHECK_TICKS, ALTAR_MAX_AURA, ALTAR_RADIUS, ALTAR_RECIPES, ANCIENT_LEAVES_AURA,
+    ANGER_RADIUS, Altar, AltarPart, BLOOM_GENERATED_AURA, BREATHLESS_DURATION, BREATHLESS_RADIUS,
+    ChunkAura, DEFAULT_AURA, EXPLOSION_RADIUS, FLOWER_GENERATOR_TICKS, FlowerConsumed,
+    GENERATE_RADIUS, GRASS_DIE_RADIUS, LEAVES_TAG, LEVEL_ADMINS, LOGS_TAG, MOSS_GENERATOR_AURA,
+    MOSS_GENERATOR_TICKS, NETHER_DECAY_RADIUS, NYLIUM_TAG, OAK_GENERATOR_AURA, OakQueue,
+    PLANT_BOOST_COST, PLANT_BOOST_DRAIN_RADIUS, PLANT_BOOST_RADIUS, REPLENISH_RADIUS,
+    SMALL_FLOWERS_TAG, SPREAD_AREA_RADIUS, SPREAD_MAX_INSTALLMENTS, SPREAD_TARGET_RADIUS,
+    altar_complete, altar_parts, altar_recipe, anger, anger_target_player, balance_amount,
+    balance_due, balance_radius, balance_search_radius, breathless, breathless_due,
+    breathless_should_tick, can_generate, explosion, explosion_due, explosion_target,
+    flower_diminished, flower_targets, grass_die, grass_die_replacement, grass_die_targets,
+    is_neutral_mob, is_sapling_block, may_inspect, moss_targets, nether_decay,
     nether_decay_replacement, nether_decay_targets, oak_generator_search, oak_replacement,
     plant_boost, plant_boost_exempt, plant_boost_targets, pos_as_long, pos_of_long, recipe_at,
-    spread_choice, spread_fizzles, spread_gate, spread_installment, spread_offsets,
+    replenish_pick, spread_choice, spread_fizzles, spread_gate, spread_installment, spread_offsets,
     spread_origin_for, transfer_is_complete,
 };
 
@@ -93,6 +96,11 @@ const MOSS_GENERATOR: &str = "naturesaura:moss_generator";
 const FLOWER_GENERATOR: &str = "naturesaura:flower_generator";
 /// The oak generator (`BlockOakGenerator`, the Canopy Diminisher).
 const OAK_GENERATOR: &str = "naturesaura:oak_generator";
+/// The ancient leaves (`BlockAncientLeaves`): upstream's only
+/// `ISpotDrainable` block entity, a passive aura container the replenishing
+/// effect drains; its saved container key is also `aura`
+/// (`BasicAuraContainer.writeNBT`).
+const ANCIENT_LEAVES: &str = "naturesaura:ancient_leaves";
 /// The generator limit remover (`BlockGeneratorLimitRemover`, the Creational
 /// Catalyst): only its presence directly below a generator is gameplay.
 const LIMIT_REMOVER: &str = "naturesaura:generator_limit_remover";
@@ -106,6 +114,7 @@ const ALTAR_TYPE: &str = "nature_altar";
 const MOSS_TYPE: &str = "moss_generator";
 const FLOWER_TYPE: &str = "flower_generator";
 const OAK_TYPE: &str = "oak_generator";
+const ANCIENT_TYPE: &str = "ancient_leaves";
 
 /// The altar's one item slot (`ItemStackHandlerNA(1, this, true)`).
 const ALTAR_SLOT: u32 = 0;
@@ -128,6 +137,9 @@ const UNSET: i32 = -1;
 /// string per block read. Registration runs before any hook.
 static BLOOM_KEY: OnceLock<BlockKey> = OnceLock::new();
 static ALTAR_KEY: OnceLock<BlockKey> = OnceLock::new();
+/// The ancient leaves' key, so the replenishing pass compares block identity
+/// while filtering the enumerated block entities.
+static ANCIENT_KEY: OnceLock<BlockKey> = OnceLock::new();
 /// The three recipes' output items, resolved once at load: the altar's tick needs an
 /// `ItemKey` to put in its slot, while [`runtime`] names items by id only. The assert in
 /// `register` keeps this count equal to `ALTAR_RECIPES.len()`.
@@ -692,6 +704,30 @@ impl BlockEntityPart for OakPart {
 }
 
 // ---------------------------------------------------------------------------
+// The ancient leaves: a block entity Part holding a passive aura container
+// ---------------------------------------------------------------------------
+
+/// `BlockEntityAncientLeaves`: its only saved state is the container's aura
+/// (`BasicAuraContainer.writeNBT`'s `aura` key, written when the save is not
+/// the block-item form), starting full at 2,000. Upstream's tile never ticks
+/// (the empty-container decay is the block's random tick, not ported), so
+/// this Part subscribes to no tick: it only supplies the fresh compound.
+struct AncientPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for AncientPart {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for AncientPart {
+    /// A fresh ancient leaves block holds a full container.
+    fn block_entity(&self, _: LevelSide, _: &mut BlockEntityEvent<'_>) -> Option<Compound> {
+        let mut nbt = Compound::new();
+        write_int(&mut nbt, KEY_AURA, ANCIENT_LEAVES_AURA);
+        Some(nbt)
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The altar: a block entity Part and a click Part
 // ---------------------------------------------------------------------------
 
@@ -923,7 +959,7 @@ const EFFECT_TICKS: u64 = 20;
 /// wider than the effect's own 75-block scatter and 50-block area radius.
 const EFFECT_CHUNKS: i32 = 8;
 
-/// One passing second: apply the grass-die, plant-boost, balance, breathless,
+/// One passing second: apply the grass-die, plant-boost, replenishing, balance, breathless,
 /// spread and nether-decay effects at every spot the port can see, in the
 /// artefact's registration order, then the spot's fizzle-out check. Upstream
 /// walks `LevelData.auraChunksWithSpots` and calls each effect's `update` per
@@ -970,6 +1006,12 @@ fn effects_second(
                         }
                         if in_overworld {
                             plant_boost_at(host, level, pos, amount);
+                        }
+                        // `ReplenishingEffect.appliesHere` is unconditional;
+                        // its container accepts only the Overworld aura type,
+                        // which is the gate inside this pass.
+                        if in_overworld {
+                            replenish_at(host, level, pos);
                         }
                         if balance {
                             balance_at(host, pos);
@@ -1092,6 +1134,60 @@ fn plant_pos_for(host: &dyn Host, level: LevelRef, raw: [i32; 3], dist: i32) -> 
         }
     }
     [raw[0], raw[1] - 1, raw[2]]
+}
+
+/// One spot's replenishing pass (`ReplenishingEffect.update`), every effect
+/// second in the Overworld. The threshold, the radius-25 sphere and the
+/// passive drain live in [`runtime`]; this function enumerates the block
+/// entities of the radius-25 box through the pin's public
+/// `LevelRef::block_entities` (the `Helper.getBlockEntitiesInArea` analogue:
+/// loaded chunks, maxima exclusive, hence the `+1`), keeps the ancient
+/// leaves by block identity, drains the picked container through the saved
+/// compound (the accessor's client update is upstream's `sendToClients`),
+/// and stores what moved into the effect spot `aimForZero`, as upstream's
+/// `storeAura(pos, drained)` overload does. The amount is re-read live, the
+/// balance precedent. A `None` enumeration (a box over more than 64 chunks
+/// can never arise at radius 25, which spans at most 5x5) simply passes.
+fn replenish_at(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) {
+    let amount = amount_at(host, pos);
+    if amount >= 0 {
+        return;
+    }
+    let min = [
+        pos[0] - REPLENISH_RADIUS,
+        pos[1] - REPLENISH_RADIUS,
+        pos[2] - REPLENISH_RADIUS,
+    ];
+    let max = [
+        pos[0] + REPLENISH_RADIUS + 1,
+        pos[1] + REPLENISH_RADIUS + 1,
+        pos[2] + REPLENISH_RADIUS + 1,
+    ];
+    let Some(ats) = level.block_entities(host, min, max) else {
+        return;
+    };
+    let mut candidates = Vec::new();
+    for at in ats {
+        if !is_block(host, level, at.pos, &ANCIENT_KEY) {
+            continue;
+        }
+        let Some(stored) = host
+            .block_entity(level, at.pos)
+            .and_then(|entity| entity.data(host))
+            .map(|nbt| read_int(&nbt, KEY_AURA).clamp(0, ANCIENT_LEAVES_AURA))
+        else {
+            continue;
+        };
+        candidates.push((at.pos, stored));
+    }
+    let Some(pick) = replenish_pick(pos, amount, &candidates) else {
+        return;
+    };
+    let mut data = Compound::new();
+    write_int(&mut data, KEY_AURA, pick.remaining);
+    if merge_data(host, level, pick.pos, data) {
+        store_at(host, pos, pick.drained);
+    }
 }
 
 /// One spot's balance pass (`BalanceEffect.update`), due every 200 ticks in
@@ -1495,7 +1591,7 @@ impl Hooks for Mod {
         Flow::Continue
     }
 
-    /// Declare the five block entity types (each held by its own block), their Parts, the
+    /// Declare the six block entity types (each held by its own block), their Parts, the
     /// altar's one item slot, the click Part and the recipe outputs.
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
         assert_eq!(
@@ -1507,6 +1603,7 @@ impl Hooks for Mod {
         let altar = r.block_key(ALTAR);
         let _ = BLOOM_KEY.set(bloom);
         let _ = ALTAR_KEY.set(altar);
+        let _ = ANCIENT_KEY.set(r.block_key(ANCIENT_LEAVES));
         let _ = RECIPE_OUTPUTS.set(array::from_fn(|index| {
             r.item_key(ALTAR_RECIPES[index].output)
         }));
@@ -1532,6 +1629,12 @@ impl Hooks for Mod {
             .blocks(&[OAK_GENERATOR])
             .build();
         let _ = r.block_entity_part(&oak_type, OakPart);
+
+        let ancient_type = r
+            .block_entity_type(ANCIENT_TYPE)
+            .blocks(&[ANCIENT_LEAVES])
+            .build();
+        let _ = r.block_entity_part(&ancient_type, AncientPart);
 
         let altar_type = r.block_entity_type(ALTAR_TYPE).blocks(&[ALTAR]).build();
         let _ = r.block_entity_part(&altar_type, AltarEntityPart);

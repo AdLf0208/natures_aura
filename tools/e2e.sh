@@ -108,6 +108,17 @@
 #       as; see phase V), not the joined account's entity UUID.
 #       SELFTEST=effect-anger inverts the inside-wolf assertion and
 #       must FAIL.
+#  W    the replenishing drain-spot effect: at a -2,500,000 spot in the
+#       Overworld the ancient leaves on the spot passively drain exactly
+#       500 aura (of their full 2,000 container) back into the spot within
+#       one effect second, while the leaves 100 blocks east at spot 0 keep
+#       their full 2,000. Twenty 80,000 partner spots inside radius 25 hold
+#       the radius-25 area at exactly 100,000 (deviation 900,000), below
+#       spread's 1,000,000 floor, and each partner sits below balance's
+#       100,000 floor, so no other effect can move the debt inside the read
+#       window; the debt is drained last, after the partners are tuned.
+#       SELFTEST=effect-replenishing inverts the risen-spot assertion and
+#       must FAIL.
 #
 # The game is a launcher-built client that carries the flat `.hmod` (the SDK
 # format, 2026-11-18): no `--dev-mod`, because `assets/` and `data/` travel in
@@ -323,6 +334,28 @@ ANY=200
 ANZ=40
 ANCX=$((ANX + 100))
 ANGER_MAX_POLLS=80
+# The replenishing patch: a -2,500,000 spot at RPX in the Overworld, 200
+# blocks east of the anger patch. Twenty partner blooms inside radius 25,
+# each drained to exactly 80,000 (below balance's floor), hold the radius-25
+# area at exactly 100,000 once the debt is drained: deviation 900,000 stays
+# below spread's 1,000,000 floor at the debt and every partner, so spread
+# can never fire inside the read window. The ancient leaves on the spot and
+# the control leaves 100 blocks east start with full 2,000-aura containers
+# (the block entity's initial compound).
+RPX=2080
+RPY=200
+RPZ=40
+RPCX=$((RPX + 100))
+REPLENISH_SPOT=-2500000
+REPLENISH_AFTER=-2499500
+REPLENISH_PARTNERS=20
+REPLENISH_PARTNER_SPOT=80000
+REPLENISH_AREA_BEFORE=2600000
+REPLENISH_AREA_AFTER=100500
+REPLENISH_PASSIVE=500
+ANCIENT_FULL=2000
+ANCIENT_AFTER=$((ANCIENT_FULL - REPLENISH_PASSIVE))
+REPLENISH_MAX_POLLS=40
 # The nether-decay patch: in the Nether at negative x, so its chunk coords share
 # no radius-50 area with any Overworld spot above (all at x >= 150). One
 # -2,500,000 spot: radius-50 area -1,500,000, count 1, so the artefact's
@@ -426,9 +459,12 @@ arena() {
         fi
     done
     [ "$loaded" = true ] || fail "the arena chunk never loaded"
-    ctl command "execute in minecraft:overworld run fill $((AX - 10)) $((AY - 1)) $((AZ - 10)) $((AX + 12)) $((AY - 1)) $((AZ + 10)) minecraft:dirt" >/dev/null
+    # The floor reaches AX+20 (not the older AX+12): phase H's row extends
+    # past the old fill edge, and off it the player fell to the terrain and
+    # died (dead screen on ctl break; measured by probe).
+    ctl command "execute in minecraft:overworld run fill $((AX - 10)) $((AY - 1)) $((AZ - 10)) $((AX + 20)) $((AY - 1)) $((AZ + 10)) minecraft:dirt" >/dev/null
     ctl wait 6 >/dev/null
-    ctl command "execute in minecraft:overworld run fill $((AX - 10)) $AY $((AZ - 10)) $((AX + 12)) $((AY + 8)) $((AZ + 10)) minecraft:air" >/dev/null
+    ctl command "execute in minecraft:overworld run fill $((AX - 10)) $AY $((AZ - 10)) $((AX + 20)) $((AY + 8)) $((AZ + 10)) minecraft:air" >/dev/null
     ctl wait 6 >/dev/null
     ctl command "execute in minecraft:overworld run kill @e[type=!player]" >/dev/null
     ctl command "execute in minecraft:overworld run tp @s $AX.5 $AY $AZ.5" >/dev/null
@@ -733,15 +769,15 @@ echo "== H: every carried item is give-able, every block places and drops, unkno
 for id in naturesaura:aura_bloom naturesaura:nature_altar naturesaura:gold_brick \
           naturesaura:infused_stone naturesaura:decayed_leaves naturesaura:moss_generator \
           naturesaura:flower_generator naturesaura:oak_generator naturesaura:generator_limit_remover naturesaura:infused_iron \
-          naturesaura:tainted_gold naturesaura:gold_fiber; do
+          naturesaura:tainted_gold naturesaura:gold_fiber naturesaura:ancient_leaves; do
     ctl command "clear @s" >/dev/null
     ctl give "$id" 1 >/dev/null || fail "give $id failed"
     ctl wait 3
     held=$(ctl inventory | jq -r --arg i "$id" '.counts[$i] // 0')
     [ "$held" -ge 1 ] || fail "$id is not in the inventory after give ($held)"
 done
-echo "  all twelve carried items read back from the inventory"
-# Nine blocks on the arena floor, each read back after placement.
+echo "  all thirteen carried items read back from the inventory"
+# Ten blocks on the arena floor, each read back after placement.
 ctl command "execute in minecraft:overworld run setblock $((AX - 6)) $AY $((AZ + 8)) naturesaura:aura_bloom" >/dev/null
 ctl command "execute in minecraft:overworld run setblock $((AX - 4)) $AY $((AZ + 8)) naturesaura:infused_stone" >/dev/null
 ctl command "execute in minecraft:overworld run setblock $((AX - 2)) $AY $((AZ + 8)) naturesaura:gold_brick" >/dev/null
@@ -751,16 +787,26 @@ ctl command "execute in minecraft:overworld run setblock $((AX + 8)) $AY $((AZ +
 ctl command "execute in minecraft:overworld run setblock $((AX + 10)) $AY $((AZ + 8)) naturesaura:generator_limit_remover" >/dev/null
 ctl command "execute in minecraft:overworld run setblock $((AX + 12)) $AY $((AZ + 8)) naturesaura:flower_generator" >/dev/null
 ctl command "execute in minecraft:overworld run setblock $((AX + 14)) $AY $((AZ + 8)) naturesaura:oak_generator" >/dev/null
+# Persistent, as phase K's oak leaves are: the leaves template decays a
+# non-persistent distance-7 block on a random tick with no log near it,
+# which took this block before phase I could break it (measured red). The
+# cell is remote (AX+50, same row): phase F's spread left a -144,000
+# recipient at (200,200,15), and an ancient leaves in the arena row sits
+# inside its radius 25, so replenishing drained the container into that
+# spot at 500 a second between H and I and moved phase K's exact area
+# read (measured red: -143,000). Out here nothing negative is near.
+ctl command "execute in minecraft:overworld run setblock $((AX + 50)) $AY $((AZ + 8)) naturesaura:ancient_leaves[persistent=true]" >/dev/null
 ctl wait 6
 for pair in "naturesaura:aura_bloom $((AX - 6))" "naturesaura:infused_stone $((AX - 4))" \
             "naturesaura:gold_brick $((AX - 2))" "naturesaura:nature_altar $AX" \
             "naturesaura:decayed_leaves $((AX + 2))" "naturesaura:moss_generator $((AX + 8))" \
             "naturesaura:generator_limit_remover $((AX + 10))" \
-            "naturesaura:flower_generator $((AX + 12))" "naturesaura:oak_generator $((AX + 14))"; do
+            "naturesaura:flower_generator $((AX + 12))" "naturesaura:oak_generator $((AX + 14))" \
+            "naturesaura:ancient_leaves $((AX + 50))"; do
     set -- $pair
     [ "$(block_name "$2" "$AY" $((AZ + 8)))" = "$1" ] || fail "$1 did not place"
 done
-echo "  aura_bloom, infused_stone, gold_brick, nature_altar, decayed_leaves, moss_generator, flower_generator, oak_generator and generator_limit_remover each placed and read back"
+echo "  aura_bloom, infused_stone, gold_brick, nature_altar, decayed_leaves, moss_generator, flower_generator, oak_generator, generator_limit_remover and ancient_leaves each placed and read back"
 unknown=$(ctl command "give @s naturesaura:not_an_item 1" | jq -r '.chat[]?' | tr '\n' ' ')
 echo "  give naturesaura:not_an_item: $unknown"
 case "$unknown" in
@@ -827,9 +873,36 @@ got=$(jq -r '.drops["naturesaura:decayed_leaves"] // 0' <<<"$reply")
 [ "$got" -ge 1 ] || fail "silk touch did not drop decayed leaves: $reply"
 [ "$(block_name $((AX + 6)) "$AY" $((AZ + 8)))" = "minecraft:air" ] \
     || fail "the silk-touch-broken decayed leaves are still there"
+# Ancient leaves use the jar's silk-touch-only loot table too (the block
+# phase H placed above is still at AX+50; a broken block carries no
+# container aura, as upstream's BLOCK save type does not write it). The
+# remote cell gets its own dirt floor first: breaking it stands the player
+# at AX+48, past the arena fill.
+ctl command "execute in minecraft:overworld run fill $((AX + 46)) $((AY - 1)) $((AZ + 6)) $((AX + 54)) $((AY - 1)) $((AZ + 10)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "item replace entity @s hotbar.0 with minecraft:iron_pickaxe 1" >/dev/null
+ctl wait 4
+ctl select 1 >/dev/null
+reply=$(break_block $((AX + 50)) "$AY" $((AZ + 8)))
+echo "  ancient leaves, plain pickaxe: $reply"
+got=$(jq -r '.drops["naturesaura:ancient_leaves"] // 0' <<<"$reply")
+[ "$got" -eq 0 ] || fail "ancient leaves dropped themselves without silk touch ($got): $reply"
+ctl command "item replace entity @s hotbar.0 with minecraft:iron_pickaxe[minecraft:enchantments={\"minecraft:silk_touch\":1}]" >/dev/null
+ctl wait 4
+ctl select minecraft:iron_pickaxe >/dev/null
+held=$(ctl inventory | jq -c '.held')
+grep -q "silk_touch" <<<"$held" || fail "the silk-touch pickaxe has no enchantment: $held"
+ctl command "execute in minecraft:overworld run setblock $((AX + 50)) $AY $((AZ + 8)) naturesaura:ancient_leaves[persistent=true]" >/dev/null
+ctl wait 4
+reply=$(break_block $((AX + 50)) "$AY" $((AZ + 8)))
+echo "  ancient leaves, silk touch: $reply"
+got=$(jq -r '.drops["naturesaura:ancient_leaves"] // 0' <<<"$reply")
+[ "$got" -ge 1 ] || fail "silk touch did not drop ancient leaves: $reply"
+[ "$(block_name $((AX + 50)) "$AY" $((AZ + 8)))" = "minecraft:air" ] \
+    || fail "the silk-touch-broken ancient leaves are still there"
 ctl command "gamemode creative @s" >/dev/null
 ctl command "clear @s" >/dev/null
-echo "  all nine carried loot tables dropped their block (decayed leaves only with silk touch)"
+echo "  all ten carried loot tables dropped their block (decayed and ancient leaves only with silk touch)"
 
 echo "== J: a drained spot kills grass; an undrained spot under grass does not =="
 # Balance hygiene (the phase-R effect): the arena bloom spot is still at or
@@ -1867,4 +1940,102 @@ ctl command "execute in minecraft:overworld run effect clear @a minecraft:resist
 ctl command "gamemode creative @s" >/dev/null
 echo "  inside wolf angry_at $INSIDE_INTS is exactly the player reference UUID (offline_uuid Player; the joined account UUID is $PLAYER_INTS), control wolf none: anger set every neutral mob in the box inflated by dist=min(|area|/50000,75)=30 on the nearest player within 25, every 100 ticks, whatever spread's fills did to the spot itself"
 
-echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, both carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all twelve carried items read back, all nine carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone, and balance moves exactly spot/50 from a rich spot into the deepest debt in its radius-80 area while conserving the area's aura and leaving a sub-100,000 control spot untouched, and spread moves exactly 72% (432,000) out of a 600,000 spot whose radius-25 area deviates by 1,000,000 into its offset spots within one effect second while conserving the radius-25 area and leaving a 400,000 control below its floor untouched, and breathless gives the cow inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) 300 ticks of naturesaura:breathless at amplifier 0 every 100 ticks while the cow 100 blocks east at spot 0 carries none, and explosion destroys the floor cells at and beside a lone -29,000,000 spot's column (radius-85 area -28,000,000 at the gate: chance 0, strength 5, dist 100) within one 40-tick boundary while the patch 200 blocks east at spot 0 stays dirt, and anger sets the wolf inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) on the player — its parsed angry_at is exactly the pin's player reference UUID — while the wolf 100 blocks east at spot 0 carries none"
+echo "== W: replenishing drains the ancient leaves on a negative spot passively by 500 into the spot; the control leaves 100 blocks east keep their full container =="
+# The container readback is the pin's `/data get block … aura` through
+# `ctl command` (the phase-T/V entity precedent), parsed from the reply;
+# the whole-compound probe line is logged once at the baseline so the
+# reply shape is in the evidence whatever the parse sees. Both leaves
+# blocks are persistent (the phase-K oak-leaves precedent) so the leaves
+# template's own distance decay cannot take them inside the read window:
+# upstream's block is a LeavesBlock too, and its persistent flag is the
+# same exemption.
+ancient_aura_of() { # ancient_aura_of X Y Z — ANCIENT_AURA holds the parsed container aura (empty when unparsed)
+    REPLY=$(ctl command "execute in minecraft:overworld run data get block $1 $2 $3 aura" 2>&1 || true)
+    echo "  data get block at $1,$2,$3 aura: $REPLY" >&2
+    ANCIENT_AURA=$(sed -n 's/.*aura: \(-\{0,1\}[0-9][0-9]*\).*/\1/p' <<<"$REPLY" | head -1)
+    [ -n "$ANCIENT_AURA" ] || ANCIENT_AURA=$(sed -n 's/.*data: \(-\{0,1\}[0-9][0-9]*\).*/\1/p' <<<"$REPLY" | head -1)
+}
+ctl command "execute in minecraft:overworld run tp @s $RPX.5 $RPY $RPZ.5" >/dev/null
+ctl wait 40
+ctl command "execute in minecraft:overworld run fill $((RPX - 30)) $((RPY - 1)) $((RPZ - 30)) $((RPCX + 10)) $((RPY - 1)) $((RPZ + 30)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run fill $((RPX - 30)) $RPY $((RPZ - 30)) $((RPCX + 10)) $((RPY + 3)) $((RPZ + 30)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+# Twenty partner blooms on the radius-25 grid (every offset but the centre
+# and the four corners, whose squared distance 800 exceeds the sphere),
+# each drained to exactly 80,000. The debt is drained LAST: while tuning,
+# no negative spot exists within balance's radius-80 reach, so a 200-tick
+# boundary landing on a fresh 150,000 bloom finds no debt to fill.
+partner_count=0
+for dx in -20 -10 0 10 20; do
+    for dz in -20 -10 0 10 20; do
+        [ "$dx" = 0 ] && [ "$dz" = 0 ] && continue
+        if [ "${dx#-}" = 20 ] && [ "${dz#-}" = 20 ]; then continue; fi
+        px=$((RPX + dx))
+        pz=$((RPZ + dz))
+        ctl command "execute in minecraft:overworld run setblock $px $RPY $pz naturesaura:aura_bloom" >/dev/null
+        ctl wait 3 >/dev/null
+        spot "$px" "$RPY" "$pz"
+        [ "$SPOT" = 150000 ] || fail "the partner bloom at $px,$pz read spot $SPOT, expected 150000"
+        say "naturesaura drain $px $RPY $pz 70000"
+        ctl wait 3 >/dev/null
+        spot "$px" "$RPY" "$pz"
+        [ "$SPOT" = "$REPLENISH_PARTNER_SPOT" ] || fail "the partner spot at $px,$pz read $SPOT, expected $REPLENISH_PARTNER_SPOT"
+        partner_count=$((partner_count + 1))
+    done
+done
+expect "the replenishing partner spot count" "$partner_count" "$REPLENISH_PARTNERS"
+aura "$RPX" "$RPY" "$RPZ" 25
+expect "the radius-25 area before the drain (twenty partners, no debt yet)" "$AREA" "$REPLENISH_AREA_BEFORE"
+expect "the radius-25 spot count before the drain" "$COUNT" "$REPLENISH_PARTNERS"
+ctl command "execute in minecraft:overworld run setblock $RPX $RPY $RPZ naturesaura:ancient_leaves[persistent=true]" >/dev/null
+ctl command "execute in minecraft:overworld run setblock $RPCX $RPY $RPZ naturesaura:ancient_leaves[persistent=true]" >/dev/null
+ctl wait 10 >/dev/null
+expect "the ancient leaves on the debt spot placed" "$(block_name "$RPX" "$RPY" "$RPZ")" "naturesaura:ancient_leaves"
+expect "the control ancient leaves placed" "$(block_name "$RPCX" "$RPY" "$RPZ")" "naturesaura:ancient_leaves"
+PROBE=$(ctl command "execute in minecraft:overworld run data get block $RPX $RPY $RPZ" 2>&1 || true)
+echo "  data get block at $RPX,$RPY,$RPZ (whole-compound probe): $PROBE" >&2
+ancient_aura_of "$RPX" "$RPY" "$RPZ"
+[ -n "$ANCIENT_AURA" ] || fail "the inside ancient leaves container readback did not parse: $REPLY"
+expect "the inside ancient leaves container before the drain" "$ANCIENT_AURA" "$ANCIENT_FULL"
+ancient_aura_of "$RPCX" "$RPY" "$RPZ"
+[ -n "$ANCIENT_AURA" ] || fail "the control ancient leaves container readback did not parse: $REPLY"
+expect "the control ancient leaves container before the drain" "$ANCIENT_AURA" "$ANCIENT_FULL"
+spot "$RPCX" "$RPY" "$RPZ"
+expect "the control cell's spot before the drain" "$SPOT" 0
+say "naturesaura drain $RPX $RPY $RPZ 2500000"
+ctl wait 10 >/dev/null
+# Poll to the first changed read: passes fall every 20 ticks and each poll
+# cycle is a few ticks, so the first changed read is exactly one pass
+# (the phase-Q/S precedent) — the spot rises by the one deterministic
+# passive drain, 500, and nothing else in this geometry can move it.
+replenish_polls=0
+AFTER_SPOT=""
+while [ "$replenish_polls" -lt "$REPLENISH_MAX_POLLS" ]; do
+    spot "$RPX" "$RPY" "$RPZ"
+    if [ "$SPOT" != "$REPLENISH_SPOT" ]; then
+        AFTER_SPOT=$SPOT
+        break
+    fi
+    ctl wait 5 >/dev/null
+    replenish_polls=$((replenish_polls + 1))
+done
+echo "  poll $replenish_polls: debt spot $REPLENISH_SPOT -> ${AFTER_SPOT:-unchanged}"
+if [ "$SELFTEST" = effect-replenishing ]; then
+    expect "the debt spot after replenishing (selftest: must fail)" "${AFTER_SPOT:-$REPLENISH_SPOT}" "$REPLENISH_SPOT"
+else
+    expect "the debt spot after one replenishing pass" "${AFTER_SPOT:-unchanged}" "$REPLENISH_AFTER"
+fi
+aura "$RPX" "$RPY" "$RPZ" 25
+expect "the radius-25 area after one replenishing pass" "$AREA" "$REPLENISH_AREA_AFTER"
+expect "the radius-25 spot count after the drain" "$COUNT" 21
+ancient_aura_of "$RPX" "$RPY" "$RPZ"
+expect "the inside ancient leaves container after one pass" "$ANCIENT_AURA" "$ANCIENT_AFTER"
+ancient_aura_of "$RPCX" "$RPY" "$RPZ"
+expect "the control ancient leaves container after one pass" "$ANCIENT_AURA" "$ANCIENT_FULL"
+spot "$RPCX" "$RPY" "$RPZ"
+expect "the control cell's spot after one pass" "$SPOT" 0
+expect "the ancient leaves on the debt spot still stand" "$(block_name "$RPX" "$RPY" "$RPZ")" "naturesaura:ancient_leaves"
+echo "  debt spot $REPLENISH_SPOT -> $REPLENISH_AFTER, radius-25 area $REPLENISH_AREA_BEFORE -> $REPLENISH_AREA_AFTER (100500 = 100000 after the drain plus the 500 that moved), inside container $ANCIENT_FULL -> $ANCIENT_AFTER, control container $ANCIENT_FULL and spot 0: replenishing drained the nearest ancient leaves passively by exactly 500 into the negative spot within one effect second, while the leaves 100 blocks east were untouched"
+
+echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, both carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all thirteen carried items read back, all ten carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone, and balance moves exactly spot/50 from a rich spot into the deepest debt in its radius-80 area while conserving the area's aura and leaving a sub-100,000 control spot untouched, and spread moves exactly 72% (432,000) out of a 600,000 spot whose radius-25 area deviates by 1,000,000 into its offset spots within one effect second while conserving the radius-25 area and leaving a 400,000 control below its floor untouched, and breathless gives the cow inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) 300 ticks of naturesaura:breathless at amplifier 0 every 100 ticks while the cow 100 blocks east at spot 0 carries none, and explosion destroys the floor cells at and beside a lone -29,000,000 spot's column (radius-85 area -28,000,000 at the gate: chance 0, strength 5, dist 100) within one 40-tick boundary while the patch 200 blocks east at spot 0 stays dirt, and anger sets the wolf inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) on the player — its parsed angry_at is exactly the pin's player reference UUID — while the wolf 100 blocks east at spot 0 carries none, and replenishing drains the ancient leaves on a -2,500,000 Overworld spot passively by exactly 500 aura into the spot within one effect second (radius-25 area 100,000 after the drain, held there by twenty sub-balance partner spots against spread) while the leaves 100 blocks east at spot 0 keep their full 2,000-aura container"

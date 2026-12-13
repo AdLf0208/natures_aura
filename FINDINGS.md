@@ -186,8 +186,14 @@ the spot list, the altar's container, the slot's item).
   player within 25 through the pin's `MobRef::set_target`; the
   `instanceof NeutralMob` test itself is
   `blocked(no-neutralmob-class-test)` and matched by entity id instead —
-  see `notes.md`).
-  The replenishing, animal, cache-recharge
+  see `notes.md`) and replenishing (0.2.18: every effect second at a
+  negative spot in the Overworld, the nearest `ISpotDrainable` block entity
+  within radius 25 — upstream's only one is the ancient leaves' passive
+  container, 2,000 stored, 500 per passive drain — is drained by
+  `min(500, -spot, stored)` and the aura is stored back into the spot
+  `aimForZero`; upstream makes 1–6 random picks with replacement, the port
+  makes one deterministic nearest-drainable pick — see `notes.md`).
+  The animal, cache-recharge
   and nether-grass effects remain later slices.
 - **The other natural sources** (oak/moss/flower/potion/firework/chorus/animal
   generators), the **aura detector/timer**, the **aura containers for items**

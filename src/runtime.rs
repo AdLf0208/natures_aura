@@ -1156,6 +1156,95 @@ pub fn anger_target_player(mob_pos: [f64; 3], player_positions: &[[f64; 3]]) -> 
 }
 
 // ---------------------------------------------------------------------------
+// Drain-spot passive effect: replenishing (`ReplenishingEffect`)
+// ---------------------------------------------------------------------------
+
+/// The radius the replenishing effect collects drainable block entities over
+/// (`Helper.getBlockEntitiesInArea(level, pos, 25, …)`).
+pub const REPLENISH_RADIUS: i32 = 25;
+
+/// What one passive drain takes at most (`NaturalAuraContainer`'s
+/// `drainAmount` for the ancient leaves' container).
+pub const REPLENISH_PASSIVE: i32 = 500;
+
+/// The ancient leaves container's stored (and maximum) aura
+/// (`NaturalAuraContainer(TYPE_OVERWORLD, 2000, 500)`; the constructor also
+/// starts the container full).
+pub const ANCIENT_LEAVES_AURA: i32 = 2_000;
+
+/// What one replenishing pass does (`ReplenishingEffect.update`'s single
+/// deterministic pick in the port).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Replenish {
+    /// The drainable block entity's position.
+    pub pos: [i32; 3],
+    /// How much aura moved out of its container into the spot.
+    pub drained: i32,
+    /// What the container holds after the drain.
+    pub remaining: i32,
+}
+
+/// How much one passive drain moves (`NaturalAuraContainer.drainAuraPassively`
+/// through `BasicAuraContainer.drainAura`): `min(500, -spot, stored)`, and
+/// nothing at a non-negative spot or from an empty container. The debt
+/// magnitude is taken in i64 so `i32::MIN` cannot overflow (anger precedent).
+#[must_use]
+pub fn replenish_drain(spot: i32, stored: i32) -> Option<i32> {
+    if spot >= 0 || stored <= 0 {
+        return None;
+    }
+    let drained = i64::from(REPLENISH_PASSIVE)
+        .min(i64::from(spot.unsigned_abs()))
+        .min(i64::from(stored));
+    (drained > 0).then_some(drained as i32)
+}
+
+/// The one candidate a replenishing pass drains, and what it yields.
+///
+/// Upstream collects every `ISpotDrainable` block entity in the radius-25
+/// sphere, makes `nextInt(6) + 1` uniformly random picks with replacement,
+/// and stores each pick's passive drain back into the effect spot. The port
+/// makes exactly one deterministic pick per effect second (upstream's minimum
+/// count, the grass-die/plant-boost minimum-attempts precedent) on the
+/// nearest drainable candidate (squared distance, then position order; the
+/// moss generator's first-target precedent), skipping candidates that would
+/// drain nothing. The Overworld-only type rule (`isAcceptableType` against
+/// the container's `TYPE_OVERWORLD`) is the glue's level gate.
+#[must_use]
+pub fn replenish_pick(
+    spot_pos: [i32; 3],
+    spot_amount: i32,
+    candidates: &[([i32; 3], i32)],
+) -> Option<Replenish> {
+    let limit = i64::from(REPLENISH_RADIUS) * i64::from(REPLENISH_RADIUS);
+    let mut best: Option<(i64, [i32; 3], Replenish)> = None;
+    for &(pos, stored) in candidates {
+        let dx = i64::from(pos[0]) - i64::from(spot_pos[0]);
+        let dy = i64::from(pos[1]) - i64::from(spot_pos[1]);
+        let dz = i64::from(pos[2]) - i64::from(spot_pos[2]);
+        let d2 = dx * dx + dy * dy + dz * dz;
+        if d2 > limit {
+            continue;
+        }
+        let Some(drained) = replenish_drain(spot_amount, stored) else {
+            continue;
+        };
+        let pick = Replenish {
+            pos,
+            drained,
+            remaining: stored - drained,
+        };
+        if best
+            .as_ref()
+            .is_none_or(|(best_d2, best_pos, _)| (d2, pos) < (*best_d2, *best_pos))
+        {
+            best = Some((d2, pos, pick));
+        }
+    }
+    best.map(|(_, _, pick)| pick)
+}
+
+// ---------------------------------------------------------------------------
 // Drain-spot passive effect: balance (`BalanceEffect`)
 // ---------------------------------------------------------------------------
 
@@ -3283,5 +3372,113 @@ mod tests {
         // Vertical distance counts too (squared distance over all axes).
         assert_eq!(anger_target_player(mob, &[[100.5, 226.0, 40.5]]), None);
         assert_eq!(anger_target_player(mob, &[]), None);
+    }
+
+    #[test]
+    fn replenishing_drains_passively_up_to_the_passive_cap_the_debt_and_the_stored_aura() {
+        // The phase-W tune: spot -2,500,000, a full 2,000-aura container.
+        assert_eq!(replenish_drain(-2_500_000, 2_000), Some(500));
+        // The debt caps the drain (`drainAuraPassively(-spot)` through `min(500, amount)`).
+        assert_eq!(replenish_drain(-300, 2_000), Some(300));
+        assert_eq!(replenish_drain(-1, 2_000), Some(1));
+        // An emptier container caps it too (`BasicAuraContainer.drainAura`).
+        assert_eq!(replenish_drain(-2_500_000, 200), Some(200));
+        // A non-negative spot or an empty/negative stored amount drains nothing.
+        assert_eq!(replenish_drain(0, 2_000), None);
+        assert_eq!(replenish_drain(5, 2_000), None);
+        assert_eq!(replenish_drain(-2_500_000, 0), None);
+        assert_eq!(replenish_drain(-2_500_000, -50), None);
+        // `i32::MIN` cannot overflow the debt magnitude.
+        assert_eq!(replenish_drain(i32::MIN, 2_000), Some(500));
+        assert_eq!(REPLENISH_RADIUS, 25);
+        assert_eq!(REPLENISH_PASSIVE, 500);
+        assert_eq!(ANCIENT_LEAVES_AURA, 2_000);
+    }
+
+    #[test]
+    fn replenishing_picks_the_nearest_drainable_leaves_inside_the_sphere() {
+        let spot = [2080, 200, 40];
+        // The leaves on the spot itself drain the passive cap.
+        assert_eq!(
+            replenish_pick(spot, -2_500_000, &[([2080, 200, 40], 2_000)]),
+            Some(Replenish {
+                pos: [2080, 200, 40],
+                drained: 500,
+                remaining: 1_500,
+            })
+        );
+        // The nearest drainable candidate wins; the sphere is distSqr <= 25*25:
+        // (2100,200,50) is about 22 away, (2106,200,40) is 26 away and never picked.
+        assert_eq!(
+            replenish_pick(
+                spot,
+                -2_500_000,
+                &[
+                    ([2100, 200, 50], 2_000),
+                    ([2090, 200, 40], 2_000),
+                    ([2106, 200, 40], 2_000),
+                ]
+            ),
+            Some(Replenish {
+                pos: [2090, 200, 40],
+                drained: 500,
+                remaining: 1_500,
+            })
+        );
+        // Exactly 25 blocks on an axis still counts.
+        assert_eq!(
+            replenish_pick(spot, -2_500_000, &[([2105, 200, 40], 300)]),
+            Some(Replenish {
+                pos: [2105, 200, 40],
+                drained: 300,
+                remaining: 0,
+            })
+        );
+        assert_eq!(
+            replenish_pick(spot, -2_500_000, &[([2080, 226, 40], 2_000)]),
+            None
+        );
+        // An empty nearest candidate is skipped for the next drainable one.
+        assert_eq!(
+            replenish_pick(
+                spot,
+                -2_500_000,
+                &[([2080, 200, 40], 0), ([2090, 200, 40], 2_000)]
+            ),
+            Some(Replenish {
+                pos: [2090, 200, 40],
+                drained: 500,
+                remaining: 1_500,
+            })
+        );
+        // Equidistant candidates break by position order (west before east).
+        assert_eq!(
+            replenish_pick(
+                spot,
+                -2_500_000,
+                &[([2090, 200, 40], 2_000), ([2070, 200, 40], 2_000)]
+            ),
+            Some(Replenish {
+                pos: [2070, 200, 40],
+                drained: 500,
+                remaining: 1_500,
+            })
+        );
+        assert_eq!(replenish_pick(spot, -2_500_000, &[]), None);
+        assert_eq!(
+            replenish_pick(spot, -2_500_000, &[([2080, 200, 40], 0)]),
+            None
+        );
+        // The debt caps the pick (`drainAuraPassively(-spot)`), and a
+        // non-negative spot picks nothing however full the container is.
+        assert_eq!(
+            replenish_pick(spot, -300, &[([2080, 200, 40], 2_000)]),
+            Some(Replenish {
+                pos: [2080, 200, 40],
+                drained: 300,
+                remaining: 1_700,
+            })
+        );
+        assert_eq!(replenish_pick(spot, 0, &[([2080, 200, 40], 2_000)]), None);
     }
 }

@@ -44,6 +44,7 @@ BLOCKS = [
     "flower_generator",
     "oak_generator",
     "generator_limit_remover",
+    "ancient_leaves",
 ]
 ITEMS = ["infused_iron", "tainted_gold", "gold_fiber"]
 
@@ -114,6 +115,15 @@ def item_definition(name: str) -> dict:
 #    port carries it as a plain block because only its id below a generator is
 #    gameplay. Neither block's crafting recipe is carried: both need `token_*`
 #    items this port does not carry.
+#  - `ancient_leaves` is `BlockAncientLeaves extends LeavesBlock`:
+#    `Properties.of().mapColor(COLOR_PINK).strength(0.2F).randomTicks()
+#    .noOcclusion().sound(SoundType.GRASS)`, with a block entity holding the
+#    passive container the replenishing effect drains (its initial aura is
+#    the Part's in `src/lib.rs`). The jar's blockstate is one `""` variant,
+#    which binds over the leaves template's states as the fallback variant.
+#    Its loot table drops itself only to silk touch, as decayed leaves'.
+#    Upstream's empty-container random tick to decayed leaves and its client
+#    colour/particles are not ported (recorded in `notes.md`).
 #  - `decayed_leaves` is `BlockDecayedLeaves`: `Properties.of().strength(0.2F)
 #    .sound(SoundType.GRASS).noOcclusion().randomTicks()`, a plain `BlockImpl` with
 #    one state (the jar's blockstate is a single `""` variant). It is the outcome
@@ -213,6 +223,16 @@ BLOCK_DECLARATIONS = {
             "requires_tool": False,
         },
     },
+    "ancient_leaves": {
+        "template": "minecraft:oak_leaves",
+        "properties": {
+            "hardness": 0.2,
+            "explosion_resistance": 0.2,
+            "sounds": "minecraft:grass_block",
+            "occludes": False,
+            "requires_tool": False,
+        },
+    },
 }
 
 # The three plain materials (`ModItems`: `new ItemBase("infused_iron")` …).
@@ -237,8 +257,9 @@ TAB = {
 
 # The jar's own tag files, filtered to the slice's blocks: pickaxe mineable
 # (the altar, gold brick and infused stone), small flowers (the bloom), and the
-# vanilla `leaves` tag (decayed leaves; the jar's golden/ancient leaves are not
-# carried, so a dangling value is not written).
+# vanilla `leaves` tag (decayed and ancient leaves, both `LeavesBlock`s
+# upstream; the jar's golden leaves are not carried, so no dangling value is
+# written).
 MINEABLE_PICKAXE = {
     "values": [
         f"{MOD}:nature_altar",
@@ -249,7 +270,7 @@ MINEABLE_PICKAXE = {
     ]
 }
 SMALL_FLOWERS = {"values": [f"{MOD}:aura_bloom"]}
-LEAVES_TAG = {"values": [f"{MOD}:decayed_leaves"]}
+LEAVES_TAG = {"values": [f"{MOD}:decayed_leaves", f"{MOD}:ancient_leaves"]}
 # The jar's axe tag (`IAxeBreakable` blocks), filtered to the carried blocks:
 # the flower generator's entry was missed in 0.2.9 (only its pickaxe absence
 # was checked); both generators carry it now.
