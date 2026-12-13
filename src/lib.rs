@@ -38,7 +38,10 @@
 //! which stings for 1 magic damage on its period ticks; every 100 ticks, at a negative spot whose
 //! radius-50 area is not positive, the anger effect sets every neutral mob in the
 //! inflated box (reach |area|/50000 capped at 75) on the nearest player within 25
-//! blocks through `MobRef::set_target`; every 200 ticks the
+//! blocks through `MobRef::set_target`; every effect second, at a spot of at least
+//! 100,000 whose radius-20 area reaches 1,500,000, the cache-recharge effect stores
+//! `ceil(area/250/spotCount)` aura into each player in the inflated box's aura
+//! cache, draining the same from the spot; every 200 ticks the
 //! balance effect moves a fiftieth of any spot of at least 100,000 aura into the deepest indebted
 //! spot in its radius, in every dimension, conserving the area's aura; and
 //! the spread effect moves 72% of any spot of at least 500,000 whose
@@ -60,30 +63,30 @@ use mod_api::{
     self, ActiveEffect, ApplyEffectTickEvent, AttachmentCodec, AttachmentError, AttachmentType,
     BlockClick, BlockEntityEvent, BlockEntityPart, BlockEntityTickEvent, BlockEntityTicksEvent,
     BlockGrowFeatureEvent, BlockKey, BlockPart, BlockUpdateFlags, Command, CommandArgumentValue,
-    CommandSource, Compound, EffectKey, ExplosionInteraction, ExplosionSettings, Flow, Heightmap,
-    Hooks, Host, HostTransaction, InteractionResult, ItemKey, ItemPlace, ItemResource, ItemStack,
-    LevelDimension, LevelRandomHost, LevelRef, LevelSide, ModBlockEntityView, ModContainer,
-    RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ServerHost,
-    ServerTickEvent, ServerTickPhase, ShouldApplyEffectTickThisTickEvent, Tag, Text,
-    UseItemOnEvent, UseWithoutItemEvent,
+    CommandSource, Component, ComponentTypesEvent, Compound, EffectKey, ExplosionInteraction,
+    ExplosionSettings, Flow, Heightmap, Hooks, Host, HostTransaction, InteractionResult, ItemKey,
+    ItemPlace, ItemResource, ItemStack, LevelDimension, LevelRandomHost, LevelRef, LevelSide,
+    ModBlockEntityView, ModContainer, RegisterCommandsEvent, Registrar, RegistrationContext,
+    RunModCommandEvent, ServerHost, ServerTickEvent, ServerTickPhase,
+    ShouldApplyEffectTickThisTickEvent, Tag, Text, UseItemOnEvent, UseWithoutItemEvent,
 };
 use runtime::{
     ALTAR_CHECK_TICKS, ALTAR_MAX_AURA, ALTAR_RADIUS, ALTAR_RECIPES, ANCIENT_LEAVES_AURA,
     ANGER_RADIUS, Altar, AltarPart, BLOOM_GENERATED_AURA, BREATHLESS_DURATION, BREATHLESS_RADIUS,
-    ChunkAura, DEFAULT_AURA, EXPLOSION_RADIUS, FLOWER_GENERATOR_TICKS, FlowerConsumed,
-    GENERATE_RADIUS, GRASS_DIE_RADIUS, LEAVES_TAG, LEVEL_ADMINS, LOGS_TAG, MOSS_GENERATOR_AURA,
-    MOSS_GENERATOR_TICKS, NETHER_DECAY_RADIUS, NYLIUM_TAG, OAK_GENERATOR_AURA, OakQueue,
-    PLANT_BOOST_COST, PLANT_BOOST_DRAIN_RADIUS, PLANT_BOOST_RADIUS, REPLENISH_RADIUS,
+    CACHE_RECHARGE_RADIUS, ChunkAura, DEFAULT_AURA, EXPLOSION_RADIUS, FLOWER_GENERATOR_TICKS,
+    FlowerConsumed, GENERATE_RADIUS, GRASS_DIE_RADIUS, LEAVES_TAG, LEVEL_ADMINS, LOGS_TAG,
+    MOSS_GENERATOR_AURA, MOSS_GENERATOR_TICKS, NETHER_DECAY_RADIUS, NYLIUM_TAG, OAK_GENERATOR_AURA,
+    OakQueue, PLANT_BOOST_COST, PLANT_BOOST_DRAIN_RADIUS, PLANT_BOOST_RADIUS, REPLENISH_RADIUS,
     SMALL_FLOWERS_TAG, SPREAD_AREA_RADIUS, SPREAD_MAX_INSTALLMENTS, SPREAD_TARGET_RADIUS,
     altar_complete, altar_parts, altar_recipe, anger, anger_target_player, balance_amount,
     balance_due, balance_radius, balance_search_radius, breathless, breathless_due,
-    breathless_should_tick, can_generate, explosion, explosion_due, explosion_target,
-    flower_diminished, flower_targets, grass_die, grass_die_replacement, grass_die_targets,
-    is_neutral_mob, is_sapling_block, may_inspect, moss_targets, nether_decay,
-    nether_decay_replacement, nether_decay_targets, oak_generator_search, oak_replacement,
-    plant_boost, plant_boost_exempt, plant_boost_targets, pos_as_long, pos_of_long, recipe_at,
-    replenish_pick, spread_choice, spread_fizzles, spread_gate, spread_installment, spread_offsets,
-    spread_origin_for, transfer_is_complete,
+    breathless_should_tick, cache_pick, cache_recharge, cache_store, can_generate, explosion,
+    explosion_due, explosion_target, flower_diminished, flower_targets, grass_die,
+    grass_die_replacement, grass_die_targets, is_neutral_mob, is_sapling_block, may_inspect,
+    moss_targets, nether_decay, nether_decay_replacement, nether_decay_targets,
+    oak_generator_search, oak_replacement, plant_boost, plant_boost_exempt, plant_boost_targets,
+    pos_as_long, pos_of_long, recipe_at, replenish_pick, spread_choice, spread_fizzles,
+    spread_gate, spread_installment, spread_offsets, spread_origin_for, transfer_is_complete,
 };
 
 /// The aura bloom (`BlockAuraBloom("aura_bloom", …)`).
@@ -107,6 +110,42 @@ const LIMIT_REMOVER: &str = "naturesaura:generator_limit_remover";
 /// The breathless mob effect (`ModPotions.BREATHLESS`, declared in content as
 /// harmful with colour 0; its tick behaviour is the two effect hooks below).
 const BREATHLESS_ID: &str = "naturesaura:breathless";
+/// The aura cache (`ModItems.AURA_CACHE`): the container item the
+/// cache-recharge effect fills (`ItemAuraContainer` at 400,000 max). The
+/// trove is not carried (`blocked(no-carried-naturesaura:aura_trove)`).
+const AURA_CACHE: &str = "naturesaura:aura_cache";
+/// The aura container component (`ItemAuraContainer.Data.TYPE`, registered as
+/// `naturesaura:aura_data`): a record `{aura_amount: int}` on the stack.
+const AURA_DATA: &str = "naturesaura:aura_data";
+/// The component value's one key (`Data.CODEC`'s `aura_amount` field).
+const AURA_AMOUNT_KEY: &str = "aura_amount";
+
+/// The aura a container stack holds, as the `naturesaura:aura_data` component:
+/// upstream's `Data(int auraAmount)` record, encoded as its codec's compound.
+/// An absent or malformed component reads as empty, upstream's answer for a
+/// stack that never had the component set.
+struct AuraData;
+
+impl Component for AuraData {
+    type Value = i32;
+
+    fn id(&self) -> &str {
+        AURA_DATA
+    }
+
+    fn decode(&self, value: &Tag) -> Option<i32> {
+        match value {
+            Tag::Compound(data) => int_of(data, AURA_AMOUNT_KEY),
+            _ => None,
+        }
+    }
+
+    fn encode(&self, value: i32) -> Tag {
+        let mut data = Compound::new();
+        data.insert(AURA_AMOUNT_KEY.into(), Tag::Int(value));
+        Tag::Compound(data)
+    }
+}
 
 /// The block entity types this mod declares, one per block, in its own namespace.
 const BLOOM_TYPE: &str = "aura_bloom";
@@ -960,7 +999,7 @@ const EFFECT_TICKS: u64 = 20;
 const EFFECT_CHUNKS: i32 = 8;
 
 /// One passing second: apply the grass-die, plant-boost, replenishing, balance, breathless,
-/// spread and nether-decay effects at every spot the port can see, in the
+/// spread, cache-recharge and nether-decay effects at every spot the port can see, in the
 /// artefact's registration order, then the spot's fizzle-out check. Upstream
 /// walks `LevelData.auraChunksWithSpots` and calls each effect's `update` per
 /// spot; here the spots live in chunk attachments and a loaded chunk is one a
@@ -1024,6 +1063,9 @@ fn effects_second(
                         }
                         // `SpreadEffect.appliesHere`: unconditional.
                         spread_at(host, level, pos);
+                        // `CacheRechargeEffect.appliesHere` is unconditional
+                        // (its config aside); registered eighth, after spread.
+                        cache_recharge_at(host, level, pos);
                         if in_nether {
                             nether_decay_at(host, level, pos, amount);
                         }
@@ -1343,6 +1385,81 @@ fn spread_fizzle_at(host: &mut dyn ServerHost, pos: [i32; 3]) {
     }
 }
 
+/// One spot's cache-recharge pass (`CacheRechargeEffect.update`), every effect
+/// second in every dimension. The gate, reach and amount live in [`runtime`];
+/// this function inflates the spot block's box by `dist` (upstream's
+/// `new AABB(pos).inflate(dist)`), scans the players whose bounds meet it, and
+/// for each takes the first aura-cache stack in their inventory
+/// (`Helper.getEquippedItem`'s slot order; the pin has no Curios surface for the
+/// branch upstream checks first), stores what fits of the pass's amount into it
+/// through the in-place slot write, and drains exactly what was stored from the
+/// effect spot (live amount, the replenishing precedent — upstream's spot is the
+/// live `DrainSpot`). Two upstream behaviours are not reproduced, recorded in
+/// `notes.md`: the effect-powder inhibition (no powder system exists here) and
+/// the full-amount drain past a nearly full container (the port drains the
+/// stored amount only). The `cacheRechargeEffect` config gate likewise has no
+/// surface here, as every landed effect slice records.
+fn cache_recharge_at(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) {
+    let amount = amount_at(host, pos);
+    let (sum, count) = area_spots(host, pos, CACHE_RECHARGE_RADIUS);
+    let area = DEFAULT_AURA.saturating_add(sum);
+    let Some(params) = cache_recharge(amount, area, count as i32) else {
+        return;
+    };
+    let dist = f64::from(params.dist);
+    let min = [
+        f64::from(pos[0]) - dist,
+        f64::from(pos[1]) - dist,
+        f64::from(pos[2]) - dist,
+    ];
+    let max = [
+        f64::from(pos[0]) + 1.0 + dist,
+        f64::from(pos[1]) + 1.0 + dist,
+        f64::from(pos[2]) + 1.0 + dist,
+    ];
+    let Some(entities) = level.entities_in(host, min, max) else {
+        return;
+    };
+    let players: Vec<mod_api::PlayerRef> = host
+        .players()
+        .server_players()
+        .into_iter()
+        .filter(|player| player.level(host) == Some(level))
+        .filter(|player| entities.contains(&player.entity()))
+        .collect();
+    for player in players {
+        let Some(slots) = player.inventory_slots(host) else {
+            continue;
+        };
+        let carried: Vec<(u32, bool, i32)> = slots
+            .iter()
+            .map(|(slot, stack)| {
+                (
+                    *slot,
+                    stack.item().id(&*host) == AURA_CACHE,
+                    stack.get(&AuraData).unwrap_or(0),
+                )
+            })
+            .collect();
+        let Some((slot, stored)) = cache_pick(&carried) else {
+            continue;
+        };
+        let Some(new_stored) = cache_store(stored, params.amount) else {
+            continue;
+        };
+        let Some((_, mut stack)) = slots.into_iter().find(|(s, _)| *s == slot) else {
+            continue;
+        };
+        if stack.set(&AuraData, new_stored).is_err() {
+            continue;
+        }
+        if player.update_inventory_slot(host, slot, stack).is_err() {
+            continue;
+        }
+        drain_at(host, pos, new_stored - stored);
+    }
+}
+
 /// One spot's breathless pass (`BreathlessEffect.update`), due every 100
 /// ticks in every dimension. The threshold, reach and amplifier live in
 /// [`runtime`]; this function inflates the spot block's box by `dist` on
@@ -1650,6 +1767,13 @@ impl Hooks for Mod {
             },
         );
         r.block_part(altar, AltarClickPart);
+    }
+
+    /// `ItemAuraContainer.Data.TYPE`'s registration (`naturesaura:aura_data`):
+    /// the component type the aura cache's stored aura rides on, declared
+    /// before content loads so stack writes carrying it validate.
+    fn component_types(&self, _cx: &RegistrationContext, event: &mut ComponentTypesEvent<'_>) {
+        event.types.push(AURA_DATA.to_owned());
     }
 
     /// `/naturesaura aura|spot|altar|altar-build|altar-aura|drain` (upstream's own command

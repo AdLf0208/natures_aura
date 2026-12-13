@@ -46,7 +46,7 @@ BLOCKS = [
     "generator_limit_remover",
     "ancient_leaves",
 ]
-ITEMS = ["infused_iron", "tainted_gold", "gold_fiber"]
+ITEMS = ["infused_iron", "tainted_gold", "gold_fiber", "aura_cache"]
 
 # Carried byte-for-byte from the jar: blockstates, block and item models, the
 # four textures families, the lang file, the `altar_*` block tags.
@@ -72,7 +72,7 @@ CARRIED = [
 
 # Loot tables and crafting recipes are carried through the upgrade functions.
 LOOT = [f"data/{MOD}/loot_table/blocks/{name}.json" for name in BLOCKS]
-RECIPES = [f"data/{MOD}/recipe/{name}.json" for name in ("gold_fiber", "gold_brick")]
+RECIPES = [f"data/{MOD}/recipe/{name}.json" for name in ("gold_fiber", "gold_brick", "aura_cache")]
 
 # 26.3's item model definition: the jar's own `models/item` file, named by it.
 def item_definition(name: str) -> dict:
@@ -235,8 +235,16 @@ BLOCK_DECLARATIONS = {
     },
 }
 
-# The three plain materials (`ModItems`: `new ItemBase("infused_iron")` …).
-ITEM_DECLARATIONS = {name: {"template": "minecraft:iron_ingot"} for name in ITEMS}
+# The plain materials (`ModItems`: `new ItemBase("infused_iron")` …), plus
+# `aura_cache` (`ItemAuraCache extends ItemImpl` with `stacksTo(1)`: its stored
+# aura rides on the stack as the `naturesaura:aura_data` component the
+# cache-recharge effect writes in `src/lib.rs`, so the declaration caps the
+# stack at one exactly as upstream's properties do. The item's own
+# shift-to-recharge inventory tick and trinket renderer are not ported; the
+# trove (`aura_trove`, the same class at 1,200,000 max) is not carried).
+ITEM_DECLARATIONS = {
+    name: {"template": "minecraft:iron_ingot"} for name in ITEMS if name != "aura_cache"
+} | {"aura_cache": {"template": "minecraft:iron_ingot", "max_stack_size": 1}}
 
 # The breathless mob effect (`PotionBreathless extends MobEffect` via
 # `PotionImpl("breathless", HARMFUL, 0)`): the content declaration carries its

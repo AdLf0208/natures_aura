@@ -1784,6 +1784,85 @@ impl OakQueue {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Drain-spot passive effect: cache recharge (`CacheRechargeEffect`)
+// ---------------------------------------------------------------------------
+
+/// The radius the cache-recharge effect reads its area aura and spot count over
+/// (`IAuraChunk.getAuraAndSpotAmountInArea(level, pos, 20)`).
+pub const CACHE_RECHARGE_RADIUS: i32 = 20;
+
+/// The least spot the cache-recharge effect fires at (`spot < 100000` returns).
+pub const CACHE_RECHARGE_MIN_SPOT: i32 = 100_000;
+
+/// The least radius-20 area aura it fires at (`aura < 1500000` returns).
+pub const CACHE_RECHARGE_MIN_AREA: i32 = 1_500_000;
+
+/// The reach cap (`Mth.clamp(aura / 3500, 3, 15)`; at the area floor the quotient
+/// is already 428, so the cap is the reach whenever the gate passes).
+pub const CACHE_RECHARGE_MAX_DIST: i32 = 15;
+
+/// The aura cache's capacity (`ItemAuraContainer(s, null, 400000)` for
+/// `ModItems.AURA_CACHE`, `ModRegistry.java:385`).
+pub const AURA_CACHE_MAX_AURA: i32 = 400_000;
+
+/// What one cache-recharge pass computes (`CacheRechargeEffect.calcValues`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CacheRecharge {
+    /// The inflated box's reach on every side (`dist`).
+    pub dist: i32,
+    /// What each player in the box is offered per pass (`amount`).
+    pub amount: i32,
+}
+
+/// The gate and the per-player amount (`calcValues`): a spot of at least
+/// [`CACHE_RECHARGE_MIN_SPOT`] whose radius-20 area reaches
+/// [`CACHE_RECHARGE_MIN_AREA`] fires; `dist = clamp(area / 3500, 3, 15)` (Java int
+/// division) and `amount = ceil(area / 250 / spotCount)`. The port computes the
+/// amount in exact integer arithmetic where upstream divides in float
+/// (`aura / 250F / spotCount`, then `Mth.ceil`): at every area the gate admits in a
+/// real game (a few million) the float quotient is exact to the integer, so the
+/// amounts agree — the spread slice's exact-total precedent. A zero spot count
+/// refuses defensively (in upstream the effect spot itself is in its own radius,
+/// so a firing pass always counts at least one).
+#[must_use]
+pub fn cache_recharge(spot: i32, area_aura: i32, spot_count: i32) -> Option<CacheRecharge> {
+    if spot < CACHE_RECHARGE_MIN_SPOT || area_aura < CACHE_RECHARGE_MIN_AREA || spot_count <= 0 {
+        return None;
+    }
+    let dist = (i64::from(area_aura) / 3_500).clamp(3, i64::from(CACHE_RECHARGE_MAX_DIST));
+    let divisor = 250_i64 * i64::from(spot_count);
+    let amount = (i64::from(area_aura) + divisor - 1) / divisor;
+    Some(CacheRecharge {
+        dist: dist as i32,
+        amount: amount as i32,
+    })
+}
+
+/// The container one player's insert goes into, and what it holds
+/// (`Helper.getEquippedItem`'s first inventory slot carrying an aura container;
+/// the Curios-first branch has no surface at the pin, recorded in `notes.md`).
+/// `slots` are `(slot, is_container, stored)` lowest first, as
+/// `player_inventory_slots` answers them; the first container wins, full or not
+/// ([`cache_store`] is what refuses a full one).
+#[must_use]
+pub fn cache_pick(slots: &[(u32, bool, i32)]) -> Option<(u32, i32)> {
+    slots
+        .iter()
+        .find(|(_, is_container, _)| *is_container)
+        .map(|(slot, _, stored)| (*slot, *stored))
+}
+
+/// What a container holds after one insert (`ItemAuraContainer.storeAura`):
+/// `min(amount, max - stored)` more, answered as the new stored amount, or
+/// `None` when nothing fits — upstream's simulate insert answers false then
+/// (`storeAura(.., true) > 0` is the gate), so the spot is not drained.
+#[must_use]
+pub fn cache_store(stored: i32, amount: i32) -> Option<i32> {
+    let actual = i64::from(amount).min(i64::from(AURA_CACHE_MAX_AURA) - i64::from(stored));
+    (actual > 0).then_some(stored + actual as i32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3480,5 +3559,105 @@ mod tests {
             })
         );
         assert_eq!(replenish_pick(spot, 0, &[([2080, 200, 40], 2_000)]), None);
+    }
+
+    #[test]
+    fn cache_recharge_fires_only_at_a_rich_spot_in_a_rich_area() {
+        // The phase-X tune: a lone 600,000 spot (radius-20 area 1,600,000, count 1)
+        // gives dist = clamp(1600000/3500, 3, 15) = 15 and
+        // amount = ceil(1600000/250/1) = 6400.
+        assert_eq!(
+            cache_recharge(600_000, 1_600_000, 1),
+            Some(CacheRecharge {
+                dist: 15,
+                amount: 6_400,
+            })
+        );
+        // The spot floor is strict below 100,000 and passes at exactly it
+        // (`spot < 100000` returns).
+        assert_eq!(cache_recharge(99_999, 1_600_000, 1), None);
+        assert_eq!(
+            cache_recharge(100_000, 1_600_000, 1),
+            Some(CacheRecharge {
+                dist: 15,
+                amount: 6_400,
+            })
+        );
+        // The area floor is strict below 1,500,000 and passes at exactly it
+        // (`aura < 1500000` returns); at the floor the amount is 6000 and the
+        // reach is already clamped (1500000/3500 = 428, above the cap of 15).
+        assert_eq!(cache_recharge(600_000, 1_499_999, 1), None);
+        assert_eq!(
+            cache_recharge(600_000, 1_500_000, 1),
+            Some(CacheRecharge {
+                dist: 15,
+                amount: 6_000,
+            })
+        );
+        // The spot count dilutes the amount (`ceil(aura/250/spotCount)`), with the
+        // ceil rounding up a remainder.
+        assert_eq!(
+            cache_recharge(600_000, 1_600_000, 4),
+            Some(CacheRecharge {
+                dist: 15,
+                amount: 1_600,
+            })
+        );
+        assert_eq!(
+            cache_recharge(600_000, 1_600_000, 3),
+            Some(CacheRecharge {
+                dist: 15,
+                amount: 2_134,
+            })
+        );
+        assert_eq!(
+            cache_recharge(600_000, 1_600_001, 1),
+            Some(CacheRecharge {
+                dist: 15,
+                amount: 6_401,
+            })
+        );
+        // No spot in the radius cannot fire (the effect spot itself is in radius
+        // whenever a spot fires it, so a zero count is a defensive refusal).
+        assert_eq!(cache_recharge(600_000, 1_600_000, 0), None);
+        assert_eq!(CACHE_RECHARGE_RADIUS, 20);
+        assert_eq!(CACHE_RECHARGE_MIN_SPOT, 100_000);
+        assert_eq!(CACHE_RECHARGE_MIN_AREA, 1_500_000);
+        assert_eq!(CACHE_RECHARGE_MAX_DIST, 15);
+    }
+
+    #[test]
+    fn cache_store_moves_only_what_fits_and_refuses_a_full_container() {
+        // An empty cache takes the whole amount.
+        assert_eq!(cache_store(0, 6_400), Some(6_400));
+        // A nearly full cache takes only the space left (`ItemAuraContainer.storeAura`'s
+        // min): the moved amount is 100 here, which is what the port drains from the
+        // spot — upstream drains the full requested amount and destroys the rest
+        // (recorded defect in notes.md).
+        assert_eq!(cache_store(399_900, 6_400), Some(400_000));
+        assert_eq!(
+            cache_store(399_900, 6_400).map(|new| new - 399_900),
+            Some(100)
+        );
+        // A full cache stores nothing: the simulate insert answers false upstream,
+        // so no aura moves and the spot is not drained.
+        assert_eq!(cache_store(400_000, 6_400), None);
+        assert_eq!(cache_store(0, 0), None);
+        assert_eq!(cache_store(50, -1), None);
+        assert_eq!(AURA_CACHE_MAX_AURA, 400_000);
+    }
+
+    #[test]
+    fn cache_pick_takes_the_first_container_in_slot_order() {
+        // `Helper.getEquippedItem`: the first inventory slot holding a container
+        // capability wins (the Curios-first branch has no surface at the pin).
+        assert_eq!(
+            cache_pick(&[(0, false, 0), (3, true, 0), (40, true, 50)]),
+            Some((3, 0))
+        );
+        // A full container is still the pick; cache_store is what refuses it.
+        assert_eq!(cache_pick(&[(36, true, 400_000)]), Some((36, 400_000)));
+        assert_eq!(cache_pick(&[(0, false, 0)]), None);
+        assert_eq!(cache_pick(&[]), None);
     }
 }

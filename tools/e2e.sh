@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# In-game check for Nature's Aura: the slice-1 aura loop **and** the two carried
+# In-game check for Nature's Aura: the slice-1 aura loop **and** the three carried
 # crafting recipes.
 #
 #  A-F  an aura bloom stores 150,000 aura in its chunk's drain spots, and a
@@ -7,7 +7,7 @@
 #       container and turns an iron ingot into infused iron for exactly the
 #       recipe's cost — while an altar outside a multiblock and an altar in an
 #       area with no aura do nothing.
-#  G    both carried recipes craft in a real crafting table: their declared id
+#  G    all three carried recipes craft in a real crafting table: their declared id
 #       and count, the grid emptied, the distinctive ingredient consumed, and two
 #       wrong-ingredient controls that craft nothing. The server's load log is
 #       asserted clean of `recipes: invalid ingredient`, because a recipe in the
@@ -118,6 +118,14 @@
 #       100,000 floor, so no other effect can move the debt inside the read
 #       window; the debt is drained last, after the partners are tuned.
 #       SELFTEST=effect-replenishing inverts the risen-spot assertion and
+#       must FAIL.
+#  X    the cache-recharge drain-spot effect: a lone 600,000 spot (radius-20
+#       area 1,600,000, count 1: dist 15, amount 6,400) stores exactly 6,400
+#       aura into the player's aura cache within one effect second while the
+#       player stands inside the inflated box, read back through the stack's
+#       `naturesaura:aura_data` component; with the player 100 blocks east at
+#       spot 0 the same passes gain the cache nothing and move no aura.
+#       SELFTEST=effect-cacherecharge inverts the stored assertion and
 #       must FAIL.
 #
 # The game is a launcher-built client that carries the flat `.hmod` (the SDK
@@ -356,6 +364,23 @@ REPLENISH_PASSIVE=500
 ANCIENT_FULL=2000
 ANCIENT_AFTER=$((ANCIENT_FULL - REPLENISH_PASSIVE))
 REPLENISH_MAX_POLLS=40
+# The cache-recharge patch: a lone 600,000 spot at CRX (four blooms in one
+# cell), 200 blocks east of the replenishing debt at RPX. Its radius-20 area
+# is exactly 1,600,000 with count 1, so dist = clamp(1600000/3500, 3, 15) = 15
+# and amount = ceil(1600000/250/1) = 6,400. Balance cannot reach it (the
+# nearest negative spot is the replenishing debt 200 blocks west, outside
+# radius 80); spread refuses it (radius-25 deviation 600,000 < 1,000,000).
+# The control cell is 100 blocks east at spot 0, outside the inflated box.
+CRX=2280
+CRY=200
+CRZ=40
+CRCX=$((CRX + 100))
+CACHE_SPOT=600000
+CACHE_AREA20=1600000
+CACHE_AMOUNT=6400
+CACHE_SPOT_AFTER=$((CACHE_SPOT - CACHE_AMOUNT))
+CACHE_AREA20_AFTER=$((CACHE_AREA20 - CACHE_AMOUNT))
+CACHE_MAX_POLLS=60
 # The nether-decay patch: in the Nether at negative x, so its chunk coords share
 # no radius-50 area with any Overworld spot above (all at x >= 150). One
 # -2,500,000 spot: radius-50 area -1,500,000, count 1, so the artefact's
@@ -741,7 +766,7 @@ expect "the altar's container in an area with no aura" "$ALTAR_AURA" "$container
 expect "the altar's slot in an area with no aura" "$SLOT" "minecraft:iron_ingot x1"
 echo "  with area $AREA the altar took no aura and transmuted nothing"
 
-echo "== G: the two carried recipes craft in a real crafting table =="
+echo "== G: the three carried recipes craft in a real crafting table =="
 # A carried recipe whose ingredient is in the 1.21.1 object form
 # (`{"item": "…"}`) is rejected by the 26.3 parser at load, so the recipe is dead
 # data. The server names it once, at startup: print those lines as the
@@ -769,14 +794,14 @@ echo "== H: every carried item is give-able, every block places and drops, unkno
 for id in naturesaura:aura_bloom naturesaura:nature_altar naturesaura:gold_brick \
           naturesaura:infused_stone naturesaura:decayed_leaves naturesaura:moss_generator \
           naturesaura:flower_generator naturesaura:oak_generator naturesaura:generator_limit_remover naturesaura:infused_iron \
-          naturesaura:tainted_gold naturesaura:gold_fiber naturesaura:ancient_leaves; do
+          naturesaura:tainted_gold naturesaura:gold_fiber naturesaura:ancient_leaves naturesaura:aura_cache; do
     ctl command "clear @s" >/dev/null
     ctl give "$id" 1 >/dev/null || fail "give $id failed"
     ctl wait 3
     held=$(ctl inventory | jq -r --arg i "$id" '.counts[$i] // 0')
     [ "$held" -ge 1 ] || fail "$id is not in the inventory after give ($held)"
 done
-echo "  all thirteen carried items read back from the inventory"
+echo "  all fourteen carried items read back from the inventory"
 # Ten blocks on the arena floor, each read back after placement.
 ctl command "execute in minecraft:overworld run setblock $((AX - 6)) $AY $((AZ + 8)) naturesaura:aura_bloom" >/dev/null
 ctl command "execute in minecraft:overworld run setblock $((AX - 4)) $AY $((AZ + 8)) naturesaura:infused_stone" >/dev/null
@@ -2038,4 +2063,89 @@ expect "the control cell's spot after one pass" "$SPOT" 0
 expect "the ancient leaves on the debt spot still stand" "$(block_name "$RPX" "$RPY" "$RPZ")" "naturesaura:ancient_leaves"
 echo "  debt spot $REPLENISH_SPOT -> $REPLENISH_AFTER, radius-25 area $REPLENISH_AREA_BEFORE -> $REPLENISH_AREA_AFTER (100500 = 100000 after the drain plus the 500 that moved), inside container $ANCIENT_FULL -> $ANCIENT_AFTER, control container $ANCIENT_FULL and spot 0: replenishing drained the nearest ancient leaves passively by exactly 500 into the negative spot within one effect second, while the leaves 100 blocks east were untouched"
 
-echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, both carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all thirteen carried items read back, all ten carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone, and balance moves exactly spot/50 from a rich spot into the deepest debt in its radius-80 area while conserving the area's aura and leaving a sub-100,000 control spot untouched, and spread moves exactly 72% (432,000) out of a 600,000 spot whose radius-25 area deviates by 1,000,000 into its offset spots within one effect second while conserving the radius-25 area and leaving a 400,000 control below its floor untouched, and breathless gives the cow inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) 300 ticks of naturesaura:breathless at amplifier 0 every 100 ticks while the cow 100 blocks east at spot 0 carries none, and explosion destroys the floor cells at and beside a lone -29,000,000 spot's column (radius-85 area -28,000,000 at the gate: chance 0, strength 5, dist 100) within one 40-tick boundary while the patch 200 blocks east at spot 0 stays dirt, and anger sets the wolf inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) on the player — its parsed angry_at is exactly the pin's player reference UUID — while the wolf 100 blocks east at spot 0 carries none, and replenishing drains the ancient leaves on a -2,500,000 Overworld spot passively by exactly 500 aura into the spot within one effect second (radius-25 area 100,000 after the drain, held there by twenty sub-balance partner spots against spread) while the leaves 100 blocks east at spot 0 keep their full 2,000-aura container"
+echo "== X: cache recharge stores exactly the parsed amount into the player's aura cache inside the inflated box; 100 blocks east the cache gains nothing =="
+# The stored-aura readback is the pin's `/data get entity … Inventory[{Slot:3b}]`
+# through `ctl command` (the phase-T/V/W precedent), parsed from the reply: a
+# fresh cache carries no `naturesaura:aura_data` component (upstream reads an
+# absent component as 0), so the baseline parse is empty. The whole-item reply
+# is logged at the baseline so its shape is in the evidence.
+cache_aura_of() { # cache_aura_of — CACHE_AURA holds the parsed stored aura (empty when the component is absent)
+    REPLY=$(ctl command "execute in minecraft:overworld run data get entity @e[type=minecraft:player,x=$CRX,y=$CRY,z=$CRZ,distance=..200,limit=1,sort=nearest] Inventory[{Slot:3b}]" 2>&1 || true)
+    echo "  data get entity player Inventory[{Slot:3b}]: $REPLY" >&2
+    CACHE_AURA=$(sed -n 's/.*aura_amount: \(-\{0,1\}[0-9][0-9]*\).*/\1/p' <<<"$REPLY" | head -1)
+}
+ctl command "execute in minecraft:overworld run tp @s $((CRX - 2)).5 $CRY $CRZ.5" >/dev/null
+ctl wait 40
+ctl command "execute in minecraft:overworld run fill $((CRX - 10)) $((CRY - 1)) $((CRZ - 10)) $((CRCX + 10)) $((CRY - 1)) $((CRZ + 10)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run fill $((CRX - 10)) $CRY $((CRZ - 10)) $((CRCX + 10)) $((CRY + 3)) $((CRZ + 10)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "clear @s" >/dev/null
+ctl command "item replace entity @s hotbar.3 with naturesaura:aura_cache" >/dev/null
+ctl wait 4 >/dev/null
+cache_aura_of
+[ -z "$CACHE_AURA" ] || fail "the fresh aura cache already carried stored aura ($CACHE_AURA): $REPLY"
+echo "  baseline: the fresh aura cache in hotbar.3 carries no aura_amount component (reads 0)"
+# Tune the rich spot with four blooms in its cell while the player stands
+# 100 blocks east at spot 0, outside the inflated box (dist 15): passes over
+# the forming spot must gain the cache nothing and drain nothing.
+ctl command "execute in minecraft:overworld run tp @s $CRCX.5 $CRY $CRZ.5" >/dev/null
+ctl wait 10 >/dev/null
+for i in 1 2 3 4; do
+    ctl command "execute in minecraft:overworld run setblock $CRX $CRY $CRZ minecraft:air" >/dev/null
+    ctl wait 6 >/dev/null
+    ctl command "execute in minecraft:overworld run setblock $CRX $CRY $CRZ naturesaura:aura_bloom" >/dev/null
+    ctl wait 30 >/dev/null
+    spot "$CRX" "$CRY" "$CRZ"
+    expect "the cache spot after bloom $i in its cell" "$SPOT" $((i * BLOOM_AURA))
+done
+aura "$CRX" "$CRY" "$CRZ" 20
+expect "the tuned cache radius-20 area" "$AREA" "$CACHE_AREA20"
+expect "the tuned cache radius-20 spot count" "$COUNT" 1
+spot "$CRCX" "$CRY" "$CRZ"
+expect "the control cell's spot before the inside leg" "$SPOT" 0
+ctl wait 45 >/dev/null
+cache_aura_of
+[ -z "$CACHE_AURA" ] || fail "the cache 100 blocks east gained stored aura ($CACHE_AURA) outside the inflated box: $REPLY"
+spot "$CRX" "$CRY" "$CRZ"
+expect "the rich spot after passes with the player 100 blocks east" "$SPOT" "$CACHE_SPOT"
+echo "  control leg: the player 100 blocks east at spot 0 kept an empty cache (no aura_amount) and the rich spot kept all $CACHE_SPOT through passes over it"
+# Step inside the box and poll the cache itself: passes fall every 20 ticks
+# and each poll cycle is a few ticks, so the first read inside the box that
+# carries 6,400 is exactly one pass. Step back out at once so no second pass
+# can land before the spot read.
+ctl command "execute in minecraft:overworld run tp @s $CRX.5 $CRY $CRZ.5" >/dev/null
+ctl wait 4 >/dev/null
+cache_polls=0
+CACHE_AURA=""
+while [ "$CACHE_AURA" != "$CACHE_AMOUNT" ] && [ "$cache_polls" -lt "$CACHE_MAX_POLLS" ]; do
+    cache_aura_of
+    [ "$CACHE_AURA" = "$CACHE_AMOUNT" ] && break
+    ctl wait 3 >/dev/null
+    cache_polls=$((cache_polls + 1))
+done
+echo "  poll $cache_polls: cache aura ${CACHE_AURA:-absent}"
+ctl command "execute in minecraft:overworld run tp @s $CRCX.5 $CRY $CRZ.5" >/dev/null
+ctl wait 4 >/dev/null
+if [ "$SELFTEST" = effect-cacherecharge ]; then
+    expect "the cache aura after one cache-recharge pass (selftest: must fail)" "${CACHE_AURA:-absent}" 0
+else
+    expect "the cache aura after one cache-recharge pass" "${CACHE_AURA:-absent}" "$CACHE_AMOUNT"
+fi
+spot "$CRX" "$CRY" "$CRZ"
+expect "the rich spot after one cache-recharge pass" "$SPOT" "$CACHE_SPOT_AFTER"
+aura "$CRX" "$CRY" "$CRZ" 20
+expect "the radius-20 area after one cache-recharge pass" "$AREA" "$CACHE_AREA20_AFTER"
+expect "the radius-20 spot count after the pass" "$COUNT" 1
+cache_aura_of
+expect "the cache aura with the player back east" "${CACHE_AURA:-absent}" "$CACHE_AMOUNT"
+ctl wait 45 >/dev/null
+cache_aura_of
+expect "the cache aura after further passes with the player east" "${CACHE_AURA:-absent}" "$CACHE_AMOUNT"
+spot "$CRX" "$CRY" "$CRZ"
+expect "the rich spot after further passes with the player east" "$SPOT" "$CACHE_SPOT_AFTER"
+spot "$CRCX" "$CRY" "$CRZ"
+expect "the control cell's spot after the inside leg" "$SPOT" 0
+echo "  rich spot $CACHE_SPOT -> $CACHE_SPOT_AFTER, radius-20 area $CACHE_AREA20 -> $CACHE_AREA20_AFTER, cache 0 -> $CACHE_AMOUNT inside the box inflated by dist=15 and unchanged through further passes 100 blocks east: cache recharge inserted exactly ceil(1600000/250/1)=6400 into the player's aura cache within one effect second, and the player at spot 0 gained nothing"
+
+echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, all three carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all fourteen carried items read back, all ten carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone, and balance moves exactly spot/50 from a rich spot into the deepest debt in its radius-80 area while conserving the area's aura and leaving a sub-100,000 control spot untouched, and spread moves exactly 72% (432,000) out of a 600,000 spot whose radius-25 area deviates by 1,000,000 into its offset spots within one effect second while conserving the radius-25 area and leaving a 400,000 control below its floor untouched, and breathless gives the cow inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) 300 ticks of naturesaura:breathless at amplifier 0 every 100 ticks while the cow 100 blocks east at spot 0 carries none, and explosion destroys the floor cells at and beside a lone -29,000,000 spot's column (radius-85 area -28,000,000 at the gate: chance 0, strength 5, dist 100) within one 40-tick boundary while the patch 200 blocks east at spot 0 stays dirt, and anger sets the wolf inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) on the player — its parsed angry_at is exactly the pin's player reference UUID — while the wolf 100 blocks east at spot 0 carries none, and replenishing drains the ancient leaves on a -2,500,000 Overworld spot passively by exactly 500 aura into the spot within one effect second (radius-25 area 100,000 after the drain, held there by twenty sub-balance partner spots against spread) while the leaves 100 blocks east at spot 0 keep their full 2,000-aura container, and cache recharge stores exactly 6,400 aura (ceil(1600000/250/1)) into the player's aura cache within one effect second at a lone 600,000 spot whose radius-20 area is 1,600,000 while the player stands inside the box inflated by 15, draining the same from the spot, and gains the cache nothing while the player stands 100 blocks east at spot 0"

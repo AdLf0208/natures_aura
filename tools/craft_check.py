@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Craft both recipes the naturesaura package carries, in a real crafting table.
+"""Craft all three recipes the naturesaura package carries, in a real crafting table.
 
 Called by `tools/e2e.sh` with the open game's control socket. The harness's
 crafting table exposes the 3x3 grid as slots 100-108 (row-major) and the result
@@ -176,6 +176,22 @@ def main() -> int:
         ],
         GOLD_BRICK, 1, GOLD_FIBER,
     )
+    # aura_cache: infused stone corners and edges around infused iron, a bucket
+    # in the centre (the jar's `aura_cache` shaped recipe, SIS/IBI/SIS).
+    check(
+        "aura cache: 4 infused stone, 4 infused iron and a bucket around the centre",
+        [
+            ("naturesaura:infused_stone", 4),
+            ("naturesaura:infused_iron", 4),
+            ("minecraft:bucket", 1),
+        ],
+        [
+            ("naturesaura:infused_stone", every(GRID["tl"], GRID["tr"], GRID["bl"], GRID["br"])),
+            ("naturesaura:infused_iron", every(GRID["tm"], GRID["ml"], GRID["mr"], GRID["bm"])),
+            ("minecraft:bucket", every(GRID["mm"])),
+        ],
+        "naturesaura:aura_cache", 1, "minecraft:bucket",
+    )
 
     # --- controls: a wrong ingredient leaves the result empty ----------------
     empty_control(
@@ -204,7 +220,7 @@ def main() -> int:
         for line in failures:
             print(f"  FAIL {line}", file=sys.stderr)
         return 1
-    print("  both carried recipes craft their declared id and count, the grid empties,")
+    print("  all three carried recipes craft their declared id and count, the grid empties,")
     print("  each distinctive ingredient is consumed, and two wrong-ingredient controls craft nothing")
     return 0
 

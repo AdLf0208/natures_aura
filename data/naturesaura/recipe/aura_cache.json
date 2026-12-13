@@ -1,0 +1,16 @@
+{
+  "key": {
+    "B": "minecraft:bucket",
+    "I": "naturesaura:infused_iron",
+    "S": "naturesaura:infused_stone"
+  },
+  "pattern": [
+    "SIS",
+    "IBI",
+    "SIS"
+  ],
+  "result": {
+    "id": "naturesaura:aura_cache"
+  },
+  "type": "minecraft:crafting_shaped"
+}

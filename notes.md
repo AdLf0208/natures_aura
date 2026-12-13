@@ -3678,3 +3678,267 @@ Skills: superpowers/using-superpowers,writing-plans,test-driven-development,syst
   `CacheRechargeEffect` and the player-aura API in full at tag `41.10`
   before writing the brief — do not guess the amount formula or the
   insertion surface from this note.
+
+## Slice — the cache-recharge drain-spot effect (0.2.19, 2026-12-13)
+
+**Version 0.2.19.** Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** / mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, for 26.3. This slice carries
+`CacheRechargeEffect` together with the `aura_cache` item and its recipe. It
+was not published by this job; the orchestrator appends it to the retained
+open PR for this id (publisher resolves it).
+
+### Derivation and gate first (evidence: `cacherecharge-derivation.log`)
+
+`CacheRechargeEffect.java` (81 lines), `InternalHooks.java:30-53`,
+`ItemAuraContainer`/`BasicAuraContainer`/`IAuraContainer`,
+`Helper.getEquippedItem`, `ModRegistry.java:187-188,358,385-386`,
+`ModConfig.java:36,104-106` and `DrainSpotEffects` re-read in full at tag
+`41.10` (`70b93d37037f3559312834f0f42e824431090b64`) before any code:
+
+- `calcValues`: `spot < 100000` refuses; radius-20 area aura
+  (`1000000` + spot sum, with the spot **count**) `< 1500000` refuses;
+  `dist = clamp(aura / 3500, 3, 15)` (Java int division — at the area floor
+  the quotient is already 428, so the reach is 15 whenever the gate passes);
+  the box is `new AABB(pos).inflate(dist)`; `amount = ceil(aura / 250F /
+  spotCount)`.
+- `update`: **every effect second** (no cadence gate; `AuraChunk.update` is
+  the once-a-second driver), registered **eighth** (after spread).
+  `appliesHere` is unconditional (its `cacheRechargeEffect` config aside).
+  Per player in the box (`getEntitiesOfClass(Player.class, bb)`): skip when
+  an active cache-recharge effect powder covers the player; when the
+  simulate insert (`insertAuraIntoPlayer(player, amount, true)`) answers
+  true, insert for real and `drainAura(pos, amount)` the spot.
+- The carrier is **not** a player attachment: `auraPlayerInteraction` finds
+  the first equipped stack (Curios first when that compat is present, then
+  every inventory slot) carrying `AURA_CONTAINER_ITEM_CAPABILITY` and stores
+  into it. `ItemAuraContainer` keeps the aura in the stack's persistent
+  component `naturesaura:aura_data` (`{aura_amount: int}`, absent reads 0);
+  `storeAura` moves `min(amount, max - stored)` and answers what moved.
+  `aura_cache` is registered at max **400,000**, `aura_trove` at 1,200,000.
+
+Per-part gate verdicts at `11cd443` (fresh greps, in the derivation log):
+
+- Player inventory read/write **present**: `PlayerRef::inventory_slots`
+  (non-empty slots lowest first, with components) and
+  `PlayerRef::update_inventory_slot` (the in-place slot rewrite) in
+  `surface.json`; `ItemStack::get`/`set` over a mod `Component` impl with
+  the type registered through `Hooks::component_types` (the ironjetpacks
+  precedent). The port registers `naturesaura:aura_data` and encodes
+  upstream's `{aura_amount}` compound exactly.
+- Box scan **present**: `LevelRef::entities_in` + `server_players()`
+  narrowing (the breathless/anger precedent).
+- `aura_cache` carry **present**: item model, texture, recipe (infused
+  stone/infused iron/bucket — both mod ingredients already carried) and
+  lang in the jar; the generator writes the 26.3 item definition and a
+  `max_stack_size: 1` declaration (upstream `stacksTo(1)`).
+- `aura_trove` **blocked(no-carried-naturesaura:aura_trove)**: the trove
+  half of the container set is not carried, so no trove can exist in a game
+  built with this package and the effect is exact on every item that does.
+- Effect-powder inhibition, the `cacheRechargeEffect` config gate, the
+  `isActiveHere` visualisation, the Curios-first lookup and fake players:
+  **not ported** (no powder system, config surface, visualisation, Curios or
+  fake-player surface at the pin; every landed effect precedent). Without
+  powders upstream's check can never inhibit here either.
+
+### Upstream defects fixed
+
+One, proved from the artefact (campaign ruling 2026-11-11): when the
+container is nearly full, upstream's simulate insert needs only `actual > 0`
+(`CacheRechargeEffect.java:64`), the real insert stores `actual`
+(`ItemAuraContainer.storeAura`), but the spot is drained the **full
+requested amount** (`:66`) — with 100 aura of space and amount 6,400 the
+player gains 100, the spot loses 6,400 and 6,300 aura is destroyed. The port
+drains exactly what was stored (`cache_store`'s moved amount), pinned by
+`cache_store_moves_only_what_fits_and_refuses_a_full_container` (399,900
+stored + 6,400 offered → 400,000 held, 100 moved, so 100 drained). The
+in-game leg uses an empty cache where actual equals amount, so its numbers
+are upstream's either way; the fix's proof is the unit composition. Worth
+an upstream report: yes, mechanically (any player whose cache crosses the
+offered amount inside the box burns the remainder); filing is the
+orchestrator's call.
+
+The amount's float division (`aura / 250F / spotCount`, then `Mth.ceil`)
+becomes exact integer ceil-division (`ceil(area / (250 * count))` in i64):
+the spread slice's exact-total precedent, and at every area the gate admits
+the float quotient is exact to the integer, so the amounts agree.
+
+### Red, then green
+
+Red (tests only, `cacherecharge-red.log`, slot exit 101): `cache_recharge`,
+`CacheRecharge`, `cache_pick`, `cache_store` and the constants did not
+exist (30 errors). Green: **77 passed** (74 before + the gate with the
+600,000/1,600,000 tune (dist 15, amount 6,400), both floors at equality,
+the count dilution and ceil remainder, the store caps with the partial-full
+composition, and the first-container pick), `cacherecharge-lint.log` (one
+forwarded lease: fmt, clippy, test; exit 0 after fixing the Compound key
+type against the file's own `tag()` helper and two fmt reflows).
+
+### The change and its deviations
+
+- `src/runtime.rs`: `cache_recharge`, `CacheRecharge`, `cache_pick`,
+  `cache_store`, and the constants (`CACHE_RECHARGE_RADIUS = 20`,
+  `CACHE_RECHARGE_MIN_SPOT = 100_000`, `CACHE_RECHARGE_MIN_AREA = 1_500_000`,
+  `CACHE_RECHARGE_MAX_DIST = 15`, `AURA_CACHE_MAX_AURA = 400_000`).
+- `src/lib.rs`: the `AuraData` component (`naturesaura:aura_data`) and its
+  `component_types` registration; `cache_recharge_at` after spread in
+  `effects_second` (registration order, every dimension, every effect
+  second): live spot and radius-20 sum/count re-read (the replenishing
+  precedent — upstream's spot is the live `DrainSpot`), the spot's box
+  inflated by `dist`, players from `server_players()` inside the
+  `entities_in` result, the first `naturesaura:aura_cache` stack in
+  `inventory_slots` order rewritten in place through
+  `update_inventory_slot`, and exactly the stored amount drained.
+  Deviations, recorded: the full-amount drain defect above; exact integer
+  ceil for the amount; the powder inhibition, config gate, visualisation,
+  Curios-first lookup and fake-player inclusion are not ported (above);
+  `insertAuraIntoPlayer`'s creative early-out belongs to the extract
+  direction only, so (as upstream) a creative player's cache still stores.
+- `tools/assemble_content.py`: `aura_cache` carried from the kept jar
+  (item model, texture, item definition, declaration with
+  `max_stack_size: 1`, recipe, creative-tab entry; `cacherecharge-carry.log`:
+  only those files differ). Version bumped 0.2.18 to 0.2.19 in
+  `horizon-mod.toml` and `Cargo.toml`, with the description gaining the
+  cache-recharge sentences.
+- `tools/craft_check.py` phase G gains the aura-cache craft (the parity
+  rule: a carried recipe is crafted in a real table); phase H's item list
+  gains `aura_cache` (fourteen items).
+
+### In-game proof (phase X, one run with A-W)
+
+A lone 600,000 spot at (2280, 200, 40) from four blooms in one cell,
+radius-20 area exactly 1,600,000, count 1: `dist = 15`,
+`amount = ceil(1600000/250/1) = 6,400`. Balance cannot reach it (nearest
+negative is the replenishing debt 200 blocks west, outside radius 80);
+spread refuses it (radius-25 deviation 600,000 < 1,000,000). The player
+stands 100 blocks east at the tuned spot first: passes over it gain the
+cache nothing and drain nothing. Then inside the box the cache is polled
+(each cycle a few ticks) until it first reads 6,400, and the player steps
+back east at once so no second pass can land before the spot read:
+
+```
+  Nature's Aura at 2280, 200, 40 (radius 20): area=1600000 base=1000000 spots=600000 count=1
+  Aura spot at 2380, 200, 40: 0
+  control leg: the player 100 blocks east at spot 0 kept an empty cache (no aura_amount) and the rich spot kept all 600000 through passes over it
+  poll 2: cache aura 6400
+  data get entity player Inventory[{Slot:3b}]: {"chat":["Player06629 has the following entity data: {components: {\"naturesaura:aura_data\": {aura_amount: 6400}}, count: 1, Slot: 3b, id: \"naturesaura:aura_cache\"}"],"ok":true}
+  Aura spot at 2280, 200, 40: 593600
+  Nature's Aura at 2280, 200, 40 (radius 20): area=1593600 base=1000000 spots=593600 count=1
+  rich spot 600000 -> 593600, radius-20 area 1600000 -> 1593600, cache 0 -> 6400 inside the box inflated by dist=15 and unchanged through further passes 100 blocks east: cache recharge inserted exactly ceil(1600000/250/1)=6400 into the player's aura cache within one effect second, and the player at spot 0 gained nothing
+```
+
+The readback surface is the pin's
+`/data get entity @e[type=minecraft:player,…] Inventory[{Slot:3b}]`
+through `ctl command`, parsed for `aura_amount` (the phase-W block
+precedent); the fresh stack's reply carries no `components` key at all
+(`{count: 1, Slot: 3b, id: "naturesaura:aura_cache"}`), which is the
+baseline-0 evidence. Fail-capable legs: `SELFTEST=effect-cacherecharge`
+inverts the stored assertion —
+`FAIL: the cache aura after one cache-recharge pass (selftest: must fail)
+is 6400, expected 0` + `EXIT:1` (`e2e-selftest-effect-cacherecharge.log`);
+`SELFTEST=1` inverts the altar conservation to `EXIT:1`; `CONTROL=1`
+shows the unmodded game refusing `/naturesaura aura` (`Unknown or
+incomplete command`) and `naturesaura:aura_bloom` (`Unknown block type`),
+then phases A-X pass modded in the same log + `EXIT:0`. Phases A-W stayed
+green in the same default run. No screenshot claimed: the leg is
+`--offscreen` and asserts parsed readbacks (spot, area, component).
+
+### Ladder (all through `build-slot.sh`; forwarded first per step, no local pair needed)
+
+`check`/`fits` were tried forwarded first (`BUILD_LOCAL` unset) and **both
+passed forwarded this slice** (`11cd443  made for` on the remote runner,
+`cacherecharge-check-fits-forwarded.log`), so the scoped local pair was
+not needed. Every cargo step was forwarded with `BUILD_LOCAL` unset. The
+e2e legs stayed **local through leased `--step e2e` runs** (the script
+names absolute local paths and launches `--offscreen`). Job
+`cacherecharge-na`.
+
+| Check | Result |
+|---|---|
+| `cargo test --offline` (red) | exit 101: the new cache API did not exist (`cacherecharge-red.log`) |
+| `cargo fmt --check` + clippy + test (green) | exit 0, **77 passed** (`cacherecharge-lint.log`) |
+| Package twice (`rm -f Cargo.lock && cargo horizon-mod build` x2 in one lease) | `cmp`-identical, exit 0 (`cacherecharge-build.log`) |
+| `cargo horizon-mod check naturesaura.hmod` (forwarded) | `naturesaura 0.2.19 (native-mod, format native-1/11cd4438f.../e59da90..., for 26.3)`, 121961 bytes, sha256 `f4eb6e32979b06d0ba8f19cddf75e829d405857a47e2917c27ccc2b52fc8fc24`, exit 0 |
+| `cargo horizon-mod fits naturesaura.hmod --build 11cd443` (forwarded) | **`11cd443  made for`**, exit 0 (`cacherecharge-check-fits-forwarded.log`) |
+| `verify-sdk-package.py naturesaura` | **1/1**, including package matches the tree (`cacherecharge-verify-package.log`) |
+| `data_shape.py` on tree and package | 13 recipe/loot files in the 26.3 dialect, exit 0 (`cacherecharge-data-shape.log`) |
+| Game build | `Compiling naturesaura (1 of 1)`, tag `native-11cd443-203b63d9b280` (`cacherecharge-launcher-build.log`) |
+| E2e default | phases A-X, `PASS:` + `EXIT:0` (`naturesaura-e2e/e2e-launcher.log`) |
+| Can fail | `SELFTEST=effect-cacherecharge` → `FAIL: the cache aura after one cache-recharge pass (selftest: must fail) is 6400, expected 0` + `EXIT:1`; `SELFTEST=1` → conservation `FAIL` + `EXIT:1` |
+| Control | `CONTROL=1` → unmodded game refuses `/naturesaura` and `naturesaura:aura_bloom`, then all phases pass modded in the same log, `EXIT:0` |
+
+Evidence trap handled (explosion/anger/replenishing precedent, re-verified
+this slice): the canonical `sdk-test.log`/`sdk-clippy.log`/`sdk-fmt.log`
+were restored from `cacherecharge-lint.log` and `sdk-check-fits.log` from
+`cacherecharge-check-fits-forwarded.log` after the last forwarded cargo
+run, re-verified fresh (`verify-sdk-package.py` reads `77 passed`);
+canonical e2e logs in `naturesaura-e2e/` were re-read after every leg
+(default `PASS`/`EXIT:0`, selftest-cacherecharge `FAIL`/`EXIT:1`,
+selftest `FAIL`/`EXIT:1`, control `PASS`/`EXIT:0`).
+
+### Coverage moved by this slice
+
+| Family | In 0.2.19 | Status | Proof |
+|---|---|---|---|
+| cache-recharge effect (`CacheRechargeEffect`) | 100,000 spot floor, radius-20 area floor 1,500,000 with spot count, `clamp(area/3500,3,15)` box, exact `ceil(area/250/count)` amount, every effect second in every dimension, first-container inventory scan, in-place component write, spot drained by the stored amount | **tested** | 3 unit tests; phase X (spot 600,000 → 593,600, radius-20 area 1,600,000 → 1,593,600, cache absent → `aura_amount: 6400` parsed from `/data get entity`, control player 100 east gaining nothing); `SELFTEST=effect-cacherecharge` inverts the stored assertion |
+| full-amount drain past a nearly full container | drained exactly what was stored (100 of 6,400 in the unit composition) | **tested (fix)** | `cache_store_moves_only_what_fits_and_refuses_a_full_container` |
+| carried `aura_cache` item and recipe | blockstate-less item: model/texture/definition/declaration (`max_stack_size: 1`)/recipe/creative tab; stored aura in the registered `naturesaura:aura_data` component | **tested** | phase G (crafted in a real table: 4 infused stone, 4 infused iron, bucket consumed), phase H (given and read back, fourteen items), phase X readback |
+| `aura_trove` container (1,200,000 max) | — | **blocked(no-carried-naturesaura:aura_trove)** | derivation log: same class, not carried; no trove can exist in this package |
+| effect-powder inhibition, `cacheRechargeEffect` config, `isActiveHere` visualisation, Curios-first lookup, fake players | — | **not ported** | deviations above (no powder/config/visualisation/Curios/fake-player surface at the pin) |
+| cache item's shift-recharge inventory tick, trinket render, durability bar | — | **not ported** | the item family's own behaviours, not this effect; recorded in the derivation log |
+| everything from slices 1-5, leaf-tag, moss, flower, oak, plant-boost, nether-decay, balance, spread, breathless, explosion, anger and replenishing slices | unchanged code paths (plus the new effect pass in registration order) | **tested (unchanged)** | phases A-W green in the same default run; 77 unit tests green |
+| standing blocks | — | **blocked(no-public-fire-helper)** / **blocked(no-faithful-bush-target-set)** / **blocked(no-carried-\*)** / **blocked(no-living-heal-effect-read)** / **blocked(no-neutralmob-class-test)** | cache-recharge's own trove block added above; the rest unchanged |
+
+### Delivery (0.2.19)
+
+`ports/naturesaura/naturesaura.hmod`: **121,961 B**, SHA-256
+`f4eb6e32979b06d0ba8f19cddf75e829d405857a47e2917c27ccc2b52fc8fc24`, 117
+entries, no packed `Cargo.lock`. Changelog for the PR append: at a spot of
+at least 100,000 aura whose radius-20 area reaches 1,500,000, the
+cache-recharge effect now stores `ceil(area/250/spotCount)` aura into the
+aura cache of every player inside the spot's inflated box (reach capped at
+15) once a second and drains the same from the spot, carrying the
+`aura_cache` item (400,000 max, stored aura in its `naturesaura:aura_data`
+component) and its recipe; the slice also fixes upstream draining the full
+offered amount from the spot when a nearly full cache could only take part
+of it (the stored amount is drained instead). Proven in game in phase X
+(cache absent → `aura_amount: 6400` read back through `/data get entity`
+at the lone 600,000 spot, spot falling 600,000 → 593,600, the player 100
+blocks east at spot 0 gaining nothing), with a
+`SELFTEST=effect-cacherecharge` inversion.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
+
+## Next slice
+
+- **Family:** the **animal drain-spot effect** (`chunk/effect/AnimalEffect`,
+  from `FINDINGS.md` §3.1's remaining `chunk/effect/*` families; skimmed at
+  tag `41.10`: every 200 ticks at a positive spot whose radius-30 area
+  reaches 1,500,000, eggs aged past half their lifespan inside the box
+  inflated by `clamp(area/150000, 5, 35)` hatch into chickens (2,000 aura
+  drained from the highest spot in radius 35) and, with chance
+  `min(50, ceil(area/500000/count))` in 20, the nearest in-love-eligible
+  animal pair is set in love (3,500 drained) — **both branches gated on an
+  active animal effect powder at the entity/item**, which this port does
+  not carry at all). Gate first in the brief on an effect-powder surface
+  (the `LevelData.effectPowders` store and the powder item) and on pin
+  surfaces for spawning a chicken and setting an animal in love; absent a
+  part it is `blocked(<symbol>)`. Ore spawn, the nether-grass branches and
+  the standing blocks (`no-public-fire-helper`,
+  `no-faithful-bush-target-set`, `no-carried-*`,
+  `no-living-heal-effect-read`, `no-neutralmob-class-test`,
+  `no-carried-naturesaura:aura_trove`) are untouched.
+- **Why it fits:** `deep`-tier logic on owned infrastructure (the
+  per-second driver, the spot store, the box scan) — if the powder surface
+  exists; otherwise it is a gate-and-stop slice like the generator-cap
+  derivation, and the powder system itself (item + level store + the five
+  registered powders) is the family to carry first.
+- **In-game assertion:** with an active animal powder at a rich spot
+  (600,000 spot, radius-30 area tuned via `/naturesaura aura … 30`), an
+  aged egg entity inside the inflated box hatches into a chicken and the
+  highest spot in radius 35 falls by exactly 2,000, while an egg 100 blocks
+  east at spot 0 (or with no powder) stays an egg; `/naturesaura spot`/
+  `aura` prove the threshold. `SELFTEST=effect-animal` inverts the hatched
+  assertion to `EXIT:1`; phases A-X stay green in the same run. Re-read
+  `AnimalEffect` and the powder API in full at tag `41.10` before writing
+  the brief — do not guess the powder's store or the spawn surface from
+  this note.

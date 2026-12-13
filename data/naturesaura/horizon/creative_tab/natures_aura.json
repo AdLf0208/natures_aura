@@ -13,7 +13,8 @@
     "naturesaura:ancient_leaves",
     "naturesaura:infused_iron",
     "naturesaura:tainted_gold",
-    "naturesaura:gold_fiber"
+    "naturesaura:gold_fiber",
+    "naturesaura:aura_cache"
   ],
   "title": "item_group.naturesaura.tab"
 }

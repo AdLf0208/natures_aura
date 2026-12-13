@@ -192,12 +192,20 @@ the spot list, the altar's container, the slot's item).
   container, 2,000 stored, 500 per passive drain — is drained by
   `min(500, -spot, stored)` and the aura is stored back into the spot
   `aimForZero`; upstream makes 1–6 random picks with replacement, the port
-  makes one deterministic nearest-drainable pick — see `notes.md`).
-  The animal, cache-recharge
-  and nether-grass effects remain later slices.
+  makes one deterministic nearest-drainable pick — see `notes.md`) and
+  cache-recharge (0.2.19: every effect second at a spot of at least 100,000
+  whose radius-20 area reaches 1,500,000, every player in the box inflated by
+  `clamp(area/3500, 3, 15)` has `ceil(area/250/spotCount)` aura stored into
+  their first aura-cache stack's `naturesaura:aura_data` component, draining
+  exactly what was stored from the spot — upstream drains the full offered
+  amount past a nearly full cache, fixed in the port, see `notes.md`; the
+  trove half of the container set stays
+  `blocked(no-carried-naturesaura:aura_trove)`).
+  The animal and nether-grass effects remain later slices.
 - **The other natural sources** (oak/moss/flower/potion/firework/chorus/animal
   generators), the **aura detector/timer**, the **aura containers for items**
-  (`aura_bottle`, `aura_cache`, `aura_trove`), the **RF converter**, the **tree
+  (`aura_bottle`, `aura_trove`; the `aura_cache` container half shipped in
+  0.2.19, its shift-recharge inventory tick did not), the **RF converter**, the **tree
   ritual**, the **offering table**, the **altars of birthing**, the staffs, the
   armour, the `depth`/`sky` tiers, the **worldgen features** (the bloom's natural
   placement — worldgen sorts last in this campaign) and the **guide book**.
