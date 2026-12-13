@@ -180,8 +180,14 @@ the spot list, the altar's container, the slot's item).
   `clamp(|area|/200000, 25, 100)` and a chance gate that always passes
   once the debt reaches 27,800,000; `BlockInteraction.DESTROY` maps to
   the pin's block-breaking interaction, whose drops may decay — see
-  `notes.md`).
-  The replenishing, anger, animal, cache-recharge
+  `notes.md`) and anger (0.2.17: every 100 ticks at a negative spot whose
+  radius-50 area is not positive, the six vanilla `NeutralMob` species in
+  the box inflated by `min(|area|/50000, 75)` are set on the nearest
+  player within 25 through the pin's `MobRef::set_target`; the
+  `instanceof NeutralMob` test itself is
+  `blocked(no-neutralmob-class-test)` and matched by entity id instead —
+  see `notes.md`).
+  The replenishing, animal, cache-recharge
   and nether-grass effects remain later slices.
 - **The other natural sources** (oak/moss/flower/potion/firework/chorus/animal
   generators), the **aura detector/timer**, the **aura containers for items**

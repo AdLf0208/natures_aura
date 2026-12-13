@@ -96,6 +96,18 @@
 #       (recipients sit within 29 of the spot).
 #       SELFTEST=effect-explosion inverts the destroyed-cell assertion and
 #       must FAIL.
+#  V    the anger drain-spot effect: at a -2,500,000 spot (radius-50 area
+#       -1,500,000, dist 30) the untamed wolf inside the inflated box gains
+#       the player as its persistent anger target — parsed via
+#       `/data get entity … angry_at` (the pin's save key for the Java
+#       `AngryAt`), exact UUID ints — while the wolf 100 blocks east at
+#       spot 0 carries none. The player stands in survival (the pin
+#       refuses a creative target) with resistance, 20 blocks away. The
+#       ints asserted are the pin's single-player reference UUID,
+#       `offline_uuid("Player")` (what a `Who::Player` anger target saves
+#       as; see phase V), not the joined account's entity UUID.
+#       SELFTEST=effect-anger inverts the inside-wolf assertion and
+#       must FAIL.
 #
 # The game is a launcher-built client that carries the flat `.hmod` (the SDK
 # format, 2026-11-18): no `--dev-mod`, because `assets/` and `data/` travel in
@@ -300,6 +312,17 @@ EXCX=$((EXX + 200))
 EXPLOSION_SPOT=-29000000
 EXPLOSION_AREA85=-28000000
 EXPLOSION_MAX_POLLS=60
+# The anger patch: a -2,500,000 spot at ANX (radius-50 area -1,500,000, dist
+# 30) 200 blocks east of the explosion control, with an AI wolf on the spot
+# and a control wolf 100 blocks east at spot 0. Balance cannot reach it (no
+# spot at or above 100,000 within radius 80; its own spot is negative);
+# spread fills conserve the radius-50 area; the explosion gate cannot fire
+# there (radius-85 area stays near -1,500,000, above its -5,000,000 floor).
+ANX=1880
+ANY=200
+ANZ=40
+ANCX=$((ANX + 100))
+ANGER_MAX_POLLS=80
 # The nether-decay patch: in the Nether at negative x, so its chunk coords share
 # no radius-50 area with any Overworld spot above (all at x >= 150). One
 # -2,500,000 spot: radius-50 area -1,500,000, count 1, so the artefact's
@@ -1709,4 +1732,139 @@ for pair in "0 0" "-1 0" "1 0" "0 -1" "0 1"; do
 done
 echo "  centre and neighbour floor cells destroyed at the -29,000,000 spot (radius-85 area -28,000,000 at the gate: chance 0, strength 5, dist 100), control patch 200 east at spot 0 untouched dirt: explosion fired within one 40-tick boundary of the drain"
 
-echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, both carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all twelve carried items read back, all nine carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone, and balance moves exactly spot/50 from a rich spot into the deepest debt in its radius-80 area while conserving the area's aura and leaving a sub-100,000 control spot untouched, and spread moves exactly 72% (432,000) out of a 600,000 spot whose radius-25 area deviates by 1,000,000 into its offset spots within one effect second while conserving the radius-25 area and leaving a 400,000 control below its floor untouched, and breathless gives the cow inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) 300 ticks of naturesaura:breathless at amplifier 0 every 100 ticks while the cow 100 blocks east at spot 0 carries none, and explosion destroys the floor cells at and beside a lone -29,000,000 spot's column (radius-85 area -28,000,000 at the gate: chance 0, strength 5, dist 100) within one 40-tick boundary while the patch 200 blocks east at spot 0 stays dirt"
+echo "== V: anger sets the wolf inside a drained spot's box on the player (parsed angry_at UUID); the wolf 100 blocks east gains none =="
+# The readback surface was derived, then probed in this run before any
+# assertion on it: the pin's mob save key for the Java `AngryAt` is
+# `angry_at` (entity_nbt.rs, the active_effects precedent of phase T), an
+# IntArray of the target UUID's four ints. The wolf needs AI: with NoAI
+# its tick never derives persistent anger from the written target
+# (tame::update_persistent_anger). The player must be in survival — the
+# pin's target write refuses a creative player — so it stands 20 blocks
+# away with resistance while polling, inside the effect's 25-block
+# nearest-player reach but a wolf's walk from its teeth.
+angry_at_of() { # angry_at_of X Y Z DISTANCE — REPLY holds the /data get reply
+    REPLY=$(ctl command "execute in minecraft:overworld run data get entity @e[type=minecraft:wolf,x=$1,y=$2,z=$3,distance=..$4,limit=1,sort=nearest] angry_at" 2>&1 || true)
+    echo "  data get entity wolf at $1,$2,$3 (distance ..$4) angry_at: $REPLY" >&2
+}
+ints_of() { # ints_of TEXT — the reply's [I; a,b,c,d] ints as a,b,c,d (empty when absent)
+    grep -o '\[I;[^]]*\]' <<<"$1" | head -1 | tr -d '[]I; ' || true
+}
+ctl command "execute in minecraft:overworld run tp @s $((ANX - 2)).5 $ANY $ANZ.5" >/dev/null
+ctl wait 40
+ctl command "execute in minecraft:overworld run fill $((ANX - 20)) $((ANY - 1)) $((ANZ - 20)) $((ANCX + 10)) $((ANY - 1)) $((ANZ + 20)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run fill $((ANX - 20)) $ANY $((ANZ - 20)) $((ANCX + 10)) $((ANY + 3)) $((ANZ + 20)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+for cell in "$ANX" "$ANCX"; do
+    ctl command "execute in minecraft:overworld run kill @e[type=minecraft:wolf,x=$cell,y=$ANY,z=$ANZ,distance=..15]" >/dev/null
+    # Ambient prey near either cell would give a wolf's own goals a mob
+    # target to derive anger from (measured in the first V run: a lone
+    # non-player angry_at) — clear the rig's neighbourhood before summon.
+    ctl command "execute in minecraft:overworld run kill @e[type=!player,x=$cell,y=$ANY,z=$ANZ,distance=..40]" >/dev/null
+done
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run summon minecraft:wolf $ANX.5 $ANY $ANZ.5 {Silent:1b,PersistenceRequired:1b}" >/dev/null
+ctl command "execute in minecraft:overworld run summon minecraft:wolf $ANCX.5 $ANY $ANZ.5 {Silent:1b,PersistenceRequired:1b}" >/dev/null
+ctl wait 6 >/dev/null
+WOLVES=$(ctl entities 220 minecraft:wolf | jq -c --argjson bx "$ANX" --argjson cx "$ANCX" '[.entities[] | select(.type == "minecraft:wolf")] | {inside: ([.[] | select(((.pos[0] - ($bx + 0.5)) | fabs) < 3 and ((.pos[2] - 40.5) | fabs) < 3)] | length), control: ([.[] | select(((.pos[0] - ($cx + 0.5)) | fabs) < 3 and ((.pos[2] - 40.5) | fabs) < 3)] | length)}')
+echo "  ctl entities wolves near the two cells: $WOLVES" >&2
+expect "wolves parsed within 3 blocks of the drained cell" "$(jq -r '.inside' <<<"$WOLVES")" 1
+expect "wolves parsed within 3 blocks of the control cell" "$(jq -r '.control' <<<"$WOLVES")" 1
+# Baseline: neither wolf is angry at anyone before the drain, and both
+# wolves' own UUIDs are read so any later non-player angry_at can be
+# identified against them in the log.
+angry_at_of "$ANX" "$ANY" "$ANZ" 30
+[ -z "$(ints_of "$REPLY")" ] || fail "the inside wolf already carried angry_at before the drain: $REPLY"
+echo "  baseline: the inside wolf carries no angry_at before the drain" >&2
+uuid_of_wolf() { # uuid_of_wolf X DISTANCE — REPLY holds the /data get reply
+    REPLY=$(ctl command "execute in minecraft:overworld run data get entity @e[type=minecraft:wolf,x=$1,y=$ANY,z=$ANZ,distance=..$2,limit=1,sort=nearest] UUID" 2>&1 || true)
+    echo "  data get entity wolf at $1 UUID: $REPLY" >&2
+}
+uuid_of_wolf "$ANX" 10
+INSIDE_WOLF_INTS=$(ints_of "$REPLY")
+uuid_of_wolf "$ANCX" 10
+CONTROL_WOLF_INTS=$(ints_of "$REPLY")
+[ -n "$INSIDE_WOLF_INTS" ] && [ -n "$CONTROL_WOLF_INTS" ] \
+    || fail "a baseline wolf UUID readback carried no int array"
+echo "  baseline wolf UUIDs: inside $INSIDE_WOLF_INTS, control $CONTROL_WOLF_INTS" >&2
+# The player's UUID ints, logged for transparency. The value angry_at
+# must carry is NOT this account UUID: the pin saves a `Who::Player`
+# anger target as its single-player reference UUID
+# `offline_uuid("Player")` (entity_nbt.rs player_uuid; horizon-protocol
+# crypto offline_uuid = MD5("OfflinePlayer:<name>") with the version-3 /
+# variant bits) — computed independently here:
+#   MD5("OfflinePlayer:Player") -> a01e3843-e521-3998-958a-f459800e4d11
+#   as signed ints: -1608632253,-450807400,-1786055591,-2146546415
+# (probed in game on this pin before asserting on it: anger-probe.log).
+UUID_REPLY=$(ctl command "execute in minecraft:overworld run data get entity @a[limit=1] UUID" 2>&1 || true)
+echo "  data get entity player UUID: $UUID_REPLY" >&2
+PLAYER_INTS=$(ints_of "$UUID_REPLY")
+[ -n "$PLAYER_INTS" ] || fail "the player UUID readback carried no int array: $UUID_REPLY"
+PLAYER_REF_INTS="-1608632253,-450807400,-1786055591,-2146546415"
+echo "  player reference UUID ints (offline_uuid Player): $PLAYER_REF_INTS" >&2
+say "naturesaura drain $ANX $ANY $ANZ 2500000"
+ctl wait 10 >/dev/null
+spot "$ANX" "$ANY" "$ANZ"
+case "$SPOT" in
+    -2500000 | -700000) ;;
+    *) fail "the anger spot read $SPOT, expected -2500000 (or -700000 after one spread fill inside the read)" ;;
+esac
+aura "$ANX" "$ANY" "$ANZ" 50
+expect "the radius-50 area at the anger spot (conserved under spread fills)" "$AREA" -1500000
+spot "$ANCX" "$ANY" "$ANZ"
+expect "the anger control cell's spot" "$SPOT" 0
+# The Java spelling probe: the pin saves the key as angry_at, so AngryAt
+# must answer no elements — logged so the discrepancy is in the evidence.
+JAVA_KEY_REPLY=$(ctl command "execute in minecraft:overworld run data get entity @e[type=minecraft:wolf,x=$ANX,y=$ANY,z=$ANZ,distance=..30,limit=1,sort=nearest] AngryAt" 2>&1 || true)
+echo "  data get entity wolf AngryAt (Java spelling probe): $JAVA_KEY_REPLY" >&2
+# Survival, resistance, and 20 blocks west of the wolf: inside its
+# 25-block nearest-player reach, a walk away from its teeth.
+ctl command "execute in minecraft:overworld run effect give @a minecraft:resistance 60 254" >/dev/null
+ctl command "gamemode survival @s" >/dev/null
+ctl command "execute in minecraft:overworld run tp @s $((ANX - 20)).5 $ANY $ANZ.5" >/dev/null
+ctl wait 10 >/dev/null
+# Poll the inside wolf until its angry_at is exactly the player
+# reference UUID: the pass lands on a 100-tick boundary and the wolf's
+# own tick derives angry_at from the new target right after, but a
+# non-player angry_at in between (the wolf's own goals deriving anger
+# at a mob) is logged against the baseline UUIDs and polling continues
+# to the next boundary — measured in the first V run (anger-probe.log
+# identifies the player value on a clean rig).
+anger_polls=0
+INSIDE_INTS=""
+while [ "$anger_polls" -lt "$ANGER_MAX_POLLS" ]; do
+    angry_at_of "$ANX" "$ANY" "$ANZ" 30
+    INSIDE_INTS=$(ints_of "$REPLY")
+    if [ "$INSIDE_INTS" = "$PLAYER_REF_INTS" ]; then
+        break
+    fi
+    if [ -n "$INSIDE_INTS" ]; then
+        echo "  poll $anger_polls: inside wolf angry_at $INSIDE_INTS is not the player reference (inside wolf UUID $INSIDE_WOLF_INTS, control wolf UUID $CONTROL_WOLF_INTS, player account UUID $PLAYER_INTS) — keeping polling" >&2
+    fi
+    ctl wait 5 >/dev/null
+    anger_polls=$((anger_polls + 1))
+done
+echo "  poll $anger_polls: inside wolf angry_at ints $INSIDE_INTS (player reference ints $PLAYER_REF_INTS, player account UUID ints $PLAYER_INTS)"
+if [ "$SELFTEST" = effect-anger ]; then
+    expect "the inside wolf's angry_at (selftest: must fail)" "$INSIDE_INTS" "0,0,0,0"
+else
+    [ "$INSIDE_INTS" = "$PLAYER_REF_INTS" ] \
+        || fail "the inside wolf never gained the player as anger target within $anger_polls polls (last angry_at $INSIDE_INTS): $REPLY"
+    expect "the inside wolf's angry_at is exactly the player reference UUID" "$INSIDE_INTS" "$PLAYER_REF_INTS"
+fi
+angry_at_of "$ANCX" "$ANY" "$ANZ" 15
+CONTROL_INTS=$(ints_of "$REPLY")
+[ -z "$CONTROL_INTS" ] || fail "the control wolf 100 blocks east gained an anger target ($CONTROL_INTS): $REPLY"
+echo "  control wolf 100 blocks east carries no angry_at: $REPLY"
+spot "$ANX" "$ANY" "$ANZ"
+case "$SPOT" in
+    -*) ;;
+    *) fail "the anger spot read $SPOT after the pass, expected a negative debt" ;;
+esac
+aura "$ANX" "$ANY" "$ANZ" 50
+expect "the radius-50 area at the anger spot after the pass" "$AREA" -1500000
+ctl command "execute in minecraft:overworld run effect clear @a minecraft:resistance" >/dev/null
+ctl command "gamemode creative @s" >/dev/null
+echo "  inside wolf angry_at $INSIDE_INTS is exactly the player reference UUID (offline_uuid Player; the joined account UUID is $PLAYER_INTS), control wolf none: anger set every neutral mob in the box inflated by dist=min(|area|/50000,75)=30 on the nearest player within 25, every 100 ticks, whatever spread's fills did to the spot itself"
+
+echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, both carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all twelve carried items read back, all nine carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone, and balance moves exactly spot/50 from a rich spot into the deepest debt in its radius-80 area while conserving the area's aura and leaving a sub-100,000 control spot untouched, and spread moves exactly 72% (432,000) out of a 600,000 spot whose radius-25 area deviates by 1,000,000 into its offset spots within one effect second while conserving the radius-25 area and leaving a 400,000 control below its floor untouched, and breathless gives the cow inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) 300 ticks of naturesaura:breathless at amplifier 0 every 100 ticks while the cow 100 blocks east at spot 0 carries none, and explosion destroys the floor cells at and beside a lone -29,000,000 spot's column (radius-85 area -28,000,000 at the gate: chance 0, strength 5, dist 100) within one 40-tick boundary while the patch 200 blocks east at spot 0 stays dirt, and anger sets the wolf inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) on the player — its parsed angry_at is exactly the pin's player reference UUID — while the wolf 100 blocks east at spot 0 carries none"

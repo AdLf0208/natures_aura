@@ -1054,6 +1054,108 @@ pub fn explosion_target(pos: [i32; 3], surface_y: i32, params: &Explosion) -> Op
 }
 
 // ---------------------------------------------------------------------------
+// Drain-spot passive effect: anger (`AngerEffect`)
+// ---------------------------------------------------------------------------
+
+/// The radius the anger effect measures the area over
+/// (`getAuraInArea(level, pos, 50)`).
+pub const ANGER_RADIUS: i32 = 50;
+
+/// How often the effect fires (`level.getGameTime() % 100 != 0` returns).
+/// The port's effects driver is a running-tick counter, so the period is
+/// the same 100 ticks at an arbitrary phase (breathless precedent).
+pub const ANGER_TICKS: i64 = 100;
+
+/// The least inflated-box reach the effect fires at (`dist < 10` returns).
+pub const ANGER_MIN_DIST: i32 = 10;
+
+/// The cap on the inflated-box reach (`Math.min(|aura| / 50000, 75)`).
+pub const ANGER_MAX_DIST: i32 = 75;
+
+/// How near a player must be for a mob to be set on them
+/// (`level.getNearestPlayer(entity, 25)`).
+pub const ANGER_PLAYER_RANGE: i32 = 25;
+
+/// What one anger pass derives from a spot (`AngerEffect.calcValues`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Anger {
+    /// The amount the spot's block box is inflated by on every side (`dist`).
+    pub dist: i32,
+}
+
+/// Whether an anger pass fires, and with what reach.
+///
+/// Upstream fires only at a *negative* spot whose radius-50 area aura is
+/// not positive (`aura > 0` returns; an area of exactly 0 then refuses on
+/// `dist`). `dist = min(|aura| / 50000, 75)` (Java integer division) must
+/// reach 10. The magnitude is taken in i64 so `i32::MIN` cannot overflow
+/// the way Java's `Math.abs(int)` would (breathless precedent).
+#[must_use]
+pub fn anger(spot: i32, area_aura: i32) -> Option<Anger> {
+    if spot >= 0 || area_aura > 0 {
+        return None;
+    }
+    let magnitude = i64::from(area_aura.unsigned_abs());
+    let dist = (magnitude / 50_000).min(i64::from(ANGER_MAX_DIST));
+    if dist < i64::from(ANGER_MIN_DIST) {
+        return None;
+    }
+    Some(Anger { dist: dist as i32 })
+}
+
+/// Whether the anger pass is due on this tick (`gameTime % 100 == 0`).
+#[must_use]
+pub fn anger_due(tick: i64) -> bool {
+    tick % ANGER_TICKS == 0
+}
+
+/// Whether a block id names a vanilla `NeutralMob` species.
+///
+/// Upstream tests `entity instanceof NeutralMob`; the pin exposes no
+/// public class test, so the port matches the six vanilla species by id
+/// (the oak generator's sapling-id precedent): the pin's persistent-anger
+/// species (`Wolf`, `IronGolem`, `PolarBear`, `Enderman`,
+/// `ZombifiedPiglin`, whose anger is `Extra::anger`) plus the `Bee`,
+/// which keeps its own `NeutralMob` anger. Modded `NeutralMob`
+/// subclasses are missed.
+#[must_use]
+pub fn is_neutral_mob(id: &str) -> bool {
+    matches!(
+        id,
+        "minecraft:bee"
+            | "minecraft:wolf"
+            | "minecraft:iron_golem"
+            | "minecraft:polar_bear"
+            | "minecraft:enderman"
+            | "minecraft:zombified_piglin"
+    )
+}
+
+/// The index of the nearest player position within
+/// [`ANGER_PLAYER_RANGE`] of the mob (`level.getNearestPlayer(entity, 25)`):
+/// the smallest squared distance over all axes, first wins on a tie, and
+/// exactly 25 blocks still counts. The glue filters the positions to the
+/// mob's level; the pin's target write refuses a creative or spectator
+/// player, as upstream's `asValidTarget` chain does.
+#[must_use]
+pub fn anger_target_player(mob_pos: [f64; 3], player_positions: &[[f64; 3]]) -> Option<usize> {
+    let limit = f64::from(ANGER_PLAYER_RANGE) * f64::from(ANGER_PLAYER_RANGE);
+    let mut best: Option<usize> = None;
+    let mut best_d2 = f64::INFINITY;
+    for (index, at) in player_positions.iter().enumerate() {
+        let dx = at[0] - mob_pos[0];
+        let dy = at[1] - mob_pos[1];
+        let dz = at[2] - mob_pos[2];
+        let d2 = dx * dx + dy * dy + dz * dz;
+        if d2 <= limit && d2 < best_d2 {
+            best = Some(index);
+            best_d2 = d2;
+        }
+    }
+    best
+}
+
+// ---------------------------------------------------------------------------
 // Drain-spot passive effect: balance (`BalanceEffect`)
 // ---------------------------------------------------------------------------
 
@@ -3107,5 +3209,79 @@ mod tests {
         assert!(queue.take_for(own).is_empty());
         assert_eq!(queue.take_for(other), vec![[121, 200, 100]]);
         assert!(queue.take_for(other).is_empty());
+    }
+
+    #[test]
+    fn anger_fires_only_below_zero_with_dist_from_the_radius_50_area() {
+        // The phase-V tune: spot -2,500,000, radius-50 area -1,500,000.
+        assert_eq!(anger(-2_500_000, -1_500_000), Some(Anger { dist: 30 }));
+        // A non-negative spot or a positive area refuses (calcValues).
+        assert_eq!(anger(0, -1_500_000), None);
+        assert_eq!(anger(1, -1_500_000), None);
+        assert_eq!(anger(-1, 1), None);
+        // An area of exactly 0 passes the sign test, then refuses on dist;
+        // the floor is dist 10 at |area| 500,000 exactly.
+        assert_eq!(anger(-1, 0), None);
+        assert_eq!(anger(-1, -499_999), None);
+        assert_eq!(anger(-1, -500_000), Some(Anger { dist: 10 }));
+        // The reach caps at 75, and i32::MIN cannot overflow the magnitude.
+        assert_eq!(anger(-1, -3_750_000), Some(Anger { dist: 75 }));
+        assert_eq!(anger(-1, -10_000_000), Some(Anger { dist: 75 }));
+        assert_eq!(anger(-1, i32::MIN), Some(Anger { dist: 75 }));
+        assert_eq!(ANGER_RADIUS, 50);
+        assert_eq!(ANGER_MIN_DIST, 10);
+        assert_eq!(ANGER_MAX_DIST, 75);
+        assert_eq!(ANGER_TICKS, 100);
+        assert_eq!(ANGER_PLAYER_RANGE, 25);
+    }
+
+    #[test]
+    fn anger_is_due_every_hundred_ticks() {
+        for tick in [0_i64, 100, 200, 1_000] {
+            assert!(anger_due(tick), "tick {tick}");
+        }
+        for tick in [1_i64, 40, 99, 101] {
+            assert!(!anger_due(tick), "tick {tick}");
+        }
+    }
+
+    #[test]
+    fn anger_targets_the_six_vanilla_neutral_mob_species() {
+        for id in [
+            "minecraft:bee",
+            "minecraft:wolf",
+            "minecraft:iron_golem",
+            "minecraft:polar_bear",
+            "minecraft:enderman",
+            "minecraft:zombified_piglin",
+        ] {
+            assert!(is_neutral_mob(id), "{id} is a NeutralMob");
+        }
+        // Brain-backed piglins are not NeutralMobs, and neither are the
+        // mobs the earlier effects scanned (cows, spiders).
+        for id in [
+            "minecraft:cow",
+            "minecraft:piglin",
+            "minecraft:piglin_brute",
+            "minecraft:spider",
+            "minecraft:zombie",
+            "minecraft:player",
+        ] {
+            assert!(!is_neutral_mob(id), "{id} is no NeutralMob");
+        }
+    }
+
+    #[test]
+    fn anger_target_player_is_the_nearest_player_within_25() {
+        let mob = [100.5, 200.0, 40.5];
+        // Two players in range: the nearer wins (getNearestPlayer).
+        let players = [[120.5, 200.0, 40.5], [108.5, 200.0, 40.5]];
+        assert_eq!(anger_target_player(mob, &players), Some(1));
+        // Exactly 25 blocks passes; 26 does not.
+        assert_eq!(anger_target_player(mob, &[[125.5, 200.0, 40.5]]), Some(0));
+        assert_eq!(anger_target_player(mob, &[[126.5, 200.0, 40.5]]), None);
+        // Vertical distance counts too (squared distance over all axes).
+        assert_eq!(anger_target_player(mob, &[[100.5, 226.0, 40.5]]), None);
+        assert_eq!(anger_target_player(mob, &[]), None);
     }
 }

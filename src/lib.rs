@@ -33,7 +33,10 @@
 //! radius-50 area is not positive, the breathless effect gives every living
 //! entity in the inflated box (reach |area|/50000 capped at 75, amplifier
 //! one per 2,500,000 of area debt capped at 3) 300 ticks of breathlessness,
-//! which stings for 1 magic damage on its period ticks; every 200 ticks the
+//! which stings for 1 magic damage on its period ticks; every 100 ticks, at a negative spot whose
+//! radius-50 area is not positive, the anger effect sets every neutral mob in the
+//! inflated box (reach |area|/50000 capped at 75) on the nearest player within 25
+//! blocks through `MobRef::set_target`; every 200 ticks the
 //! balance effect moves a fiftieth of any spot of at least 100,000 aura into the deepest indebted
 //! spot in its radius, in every dimension, conserving the area's aura; and
 //! the spread effect moves 72% of any spot of at least 500,000 whose
@@ -63,20 +66,21 @@ use mod_api::{
     UseItemOnEvent, UseWithoutItemEvent,
 };
 use runtime::{
-    ALTAR_CHECK_TICKS, ALTAR_MAX_AURA, ALTAR_RADIUS, ALTAR_RECIPES, Altar, AltarPart,
+    ALTAR_CHECK_TICKS, ALTAR_MAX_AURA, ALTAR_RADIUS, ALTAR_RECIPES, ANGER_RADIUS, Altar, AltarPart,
     BLOOM_GENERATED_AURA, BREATHLESS_DURATION, BREATHLESS_RADIUS, ChunkAura, DEFAULT_AURA,
     EXPLOSION_RADIUS, FLOWER_GENERATOR_TICKS, FlowerConsumed, GENERATE_RADIUS, GRASS_DIE_RADIUS,
     LEAVES_TAG, LEVEL_ADMINS, LOGS_TAG, MOSS_GENERATOR_AURA, MOSS_GENERATOR_TICKS,
     NETHER_DECAY_RADIUS, NYLIUM_TAG, OAK_GENERATOR_AURA, OakQueue, PLANT_BOOST_COST,
     PLANT_BOOST_DRAIN_RADIUS, PLANT_BOOST_RADIUS, SMALL_FLOWERS_TAG, SPREAD_AREA_RADIUS,
     SPREAD_MAX_INSTALLMENTS, SPREAD_TARGET_RADIUS, altar_complete, altar_parts, altar_recipe,
-    balance_amount, balance_due, balance_radius, balance_search_radius, breathless, breathless_due,
-    breathless_should_tick, can_generate, explosion, explosion_due, explosion_target,
-    flower_diminished, flower_targets, grass_die, grass_die_replacement, grass_die_targets,
-    is_sapling_block, may_inspect, moss_targets, nether_decay, nether_decay_replacement,
-    nether_decay_targets, oak_generator_search, oak_replacement, plant_boost, plant_boost_exempt,
-    plant_boost_targets, pos_as_long, pos_of_long, recipe_at, spread_choice, spread_fizzles,
-    spread_gate, spread_installment, spread_offsets, spread_origin_for, transfer_is_complete,
+    anger, anger_target_player, balance_amount, balance_due, balance_radius, balance_search_radius,
+    breathless, breathless_due, breathless_should_tick, can_generate, explosion, explosion_due,
+    explosion_target, flower_diminished, flower_targets, grass_die, grass_die_replacement,
+    grass_die_targets, is_neutral_mob, is_sapling_block, may_inspect, moss_targets, nether_decay,
+    nether_decay_replacement, nether_decay_targets, oak_generator_search, oak_replacement,
+    plant_boost, plant_boost_exempt, plant_boost_targets, pos_as_long, pos_of_long, recipe_at,
+    spread_choice, spread_fizzles, spread_gate, spread_installment, spread_offsets,
+    spread_origin_for, transfer_is_complete,
 };
 
 /// The aura bloom (`BlockAuraBloom("aura_bloom", …)`).
@@ -981,6 +985,11 @@ fn effects_second(
                         if in_nether {
                             nether_decay_at(host, level, pos, amount);
                         }
+                        // `AngerEffect` is registered last, and its 100-tick
+                        // gate is the same due flag breathless rides.
+                        if breathless_due_now {
+                            anger_at(host, level, pos, amount);
+                        }
                         // `AuraChunk.update`'s fizzle-out, after the spot's effects.
                         spread_fizzle_at(host, pos);
                     }
@@ -1273,6 +1282,73 @@ fn breathless_at(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], amou
         if let Some(living) = host.living(entity) {
             let _ = living.add_effect(host, &effect);
         }
+    }
+}
+
+/// One spot's anger pass (`AngerEffect.update`), due every 100 ticks in
+/// every dimension and registered last. The threshold and reach live in
+/// [`runtime`]; this function inflates the spot block's box by `dist` on
+/// every side (upstream's `new AABB(pos).inflate(dist)`), scans the mobs
+/// whose bounds meet it, keeps the vanilla `NeutralMob` species by entity
+/// id (the pin exposes no class test), and sets each on the nearest
+/// player in its level within 25 blocks through `MobRef::set_target` —
+/// the pin's `Mob.setTarget` write, which runs the species' own setter
+/// side effects and refuses a creative or spectator player, as upstream's
+/// `asValidTarget` chain does. The mob's own tick then derives its
+/// persistent anger target from the new target. The artefact's
+/// `angerEffect` config gate is not ported (no config surface here, as
+/// every landed effect slice).
+fn anger_at(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], amount: i32) {
+    let Some(params) = anger(amount, area_aura(host, pos, ANGER_RADIUS)) else {
+        return;
+    };
+    let dist = f64::from(params.dist);
+    let min = [
+        f64::from(pos[0]) - dist,
+        f64::from(pos[1]) - dist,
+        f64::from(pos[2]) - dist,
+    ];
+    let max = [
+        f64::from(pos[0]) + 1.0 + dist,
+        f64::from(pos[1]) + 1.0 + dist,
+        f64::from(pos[2]) + 1.0 + dist,
+    ];
+    let Some(entities) = level.entities_in(host, min, max) else {
+        return;
+    };
+    let targets: Vec<([f64; 3], mod_api::LivingRef)> = host
+        .players()
+        .server_players()
+        .iter()
+        .filter(|player| player.level(host) == Some(level))
+        .filter_map(|player| {
+            let entity = player.entity();
+            let at = entity.position(host)?;
+            let living = host.living(entity)?;
+            Some((at, living))
+        })
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let positions: Vec<[f64; 3]> = targets.iter().map(|(at, _)| *at).collect();
+    for entity in entities {
+        let Some(mob) = host.mob(entity) else {
+            continue;
+        };
+        let Some(kind) = entity.kind(&*host) else {
+            continue;
+        };
+        if !is_neutral_mob(&kind.id(&*host)) {
+            continue;
+        }
+        let Some(mob_pos) = entity.position(host) else {
+            continue;
+        };
+        let Some(index) = anger_target_player(mob_pos, &positions) else {
+            continue;
+        };
+        let _ = mob.set_target(host, Some(targets[index].1));
     }
 }
 

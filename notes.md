@@ -3176,3 +3176,237 @@ Skills: superpowers/using-superpowers,writing-plans,test-driven-development,syst
   cannot fire there (area85 ≈ −1,500,000, above its floor).
   `SELFTEST=effect-anger` inverts the inside-mob assertion to `EXIT:1`;
   phases A-U stay green in the same run.
+
+## Slice — the anger drain-spot effect (0.2.17, 2026-12-13)
+
+**Version 0.2.17.** Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** / mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, for 26.3. This slice carries
+`AngerEffect`. It was not published by this job; the orchestrator
+appends it to the retained open PR for this id.
+
+### Derivation and gate first (evidence: `anger-derivation.log`, `anger-probe.log`)
+
+`AngerEffect.java` (81 lines) re-read in full at tag `41.10`
+(`70b93d37037f3559312834f0f42e824431090b64`) before any code:
+
+- `calcValues` (26–37): `spot >= 0` refuses; radius-50 area aura
+  `> 0` refuses (exactly 0 passes, then refuses on `dist`);
+  `dist = min(|area| / 50000, 75)` refused below 10; the box is
+  `new AABB(pos).inflate(dist)`. Identical shape to breathless minus amp.
+- `update` (55–69): every 100 ticks of absolute game time; each
+  `LivingEntity` in the box that is a `NeutralMob` and has a player
+  within 25 blocks (`level.getNearestPlayer(entity, 25)`) gets
+  `NeutralMob.setTarget(player)`. `appliesHere` is the `angerEffect`
+  config (default true). Registered **last** of the thirteen effects
+  (`DrainSpotEffects.init`, after nether decay).
+
+Per-part gate verdicts at `11cd443` (fresh greps, in the derivation log):
+
+- Target write **present**: `MobRef::set_target(host, Option<LivingRef>)`
+  (generated host :4075; trait `host/mobs.rs:404-415`) — the pin's
+  `Mob.setTarget`, running the species' own setter side effects and
+  refusing brain-backed species and invalid targets (a creative or
+  spectator player, peaceful, a player-built golem, a pet's owner).
+  Implementation traced in the pin game (`native_mob_refs.rs:266-306`,
+  `mobs/target.rs:12-51`).
+- `instanceof NeutralMob` **blocked(no-neutralmob-class-test)**: no
+  public `NeutralMob` symbol in the SDK. The port matches the six
+  vanilla species by entity id instead (oak-sapling precedent): the
+  pin's persistent-anger species (`mobs/neutral_anger.rs:27-36`:
+  wolf, iron golem, polar bear, enderman, zombified piglin) plus the
+  bee, which keeps its own `NeutralMob` anger (`mobs/bee.rs:213-273`).
+  None of the six is brain-backed, so `set_brain_target` is not needed.
+  Modded `NeutralMob` subclasses are missed (recorded deviation).
+- Nearest player: no helper; the manual equivalent (level-filtered
+  `server_players()` positions, already the port's idiom) is present,
+  and the creative/spectator refusal sits inside `set_target`'s
+  validity rule, as upstream's `asValidTarget` chain.
+- Box scan **present** (`LevelRef::entities_in`, `host.mob` narrowing —
+  the breathless scan).
+- Readback key: the pin saves the anger target under **`angry_at`**, not
+  the Java `AngryAt` (`entity_nbt.rs:700-721`; the `active_effects`
+  precedent). A Java-spelling probe line is in the phase-V log
+  (`Found no elements matching AngryAt`). And the value a `Who::Player`
+  target saves as is the pin's single-player reference UUID
+  `offline_uuid("Player")` (`entity_nbt.rs:342-352`), **not** the joined
+  account's entity UUID — probed in game (`anger-probe.log`) before
+  phase V asserted on it (see harness fix below).
+
+### Red, then green
+
+Red (tests only, `anger-red.log`, slot exit 101): `anger`, `Anger`,
+`anger_due`, `is_neutral_mob`, `anger_target_player` and the constants
+did not exist (29 errors). Green: **72 passed** (68 before + the gate
+with its −2,500,000/−1,500,000 tune (dist 30), the sign refusals, the
+dist floor at −500,000, the 75 cap including `i32::MIN`, the 100-tick
+due gate, the six-species set with cow/piglin/spider negatives, and
+the nearest-player rule with its exact-25 boundary), `anger-lint.log`
+(one forwarded lease: fmt, clippy, test; exit 0 after hand-applying
+the fmt reflows it printed).
+
+### The change and its deviations
+
+- `src/runtime.rs`: `anger`, `Anger`, `anger_due`, `is_neutral_mob`,
+  `anger_target_player`, and the constants (`ANGER_RADIUS = 50`,
+  `ANGER_MIN_DIST = 10`, `ANGER_MAX_DIST = 75`, `ANGER_TICKS = 100`,
+  `ANGER_PLAYER_RANGE = 25`).
+- `src/lib.rs`: `anger_at` after nether decay in `effects_second`
+  (registration order), riding the same 100-tick due flag breathless
+  uses; it inflates the spot's box by `dist`, keeps the six species by
+  `entity.kind(host).id(host)`, picks the nearest level player within
+  25 through the runtime rule, and writes through
+  `MobRef::set_target`. The wolf's own tick then derives its
+  persistent anger target from the new target
+  (`tame::update_persistent_anger`). Deviations, recorded: the
+  100-tick gate rides the running-tick counter (period identical,
+  phase arbitrary); the magnitude is i64 so `i32::MIN` cannot overflow
+  as Java's `Math.abs(int)` would (breathless precedent); the species
+  set is by id (above); the `angerEffect` config gate and the
+  `isActiveHere` editor visualization are not ported.
+- Version bumped 0.2.16 to 0.2.17 in `horizon-mod.toml` and
+  `Cargo.toml`, with the description gaining the anger sentences.
+
+### Harness fix (phase V, measured red first)
+
+The first phase-V run (`e2e-anger-red.log`, `EXIT:1`) failed honestly
+at poll 35: the inside wolf's parsed `angry_at` was a version-4 mob
+UUID, not the account UUID the harness expected. Two pin facts the
+probe (`anger-probe.log`, a clean one-wolf rig) then established:
+(a) a `Who::Player` anger target saves as `offline_uuid("Player")`
+(ints `-1608632253,-450807400,-1786055591,-2146546415`, computed
+independently from `MD5("OfflinePlayer:Player")`), because that is
+the pin's single-player reference (`entity_nbt.rs:344-352`), while
+`/data get entity @a UUID` reads the joined account's UUID;
+(b) a wolf's own goals can derive anger at a mob between boundaries,
+so phase V now clears ambient mobs around both cells before summoning,
+logs both wolves' baseline UUIDs, and polls until `angry_at` is exactly
+the player reference value (logging any non-player value against the
+baseline UUIDs). No asserted threshold changed; the expected UUID
+representation is the pin's, stated above.
+
+### In-game proof (phase V, one run with A-U)
+
+Debt spot −2,500,000 at (1880, 200, 40), AI wolves on the spot and 100
+blocks east at spot 0 (NoAI would freeze the anger derivation; the
+player stands in survival with resistance 254, 20 blocks west). Balance
+cannot reach the spot (no spot ≥ 100,000 within radius 80); spread's
+fills conserve the radius-50 area; the explosion gate cannot fire
+(radius-85 area ≈ −1,500,000, above its floor).
+
+```
+  data get entity wolf at 1880,200,40 (distance ..30) angry_at: {"chat":["Found no elements matching angry_at"],"ok":true}
+  baseline: the inside wolf carries no angry_at before the drain
+  data get entity wolf AngryAt (Java spelling probe): {"chat":["Found no elements matching AngryAt"],"ok":true}
+  poll 13: inside wolf angry_at ints -1608632253,-450807400,-1786055591,-2146546415 (player reference ints -1608632253,-450807400,-1786055591,-2146546415, player account UUID ints 1669361390,1390033027,-1415756165,1128887634)
+  data get entity wolf at 1980,200,40 (distance ..15) angry_at: {"chat":["Found no elements matching angry_at"],"ok":true}
+  control wolf 100 blocks east carries no angry_at: {"chat":["Found no elements matching angry_at"],"ok":true}
+  Aura spot at 1880, 200, 40: -196000
+  Nature's Aura at 1880, 200, 40 (radius 50): area=-1500000 base=1000000 spots=-2500000 count=7
+```
+
+Fail-capable legs: `SELFTEST=effect-anger` inverts the inside-wolf
+assertion — `FAIL: the inside wolf's angry_at (selftest: must fail) is
+-1608632253,-450807400,-1786055591,-2146546415, expected 0,0,0,0` +
+`EXIT:1` (`e2e-selftest-effect-anger.log`); `SELFTEST=1` inverts the
+altar conservation to `EXIT:1`; `CONTROL=1` shows the unmodded game
+refusing `/naturesaura aura` (`Unknown or incomplete command`) and
+`naturesaura:aura_bloom` (`Unknown block type`), then phases A-V pass
+modded in the same log + `EXIT:0`. No screenshot claimed: the leg is
+`--offscreen` and asserts parsed values.
+
+### Ladder (all through `build-slot.sh`; `BUILD_LOCAL=1` only for the scoped `check`/`fits` step)
+
+`check`/`fits` ran local because the remote runner cannot verify the
+signed SDK channel (`HORIZON_SDK_BASE=ports/_shared/sdk/11cd443/channel`);
+every other cargo step was forwarded with `BUILD_LOCAL` unset. The e2e
+legs stayed **local through leased `--step e2e` runs** (the script names
+absolute local paths and launches `--offscreen`). Job `anger-na`.
+
+| Check | Result |
+|---|---|
+| `cargo test --offline` (red) | exit 101, 29 errors: the new anger API did not exist (`anger-red.log`) |
+| `cargo fmt --check` + clippy + test (green) | exit 0, **72 passed** (`anger-lint.log`) |
+| Package twice (`rm -f Cargo.lock && cargo horizon-mod build` x2 in one lease) | `cmp`-identical, exit 0 (`anger-build.log`) |
+| `cargo horizon-mod check naturesaura.hmod` (local) | `naturesaura 0.2.17 (native-mod, format native-1/11cd4438f.../e59da90..., for 26.3)`, 110995 bytes, sha256 `b0ab984c6c193f65fd3ec25a96aa902ec455248fae9ba10fcf0d59bad6bf198e`, exit 0 (`anger-check-fits.log`) |
+| `cargo horizon-mod fits naturesaura.hmod --build 11cd443` (local) | `11cd443  made for`, exit 0 (`anger-check-fits.log`) |
+| `verify-sdk-package.py naturesaura` | **1/1**, including package matches the tree (`anger-verify-package.log`) |
+| `data_shape.py` on tree and package | 11 recipe/loot files in the 26.3 dialect, exit 0 (`anger-data-shape.log`) |
+| Game build | `Compiling naturesaura (1 of 1)`, tag `native-11cd443-00d0c35f3ebf` (`anger-launcher-build.log`) |
+| E2e default | phases A-V, `PASS:` + `EXIT:0` (`naturesaura-e2e/e2e-launcher.log`) |
+| Can fail | `SELFTEST=effect-anger` → `FAIL: the inside wolf's angry_at (selftest: must fail) is -1608632253,-450807400,-1786055591,-2146546415, expected 0,0,0,0` + `EXIT:1`; `SELFTEST=1` → conservation `FAIL` + `EXIT:1` |
+| Control | `CONTROL=1` → unmodded game refuses `/naturesaura` and `naturesaura:aura_bloom`, then all phases pass modded in the same log, `EXIT:0` |
+
+Evidence trap handled (explosion precedent, re-verified this slice):
+the canonical `sdk-test.log`/`sdk-clippy.log`/`sdk-fmt.log` were
+restored from `anger-lint.log` after the last forwarded cargo run and
+re-verified fresh (`verify-sdk-package.py` then reads `72 passed`);
+canonical e2e logs in `naturesaura-e2e/` were re-read after every leg
+(default `PASS`/`EXIT:0`, selftest-anger `FAIL`/`EXIT:1`, selftest
+`FAIL`/`EXIT:1`, control `PASS`/`EXIT:0`).
+
+### Coverage moved by this slice
+
+| Family | In 0.2.17 | Status | Proof |
+|---|---|---|---|
+| anger effect (`AngerEffect`) | negative-spot/radius-50 gate (dist floor 10, cap 75), 100-tick cadence, inflated-box scan, six vanilla NeutralMob species by id, nearest player within 25, target write through `MobRef::set_target`, every dimension | **tested** | 4 unit tests; phase V (inside wolf `angry_at` exactly the player reference UUID `-1608632253,-450807400,-1786055591,-2146546415` at poll 13, control wolf none, radius-50 area −1,500,000 conserved through spread fills); `SELFTEST=effect-anger` inverts it |
+| `NeutralMob` class test (`instanceof`) | six-id set instead; modded subclasses missed | **blocked(no-neutralmob-class-test)** | derivation log: no public symbol in the SDK; species set measured from the pin's `persistent_anger` + bee |
+| `AngryAt` Java save key | pin key `angry_at`; player value `offline_uuid("Player")`, not the account UUID | **deviation recorded** | `anger-probe.log`; phase-V `AngryAt` probe line (`Found no elements matching AngryAt`) |
+| everything from slices 1-5, leaf-tag, moss, flower, oak, plant-boost, nether-decay, balance, spread, breathless and explosion slices | unchanged code paths (plus the new due call and registration-order slot) | **tested (unchanged)** | phases A-U green in the same default run; 72 unit tests green |
+| standing blocks | — | **blocked(no-public-fire-helper)** / **blocked(no-faithful-bush-target-set)** / **blocked(no-carried-\*)** / **blocked(no-living-heal-effect-read)** | unchanged |
+
+### Delivery (0.2.17)
+
+`ports/naturesaura/naturesaura.hmod`: **110,995 B**, SHA-256
+`b0ab984c6c193f65fd3ec25a96aa902ec455248fae9ba10fcf0d59bad6bf198e`, 105
+entries, no packed `Cargo.lock`. Changelog for the PR append: every
+100 ticks, at a negative drain spot whose radius-50 area is not
+positive, the anger effect now sets every neutral mob in the spot's
+inflated box (reach |area|/50000 capped at 75) on the nearest player
+within 25 blocks, through the pin's public `MobRef::set_target`
+write; the six vanilla NeutralMob species are matched by entity id
+because the pin exposes no class test
+(`blocked(no-neutralmob-class-test)` for modded subclasses). Proven
+in game in phase V (inside wolf `angry_at` exactly the pin's player
+reference UUID at poll 13, control wolf 100 blocks east carrying
+none, the radius-50 area conserved at −1,500,000 through spread's
+fills), with a `SELFTEST=effect-anger` inversion.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
+
+## Next slice
+
+- **Family:** the **replenishing drain-spot effect**
+  (`chunk/effect/ReplenishingEffect`, from `FINDINGS.md` §3.1's remaining
+  `chunk/effect/*` families; skimmed at tag `41.10`: at a negative spot
+  every effect second it picks random `ISpotDrainable` block entities
+  within 25 (up to 7 picks), drains each passively by up to the spot's
+  debt, and stores the drained aura back into the spot — upstream's
+  only `ISpotDrainable` tile is `BlockEntityAncientLeaves`'s
+  `NaturalAuraContainer` (Overworld type, 2,000 aura stored, 500 per
+  passive drain)). Gate first in the brief on carrying the
+  `ancient_leaves` block + block entity and on the pin's block-entity
+  read/write for its container compound; absent a part it is
+  `blocked(<symbol>)`. Cache-recharge (player aura insertion) and
+  animal (effect powder, egg-to-chicken spawn, animals in love) stay
+  behind it; ore spawn, the nether-grass branches and the standing
+  blocks (`no-public-fire-helper`, `no-faithful-bush-target-set`,
+  `no-carried-*`, `no-living-heal-effect-read`,
+  `no-neutralmob-class-test`) are untouched.
+- **Why it fits:** `deep`-tier logic on owned infrastructure (the
+  per-second driver, the spot store, and the block-entity Parts the
+  moss/flower/oak generators already use); the new surface is one
+  carried block whose container is passive-drain only.
+- **In-game assertion:** place the carried ancient leaves within 25 of
+  a −2,500,000 spot in the Overworld with its container at 2,000 (the
+  block entity's initial compound), tick past one effect second, and
+  assert via `/naturesaura spot`/`aura` that the spot rose by the
+  passive drain (≤500 per pick, the deterministic port pick stated in
+  the brief) while a leaves block 100 blocks east at spot 0 kept its
+  2,000; `/naturesaura spot`/`aura` prove the threshold, spread's
+  fills conserve the radius-50 area as in phase V, and a second
+  leaves block inside the box is drained only on its own pick.
+  `SELFTEST=effect-replenishing` inverts the inside-spot assertion to
+  `EXIT:1`; phases A-V stay green in the same run. Re-read
+  `ReplenishingEffect` and `BlockAncientLeaves`/`BlockEntityAncientLeaves`
+  in full at tag `41.10` before writing the brief — do not guess the
+  container's initial aura, drain amount or type rule from this note.
