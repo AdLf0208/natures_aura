@@ -127,6 +127,16 @@
 #       spot 0 the same passes gain the cache nothing and move no aura.
 #       SELFTEST=effect-cacherecharge inverts the stored assertion and
 #       must FAIL.
+#  Y    the effect-powder system: a plant_boost powder stack (30, its range)
+#       placed on the bloom over a 600,000 spot (radius-30 area 1,600,000)
+#       leaves an inhibitor entity above it; the sapling planted under it
+#       stays a sapling and the spot keeps exactly 600,000 through charged
+#       passes, while the sapling on the equal spot 100 blocks east grows
+#       and drains multiples of 3,500. Retrieval by hitting the inhibitor
+#       is blocked at this pin (no local-player attack targeting for
+#       general entities); the swing's no-op is asserted in game.
+#       SELFTEST=effect-powder inverts the powdered sapling's assertion
+#       and must FAIL.
 #
 # The game is a launcher-built client that carries the flat `.hmod` (the SDK
 # format, 2026-11-18): no `--dev-mod`, because `assets/` and `data/` travel in
@@ -381,6 +391,16 @@ CACHE_AMOUNT=6400
 CACHE_SPOT_AFTER=$((CACHE_SPOT - CACHE_AMOUNT))
 CACHE_AREA20_AFTER=$((CACHE_AREA20 - CACHE_AMOUNT))
 CACHE_MAX_POLLS=60
+# The powder patch (phase Y): two lone 600,000 spots 100 blocks apart (the
+# phase-P tune at each), the west one under a plant_boost powder of count 30
+# (its range). Nothing else sits within balance's radius 80 or spread's
+# radius 25 of either spot.
+PDX=2480
+PDY=200
+PDZ=40
+PDCX=$((PDX + 100))
+POWDER_COUNT=30
+POWDER_MAX_POLLS=40
 # The nether-decay patch: in the Nether at negative x, so its chunk coords share
 # no radius-50 area with any Overworld spot above (all at x >= 150). One
 # -2,500,000 spot: radius-50 area -1,500,000, count 1, so the artefact's
@@ -794,14 +814,15 @@ echo "== H: every carried item is give-able, every block places and drops, unkno
 for id in naturesaura:aura_bloom naturesaura:nature_altar naturesaura:gold_brick \
           naturesaura:infused_stone naturesaura:decayed_leaves naturesaura:moss_generator \
           naturesaura:flower_generator naturesaura:oak_generator naturesaura:generator_limit_remover naturesaura:infused_iron \
-          naturesaura:tainted_gold naturesaura:gold_fiber naturesaura:ancient_leaves naturesaura:aura_cache; do
+          naturesaura:tainted_gold naturesaura:gold_fiber naturesaura:ancient_leaves naturesaura:aura_cache \
+          naturesaura:effect_powder; do
     ctl command "clear @s" >/dev/null
     ctl give "$id" 1 >/dev/null || fail "give $id failed"
     ctl wait 3
     held=$(ctl inventory | jq -r --arg i "$id" '.counts[$i] // 0')
     [ "$held" -ge 1 ] || fail "$id is not in the inventory after give ($held)"
 done
-echo "  all fourteen carried items read back from the inventory"
+echo "  all fifteen carried items read back from the inventory"
 # Ten blocks on the arena floor, each read back after placement.
 ctl command "execute in minecraft:overworld run setblock $((AX - 6)) $AY $((AZ + 8)) naturesaura:aura_bloom" >/dev/null
 ctl command "execute in minecraft:overworld run setblock $((AX - 4)) $AY $((AZ + 8)) naturesaura:infused_stone" >/dev/null
@@ -2033,13 +2054,20 @@ ctl wait 10 >/dev/null
 # Poll to the first changed read: passes fall every 20 ticks and each poll
 # cycle is a few ticks, so the first changed read is exactly one pass
 # (the phase-Q/S precedent) — the spot rises by the one deterministic
-# passive drain, 500, and nothing else in this geometry can move it.
+# passive drain, 500, and nothing else in this geometry can move it. On the
+# first changed read the player steps 150 blocks east, outside the port's
+# 8-chunk effect scan window, so no second pass can land between the spot
+# read and the container/area reads below (the phase-X step-out precedent;
+# under full machine load a poll round-trip alone spans a second boundary —
+# the flake the animal slice recorded for this phase).
 replenish_polls=0
 AFTER_SPOT=""
 while [ "$replenish_polls" -lt "$REPLENISH_MAX_POLLS" ]; do
     spot "$RPX" "$RPY" "$RPZ"
     if [ "$SPOT" != "$REPLENISH_SPOT" ]; then
         AFTER_SPOT=$SPOT
+        ctl command "execute in minecraft:overworld run tp @s $((RPX + 150)).5 $RPY $RPZ.5" >/dev/null
+        ctl wait 6 >/dev/null
         break
     fi
     ctl wait 5 >/dev/null
@@ -2148,4 +2176,123 @@ spot "$CRCX" "$CRY" "$CRZ"
 expect "the control cell's spot after the inside leg" "$SPOT" 0
 echo "  rich spot $CACHE_SPOT -> $CACHE_SPOT_AFTER, radius-20 area $CACHE_AREA20 -> $CACHE_AREA20_AFTER, cache 0 -> $CACHE_AMOUNT inside the box inflated by dist=15 and unchanged through further passes 100 blocks east: cache recharge inserted exactly ceil(1600000/250/1)=6400 into the player's aura cache within one effect second, and the player at spot 0 gained nothing"
 
-echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, all three carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all fourteen carried items read back, all ten carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone, and balance moves exactly spot/50 from a rich spot into the deepest debt in its radius-80 area while conserving the area's aura and leaving a sub-100,000 control spot untouched, and spread moves exactly 72% (432,000) out of a 600,000 spot whose radius-25 area deviates by 1,000,000 into its offset spots within one effect second while conserving the radius-25 area and leaving a 400,000 control below its floor untouched, and breathless gives the cow inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) 300 ticks of naturesaura:breathless at amplifier 0 every 100 ticks while the cow 100 blocks east at spot 0 carries none, and explosion destroys the floor cells at and beside a lone -29,000,000 spot's column (radius-85 area -28,000,000 at the gate: chance 0, strength 5, dist 100) within one 40-tick boundary while the patch 200 blocks east at spot 0 stays dirt, and anger sets the wolf inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) on the player — its parsed angry_at is exactly the pin's player reference UUID — while the wolf 100 blocks east at spot 0 carries none, and replenishing drains the ancient leaves on a -2,500,000 Overworld spot passively by exactly 500 aura into the spot within one effect second (radius-25 area 100,000 after the drain, held there by twenty sub-balance partner spots against spread) while the leaves 100 blocks east at spot 0 keep their full 2,000-aura container, and cache recharge stores exactly 6,400 aura (ceil(1600000/250/1)) into the player's aura cache within one effect second at a lone 600,000 spot whose radius-20 area is 1,600,000 while the player stands inside the box inflated by 15, draining the same from the spot, and gains the cache nothing while the player stands 100 blocks east at spot 0"
+echo "== Y: a plant_boost powder inhibits the sapling under it (spot kept at exactly 600,000) while the equal sapling 100 blocks east grows; retrieval by swing is blocked at this pin =="
+# Tune both spots to a lone 600,000 (four blooms in each cell, the phase-P
+# tune) with the player standing at the west cell, then place the powder on
+# the west bloom — not a bonemeal target, so no charged pass can grow
+# anything before the inhibitor stands — and only then plant the west
+# sapling in the bloom's cell, under the powder.
+ctl command "execute in minecraft:overworld run tp @s $((PDX - 2)).5 $PDY $PDZ.5" >/dev/null
+ctl wait 40
+ctl command "execute in minecraft:overworld run fill $((PDX - 10)) $((PDY - 1)) $((PDZ - 10)) $((PDCX + 10)) $((PDY - 1)) $((PDZ + 10)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run fill $((PDX - 10)) $PDY $((PDZ - 10)) $((PDCX + 10)) $((PDY + 12)) $((PDZ + 10)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+for i in 1 2 3 4; do
+    ctl command "execute in minecraft:overworld run setblock $PDX $PDY $PDZ minecraft:air" >/dev/null
+    ctl wait 6 >/dev/null
+    ctl command "execute in minecraft:overworld run setblock $PDX $PDY $PDZ naturesaura:aura_bloom" >/dev/null
+    ctl wait 30 >/dev/null
+    spot "$PDX" "$PDY" "$PDZ"
+    expect "the powder spot after bloom $i in its cell" "$SPOT" $((i * BLOOM_AURA))
+done
+for i in 1 2 3 4; do
+    ctl command "execute in minecraft:overworld run setblock $PDCX $PDY $PDZ minecraft:air" >/dev/null
+    ctl wait 6 >/dev/null
+    ctl command "execute in minecraft:overworld run setblock $PDCX $PDY $PDZ naturesaura:aura_bloom" >/dev/null
+    ctl wait 30 >/dev/null
+    spot "$PDCX" "$PDY" "$PDZ"
+    expect "the east powder-control spot after bloom $i in its cell" "$SPOT" $((i * BLOOM_AURA))
+done
+aura "$PDX" "$PDY" "$PDZ" 30
+expect "the west radius-30 area at the tuned spot" "$AREA" "$PLANT_BOOST_AREA"
+ctl command "clear @s" >/dev/null
+ctl command "item replace entity @s hotbar.0 with naturesaura:effect_powder[naturesaura:effect_powder_data={effect:'naturesaura:plant_boost'}] $POWDER_COUNT" >/dev/null
+ctl wait 4 >/dev/null
+ctl select 1 >/dev/null
+ctl wait 2 >/dev/null
+REPLY=$(ctl command "execute in minecraft:overworld run data get entity @e[type=minecraft:player,x=$PDX,y=$PDY,z=$PDZ,distance=..200,limit=1,sort=nearest] Inventory[{Slot:0b}]" 2>&1 || true)
+echo "  data get entity player Inventory[{Slot:0b}]: $REPLY" >&2
+case "$REPLY" in
+    *'naturesaura:effect_powder_data'*'naturesaura:plant_boost'*|*'naturesaura:plant_boost'*'naturesaura:effect_powder_data'*) ;;
+    *) fail "the held powder does not carry the parsed plant_boost component: $REPLY" ;;
+esac
+case "$REPLY" in
+    *"count: $POWDER_COUNT"*|*"count:$POWDER_COUNT"*) ;;
+    *) fail "the held powder stack is not exactly $POWDER_COUNT: $REPLY" ;;
+esac
+echo "  held powder: effect_powder_data plant_boost, count $POWDER_COUNT (parsed)"
+click "$PDX" "$PDY" "$PDZ"
+ctl wait 10 >/dev/null
+echo "  entities near the west cell after placement: $(ctl entities 12 naturesaura:effect_inhibitor 2>/dev/null | jq -c '[.entities[]? | select(.type == "naturesaura:effect_inhibitor")] | {count: length, rows: .}' 2>/dev/null || echo '(ctl entities unavailable)')"
+INHIBITOR_REPLY=$(ctl command "execute in minecraft:overworld run data get entity @e[type=naturesaura:effect_inhibitor,x=$PDX,y=$PDY,z=$PDZ,distance=..8,limit=1,sort=nearest]" 2>&1 || true)
+echo "  data get entity effect_inhibitor: $INHIBITOR_REPLY" >&2
+# The west sapling takes the bloom's cell under the standing inhibitor; the
+# east sapling takes its own bloom's cell with no powder over it.
+ctl command "execute in minecraft:overworld run setblock $PDX $PDY $PDZ minecraft:oak_sapling" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run setblock $PDCX $PDY $PDZ minecraft:oak_sapling" >/dev/null
+ctl wait 6 >/dev/null
+expect "the powdered sapling was planted" "$(block_name "$PDX" "$PDY" "$PDZ")" "minecraft:oak_sapling"
+expect "the east sapling was planted" "$(block_name "$PDCX" "$PDY" "$PDZ")" "minecraft:oak_sapling"
+# Poll the east sapling's growth (plant boost there is uninhibited); the west
+# sapling must stay a sapling through every poll.
+powder_polls=0
+while [ "$(block_name "$PDCX" "$PDY" "$PDZ")" = "minecraft:oak_sapling" ] && [ "$powder_polls" -lt "$POWDER_MAX_POLLS" ]; do
+    ctl wait 25 >/dev/null
+    powder_polls=$((powder_polls + 1))
+done
+echo "  poll $powder_polls: east block $(block_name "$PDCX" "$PDY" "$PDZ"), west block $(block_name "$PDX" "$PDY" "$PDZ")"
+expect "the east sapling grew into an oak log" "$(block_name "$PDCX" "$PDY" "$PDZ")" "minecraft:oak_log"
+spot "$PDCX" "$PDY" "$PDZ"
+[ "$SPOT" -lt 600000 ] && [ $((600000 - SPOT)) -gt 0 ] && [ $(((600000 - SPOT) % PLANT_BOOST_COST)) -eq 0 ] \
+    || fail "the east spot drain $((600000 - SPOT)) is not a positive multiple of the $PLANT_BOOST_COST jar cost (spot $SPOT)"
+east_spot_after=$SPOT
+ctl wait 45 >/dev/null
+if [ "$SELFTEST" = effect-powder ]; then
+    expect "the powdered sapling (selftest: must fail)" "$(block_name "$PDX" "$PDY" "$PDZ")" "minecraft:oak_log"
+else
+    expect "the powdered sapling stayed a sapling" "$(block_name "$PDX" "$PDY" "$PDZ")" "minecraft:oak_sapling"
+fi
+spot "$PDX" "$PDY" "$PDZ"
+if [ "$SELFTEST" = effect-powder ]; then
+    expect "the powdered spot (selftest: must fail)" "$SPOT" 596500
+else
+    expect "the powdered spot kept exactly 600000" "$SPOT" 600000
+fi
+echo "  west spot $SPOT, west sapling $(block_name "$PDX" "$PDY" "$PDZ"), east spot $east_spot_after, east block $(block_name "$PDCX" "$PDY" "$PDZ"): the plant_boost powder inhibited the west sapling through charged passes (no 3,500 drain) while the east sapling grew on its equal spot"
+# Retrieval by hitting the inhibitor is blocked at this pin: the local
+# player's client targeting never includes general entity rows (its
+# crosshair lists cover mobs, objects, projectiles and the dragon only,
+# and the agent attack command resolves mobs only), and the guest attack
+# path reports an empty kind for them. The attempts below are the in-game
+# evidence for blocked(no-player-attack-targeting-for-general-entities):
+# a swing at the carrier changes nothing — the sapling stays inhibited
+# and no powder stack drops. The mod's attack_entity retrieval (drop the
+# exact stack, remove the carrier) is implemented for the day the pin
+# targets general rows.
+ctl command "execute in minecraft:overworld run tp @s $((PDX - 2)).5 $PDY $PDZ.5" >/dev/null
+ctl wait 6 >/dev/null
+# The swing's target is a sacrificial stone block above the inhibitor's box:
+# in creative a left click that misses every entity breaks the block under
+# the crosshair, and the stone's disappearance is the swing-occurred
+# evidence (aiming past the cell would break the sapling instead).
+ctl command "execute in minecraft:overworld run setblock $PDX $((PDY + 3)) $PDZ minecraft:stone" >/dev/null
+ctl wait 6 >/dev/null
+ctl look-at-block "$PDX" $((PDY + 3)) "$PDZ" >/dev/null 2>&1 || true
+ctl wait 3 >/dev/null
+echo "  ctl attack (crosshair on the sacrificial stone): $(ctl attack 2>&1 | head -c 200)"
+ctl wait 10 >/dev/null
+expect "the sacrificial stone broke under the swing" "$(block_name "$PDX" $((PDY + 3)) "$PDZ")" "minecraft:air"
+REPLY=$(ctl command "execute in minecraft:overworld run data get entity @e[type=minecraft:item,x=$PDX,y=$PDY,z=$PDZ,distance=..6,limit=1,sort=nearest] Item" 2>&1 || true)
+echo "  data get entity item Item after the swing: $REPLY" >&2
+case "$REPLY" in
+    *'naturesaura:effect_powder'*) fail "a swing retrieved a powder at this pin (the retrieval block moved; update notes.md): $REPLY" ;;
+esac
+ctl wait 45 >/dev/null
+expect "the powdered sapling after the swing (retrieval blocked at this pin)" "$(block_name "$PDX" "$PDY" "$PDZ")" "minecraft:oak_sapling"
+spot "$PDX" "$PDY" "$PDZ"
+expect "the powdered spot after the swing (retrieval blocked at this pin)" "$SPOT" 600000
+echo "  retrieval blocked(no-player-attack-targeting-for-general-entities): the swing dropped no stack and the sapling stayed inhibited at spot $SPOT"
+
+echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, all three carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all fifteen carried items read back, all ten carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone, and balance moves exactly spot/50 from a rich spot into the deepest debt in its radius-80 area while conserving the area's aura and leaving a sub-100,000 control spot untouched, and spread moves exactly 72% (432,000) out of a 600,000 spot whose radius-25 area deviates by 1,000,000 into its offset spots within one effect second while conserving the radius-25 area and leaving a 400,000 control below its floor untouched, and breathless gives the cow inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) 300 ticks of naturesaura:breathless at amplifier 0 every 100 ticks while the cow 100 blocks east at spot 0 carries none, and explosion destroys the floor cells at and beside a lone -29,000,000 spot's column (radius-85 area -28,000,000 at the gate: chance 0, strength 5, dist 100) within one 40-tick boundary while the patch 200 blocks east at spot 0 stays dirt, and anger sets the wolf inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) on the player — its parsed angry_at is exactly the pin's player reference UUID — while the wolf 100 blocks east at spot 0 carries none, and replenishing drains the ancient leaves on a -2,500,000 Overworld spot passively by exactly 500 aura into the spot within one effect second (radius-25 area 100,000 after the drain, held there by twenty sub-balance partner spots against spread) while the leaves 100 blocks east at spot 0 keep their full 2,000-aura container, and cache recharge stores exactly 6,400 aura (ceil(1600000/250/1)) into the player's aura cache within one effect second at a lone 600,000 spot whose radius-20 area is 1,600,000 while the player stands inside the box inflated by 15, draining the same from the spot, and gains the cache nothing while the player stands 100 blocks east at spot 0, and a plant_boost powder of count 30 placed over a sapling on a 600,000 spot (radius-30 area 1,600,000) keeps that sapling a sapling and its spot at exactly 600,000 through charged passes while the equal sapling 100 blocks east grows and drains multiples of 3,500 (retrieval by hitting the inhibitor is blocked at this pin: no local-player attack targeting for general entities, asserted by the swing changing nothing)"

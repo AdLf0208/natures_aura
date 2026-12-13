@@ -3908,37 +3908,382 @@ blocks east at spot 0 gaining nothing), with a
 
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
 
+## Slice — the animal drain-spot effect (audit-only, blocked, 2026-12-13)
+
+**No version bump.** Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** / mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, for 26.3. This slice gates
+`AnimalEffect` first (brief Task 1) and stops there: both branches require an
+active animal effect powder, and the port carries none of the powder system,
+while the pin cannot register the powder's carrier entity faithfully. Per the
+brief's own gate ("absent part `blocked(symbol)` per part, keep prior legs
+green; audit-only complete acceptable"), no code was written and **0.2.19 is
+unchanged** (121,961 B, SHA-256
+`f4eb6e32979b06d0ba8f19cddf75e829d405857a47e2917c27ccc2b52fc8fc24`, 77 tests).
+Full derivation with line citations: `animal-derivation.log`.
+
+### Upstream semantics (tag `41.10`, `chunk/effect/AnimalEffect.java`)
+
+- `calcValues` (:35-48): spot `> 0`; radius-30 area (`1,000,000` + spot sum,
+  with spot count) `>= 1,500,000` (signed); `chance =
+  min(50, ceil(|area|/500000/count))`; `dist = clamp(area/150000, 5, 35)`;
+  box `new AABB(pos).inflate(dist)`.
+- `update` (:67-130): every 200 ticks; `|animals| >= maxAnimalsAroundPowder`
+  (default 200, `ModConfig.java:80-82`) returns before both branches.
+  Hatch (:77-104): per `ItemEntity` in the box, skip unless an **active
+  animal powder covers the item's block position** (:81-82), the stack is an
+  `EggItem` (:85) and `age >= lifespan/2` (:87); consume one egg (kill at
+  count 1), spawn a chicken at the item with `setAge(-24000)` (:97-100), drain
+  exactly **2,000** from the highest spot in radius 35 of the item (:102-103).
+  Breed (:106-129): `nextInt(20) <= chance`; a random non-baby non-in-love
+  animal `first` must have an **active animal powder at its own position**
+  (:112-113; the partner needs none); the nearest eligible `second` within
+  5 blocks is set in love with it (`setInLove(null)` + 7 heart particles,
+  :132-142); drain **3,500** from the highest spot in radius 35 of `first`.
+- `appliesHere` is the `animalEffect` config (default true); `isActiveHere`
+  answers INHIBITED without a powder (:56-57) — for this effect (and
+  ore-spawn/nether-grass) a powder **enables**, inverting the
+  plant-boost/cache-recharge inhibition polarity.
+
+### The powder system (the gate surface, absent in full)
+
+`ItemEffectPowder` (`effect_powder`, component `naturesaura:effect_powder_data
+{effect}`) places `EntityEffectInhibitor` on use, consuming the whole stack as
+its range (`ItemEffectPowder.java:43-52`); the inhibitor entity keeps
+`LevelData.effectPowders[effect] = [(eyePos, amount)]` current on
+add/tick/move/remove and drops the powder stack when hit
+(`EntityEffectInhibitor.java`); `InternalHooks.isEffectPowderActive`
+(`InternalHooks.java:102-111`) checks the inflated-range bound per powder.
+The port has none of it (fresh check: no powder file in the package, no
+`effect_powder` declaration in tree data; only the five lang names ride
+along). Firing the effect powder-free would invert the artefact's rule, so
+the hatch branch is **blocked(no-effect-powder-system)** at
+`AnimalEffect.java:81` and the breed branch at `:112`.
+
+### Per-part pin verdicts at `11cd443` (fresh greps, derivation log)
+
+| Part | Verdict |
+|---|---|
+| thresholds / box / chance / 200-tick cadence | present (pure runtime, landed-effect shape) |
+| egg scan, age, shrink/kill | present (`Host::item_entity`, `ItemEntityRef::age/stack/set_stack`; no lifespan handle — the pin despawns items at age 6,000, so `age >= 3000` is `lifespan/2`) |
+| chicken spawn + `setAge(-24000)` | present (`LevelRef::spawn_mob` + `MobRef::set_baby(true)` sets chicken age exactly -24,000, pin `finalize.rs:1093-1099`; `spawn_mob` finalizes where upstream `addFreshEntity` does not — recorded minor deviation) |
+| hatch drain 2,000 / breed drain 3,500 (highest radius 35) | present (`highest_in` + `drain_at`) |
+| animal scan / `Animal` test / baby test | present (`entities_in`, `Host::entity_type_is_animal`, `LivingRef::baby`) |
+| in-love read | present via `EntityRef::nbt` `InLove` (no dedicated handle; the pin's own love probe reads it back) |
+| set in love | **blocked(no-set-in-love-handle)** — no love write in the SDK surface; `EntityRef::merge_nbt {InLove:600}` sets the timer but retains a stale `LoveCause` (upstream `setInLove(null)` clears it) and fires no entity event 18 |
+| powder item/component/store | **blocked(no-effect-powder-system)** |
+| inhibitor carrier entity | **blocked(no-plain-entity-type-registration)** — content entity types are only thrown projectiles or living-mob copies (`content-mods.md:663-730`); the Registrar has no plain-entity builder, and a marker mob/display substitute would move, die and drop wrongly |
+
+### Verification (0.2.19 unchanged, legs re-run green)
+
+Build-slot scoping: `BUILD_LOCAL` unset and forwarded first for every cargo
+step — forwarded `test` (fmt/clippy/test), `check`, `fits` and `build` all
+passed, so no scoped local pair was needed for any compile step. The one
+forwarded failure was the **e2e step** (exit 127 on the remote runner: the
+script path is relative to the port cwd there while `tools/e2e.sh` expects the
+campaign root), after which the e2e legs ran scoped-local through leased
+`--step e2e` runs, as every landed slice records. Job `animal-na`.
+
+| Check | Result |
+|---|---|
+| unit/clippy/fmt (forwarded) | exit 0, **77 passed** (`animal-lint.log`) |
+| package twice (forwarded) | `cmp`-identical, SHA-256 `f4eb6e32…fc24` both builds (`animal-build.log`) |
+| `check` + `fits` (forwarded) | `11cd443  made for`, exit 0 (`animal-check-fits-forwarded.log`) — no local pair |
+| `verify-sdk-package.py` | 1/1 (`animal-verify-package.log`) |
+| `data_shape.py` tree + package | 13 files, exit 0 (`animal-data-shape.log`) |
+| e2e default (local leased) | phases A-X, `PASS:` + `EXIT:0` (`e2e-launcher.log`) |
+| can fail | `SELFTEST=effect-cacherecharge` → `FAIL … is 6400, expected 0` + `EXIT:1` |
+| control | `CONTROL=1` → unmodded game refuses `/naturesaura` and `naturesaura:aura_bloom`, then A-X pass modded, `PASS:` + `EXIT:0` |
+
+Two harness notes, recorded honestly: the canonical `sdk-*.log` files were
+pulled back stale by the forwarded runs and restored from `animal-lint.log` /
+`animal-check-fits-forwarded.log` after the last leg (the standing trap;
+`verify-sdk-package` re-reads 77 passed). The control leg needed four attempts
+under full machine load (five slots running, four other e2e games): three
+attempts died on poll-timing races in phases Q/W/V respectively (one extra
+effect pass landing between a poll and its read: spot `-196000` vs `-700000`,
+area `101000` vs `100500`, a wolf target missed inside its poll window), and
+the fourth passed clean; the default leg on the identical binary passed A-X
+on the first attempt. No screenshot claimed: the legs are `--offscreen` with
+parsed readbacks.
+
+### Coverage moved by this slice
+
+| Family | In 0.2.19 | Status | Proof |
+|---|---|---|---|
+| animal effect — hatch branch | — | **blocked(no-effect-powder-system)** | derivation log: powder gate at `AnimalEffect.java:81`; spawn/age/drain surfaces present (table above) |
+| animal effect — breed branch | — | **blocked(no-effect-powder-system)** + **blocked(no-set-in-love-handle)** | derivation log: powder gate at `:112`; no faithful love write at the pin |
+| effect-powder system (item, component, level store, inhibitor carrier, placer) | — | **blocked(no-effect-powder-system)** / carrier **blocked(no-plain-entity-type-registration)** | derivation log §2-3; jar carries the files, the port carries none |
+| everything from slices 1-5 and the leaf-tag, moss, flower, oak, plant-boost, nether-decay, balance, spread, breathless, explosion, anger, replenishing and cache-recharge slices | unchanged | **tested (unchanged)** | phases A-X green in the same default run; 77 unit tests green |
+| standing blocks | — | **blocked(no-public-fire-helper)** / **blocked(no-faithful-bush-target-set)** / **blocked(no-carried-\*)** / **blocked(no-living-heal-effect-read)** / **blocked(no-neutralmob-class-test)** / **blocked(no-carried-naturesaura:aura_trove)** | unchanged |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
+
 ## Next slice
 
-- **Family:** the **animal drain-spot effect** (`chunk/effect/AnimalEffect`,
-  from `FINDINGS.md` §3.1's remaining `chunk/effect/*` families; skimmed at
-  tag `41.10`: every 200 ticks at a positive spot whose radius-30 area
-  reaches 1,500,000, eggs aged past half their lifespan inside the box
-  inflated by `clamp(area/150000, 5, 35)` hatch into chickens (2,000 aura
-  drained from the highest spot in radius 35) and, with chance
-  `min(50, ceil(area/500000/count))` in 20, the nearest in-love-eligible
-  animal pair is set in love (3,500 drained) — **both branches gated on an
-  active animal effect powder at the entity/item**, which this port does
-  not carry at all). Gate first in the brief on an effect-powder surface
-  (the `LevelData.effectPowders` store and the powder item) and on pin
-  surfaces for spawning a chicken and setting an animal in love; absent a
-  part it is `blocked(<symbol>)`. Ore spawn, the nether-grass branches and
-  the standing blocks (`no-public-fire-helper`,
-  `no-faithful-bush-target-set`, `no-carried-*`,
-  `no-living-heal-effect-read`, `no-neutralmob-class-test`,
-  `no-carried-naturesaura:aura_trove`) are untouched.
-- **Why it fits:** `deep`-tier logic on owned infrastructure (the
-  per-second driver, the spot store, the box scan) — if the powder surface
-  exists; otherwise it is a gate-and-stop slice like the generator-cap
-  derivation, and the powder system itself (item + level store + the five
-  registered powders) is the family to carry first.
-- **In-game assertion:** with an active animal powder at a rich spot
-  (600,000 spot, radius-30 area tuned via `/naturesaura aura … 30`), an
-  aged egg entity inside the inflated box hatches into a chicken and the
-  highest spot in radius 35 falls by exactly 2,000, while an egg 100 blocks
-  east at spot 0 (or with no powder) stays an egg; `/naturesaura spot`/
-  `aura` prove the threshold. `SELFTEST=effect-animal` inverts the hatched
-  assertion to `EXIT:1`; phases A-X stay green in the same run. Re-read
-  `AnimalEffect` and the powder API in full at tag `41.10` before writing
-  the brief — do not guess the powder's store or the spawn surface from
-  this note.
+- **Family:** the **effect-powder system** itself (`items/ItemEffectPowder`,
+  its `effect_powder_data` component, the per-level powder store and the
+  inhibitor carrier; five registered powders in `DrainSpotEffects.java:22-26`),
+  from this slice's derivation (`animal-derivation.log` §2). It serves all
+  five powders at once: enabling animal/ore-spawn/nether-grass and inhibiting
+  plant-boost/cache-recharge (whose landed passes then gain the inhibition
+  check upstream already has). Gate the carrier first: a faithful inhibitor
+  needs a plain-entity registration the pin does not offer
+  (`blocked(no-plain-entity-type-registration)` above) — before writing the
+  brief, re-measure whether any pin surface (content entity copies, displays,
+  attachments) can carry a stationary, hurt-to-retrieve, tick-synced powder
+  without inventing a substitute entity; absent one, the powder system and
+  both powder-gated remaining effects (`animal`, `ore_spawn`,
+  `nether_grass`) stay blocked on that symbol. Ore spawn additionally needs
+  its `naturesaura:*` ore outcome (`blocked(no-carried-naturesaura-ore)`).
+- **Why it fits:** `deep`-tier logic on owned infrastructure (the per-second
+  driver, the chunk store, the component registration pattern from
+  `aura_data`) — if the carrier surface exists; otherwise it is a
+  gate-and-stop slice and `animal` re-checks at the next pin.
+- **In-game assertion:** with the carrier decided, place one `plant_boost`
+  powder (recorded stack count = its range) over a sapling at a rich spot
+  (600,000 spot, radius-30 area 1,600,000): the sapling 100 blocks east grows
+  under plant boost while the powdered sapling stays a sapling and its spot
+  keeps its 600,000 (no 3,500 drain); hit the inhibitor to retrieve the powder
+  stack (parsed component `effect_powder_data`) and the sapling then grows.
+  `SELFTEST=effect-powder` inverts the powdered-stays assertion to `EXIT:1`;
+  phases A-X stay green in the same run. Re-read `AnimalEffect` and the
+  powder files at tag `41.10` (derivation log §1-2) before writing the brief —
+  do not guess the carrier from this note.
+
+## Slice — the effect-powder system (0.2.20, 2026-12-13)
+
+**Version 0.2.20.** Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** / mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, for 26.3. This slice gates and
+carries the effect-powder system itself (item, component, per-level store,
+inhibitor carrier, placement, inhibition) at its minimum: a `plant_boost`
+powder inhibiting plant boost in game. It was not published by this job; the
+orchestrator appends it to the retained open PR for this id (publisher
+resolves it).
+
+### Gate first, and a refreshed verdict (evidence: `powder-derivation.log`)
+
+The animal slice stopped on `blocked(no-plain-entity-type-registration)`,
+grepped from an `entity_type` builder. Re-grepped fresh at `11cd443`, that
+verdict is **wrong and is withdrawn**: the pin declares general entity types
+(`Registrar::declare_general_entity`, `GeneralTypesRegistrar` in
+`horizon-mod-vocab/src/parts/entity_types.rs:138-164`), ticks them
+(`EntityPart::general_entity_tick`, game `entities/general/tick.rs` — no
+motion integration, so a row stands where placed, as upstream's plain
+`Entity` does), keeps `EntityPartState` on them through save/load (the
+pin's own `part_state:robot` tests), and summons them
+(`EntitiesServerHost::summon`). One pin quirk cost the first in-game run:
+the general record load refuses a summon compound with no `UUID`
+(`record_from_compound`, `entities/general.rs:379-387`; mob loads generate
+one, general loads do not), so the port mints a UUID (placing player's uuid
+mixed with a running serial) into the summon NBT. Upstream semantics, cited
+in the derivation log: five powders (`DrainSpotEffects.java:22-26`), one
+`effect_powder` item carrying `effect_powder_data {effect}`, whole-stack
+placement at `hit.y + 1` with the count as range (`ItemEffectPowder.java:
+43-52`, `EntityEffectInhibitor.java:43-51`), the per-level store keyed by
+eye position (`LevelData.java:34`, refreshed every carrier tick,
+`:194-206`), and `isEffectPowderActive`'s radius-64 candidate window plus
+amount-inflated bounds (`InternalHooks.java:102-111`).
+
+### Retrieval: blocked at this pin
+
+Hitting the carrier to retrieve the stack
+(`EntityEffectInhibitor.hurt`, `:129-137`) is
+**blocked(no-player-attack-targeting-for-general-entities)**. The local
+player's client targeting never includes general rows: `crosshair_entity_hit`
+(`game/entities/pick_entity.rs:83-110`) covers remote objects, mobs,
+redirectable projectiles and the dragon only; `targeting_entity_hit`'s
+attackable match (`game/items/client_targeting.rs:103-125`) has no
+`Target::General`; and the agent attack command resolves mobs only
+(`game/runtime/agent/mod.rs:1433-1455`). The guest path fires
+`attack_entity` but reports an empty kind for general rows
+(`target_type`, `targets.rs:174`). The hook itself is implemented (drop the
+exact stack, discard the carrier, cancel the blow; kind resolved through
+the entity when the event's is empty) so it lands the day the pin targets
+general rows. Phase Y asserts the block in game: a swing at the carrier
+changes nothing.
+
+### Upstream defect fixed
+
+Placing a component-less or unknown-effect powder stack crashes upstream
+(`EntityEffectInhibitor.place` unboxes a null colour,
+`ItemEffectPowder.java:43-52` with `DrainSpotEffects`' map). The port
+refuses the placement instead (no carrier, stack kept). Worth an upstream
+report: yes, mechanically (any effect-less stack right-clicked crashes the
+interaction); filing is the orchestrator's call.
+
+### Red, then green
+
+Red (tests only, `powder-red.log`, forwarded slot exit 101): `PowderStore`,
+`PowderEntry`, `POWDER_EFFECTS` and `POWDER_CANDIDATE_RANGE` did not exist
+(10 errors). Green: **80 passed** (77 before + the active query inside and
+outside the inflated range, the radius-64 candidate window refusing a
+huge-amount powder, upsert-by-uuid replacement and removal, and the
+five-effect set), `powder-lint.log`.
+
+### The change and its deviations
+
+- `src/runtime.rs`: `POWDER_EFFECTS`, `POWDER_CANDIDATE_RANGE`,
+  `PowderEntry`, `PowderStore` (`upsert`/`remove`/`entries`/`active`).
+- `src/lib.rs`: the `EffectPowderData` component (`naturesaura:
+  effect_powder_data`, `{effect}`, registered in `component_types` beside
+  `aura_data`); the `InhibitorPart` entity Part with `EntityPartState`
+  (`effect_powder_state`: effect + amount), its `general_entity_tick`
+  upserting the per-level store (`Holder::Level`, keyed by carrier uuid
+  where upstream matches the old eye position — the same entries, keyed
+  stably); `PowderItemPart::use_on` (server side, whole-stack extract in a
+  transaction, summon at the hit point + 1y with a minted UUID, state
+  written before the row's first tick); `attack_entity` retrieval (above);
+  `plant_boost_at` skips a plant an active plant_boost powder covers
+  (`PlantBoostEffect.java:76`) and `cache_recharge_at` skips a covered
+  player (`CacheRechargeEffect.java:62`) — the inhibition check both
+  landed passes lacked. Deviations, recorded: creative extraction does not
+  empty the hand (upstream's `setCount(0)` does; the pin's creative
+  extract semantics, altar precedent); upstream's per-effect item tint and
+  display names (`getName`/`getItemColor`) have no pin surface here, and
+  the creative tab carries the plain stack (the content tab schema lists
+  plain item ids); the inhibitor renderer and tick particles are client
+  work, not ported (moss/flower/oak precedent); the eye position is the
+  row position + its 1-block height.
+- `tools/assemble_content.py`: `effect_powder` carried from the kept jar
+  (item model, texture, item definition, declaration, creative-tab entry;
+  `powder-carry.log`). Its tree-ritual recipes are not carried (the tree
+  ritual itself is unported, as every token recipe).
+- `tools/e2e.sh`: phase Y, phase H's item list extended to fifteen items,
+  and one harness hardening: phase W's poll now steps the player 150
+  blocks east on the first changed read (outside the 8-chunk effect scan)
+  so no second pass lands between the spot read and the container reads —
+  the load race the animal slice recorded for phase W, fixed in the
+  phase-X step-out shape. No assertion weakened.
+
+### In-game proof (phase Y, one run with A-X)
+
+```
+  data get entity player Inventory[{Slot:0b}]: {components: {"naturesaura:effect_powder_data": {effect: "naturesaura:plant_boost"}}, count: 30, Slot: 0b, id: "naturesaura:effect_powder"}
+  held powder: effect_powder_data plant_boost, count 30 (parsed)
+  poll 2: east block minecraft:oak_log, west block minecraft:oak_sapling
+  Aura spot at 2580, 200, 40: 586000
+  Aura spot at 2480, 200, 40: 600000
+  west spot 600000, west sapling minecraft:oak_sapling, east spot 586000, east block minecraft:oak_log: the plant_boost powder inhibited the west sapling through charged passes (no 3,500 drain) while the east sapling grew on its equal spot
+  ctl attack (crosshair on the sacrificial stone): {"alive":false,"health":null,"health_before":null,"hit":false,"ok":true,"target":null}
+  data get entity item Item after the swing: {"chat":["No entity was found"],"ok":true}
+  Aura spot at 2480, 200, 40: 600000
+  retrieval blocked(no-player-attack-targeting-for-general-entities): the swing dropped no stack and the sapling stayed inhibited at spot 600000
+```
+
+The powder was placed on the west bloom (not a bonemeal target, so no
+charged pass could fire before the carrier stood), then the west sapling
+took the bloom's cell under it. The east sapling on its equal 600,000 spot
+grew and drained 14,000 (4 passes of exactly 3,500, spot read 586,000);
+the west spot kept exactly 600,000 and its sapling stayed
+`minecraft:oak_sapling`. The swing broke its sacrificial stone (the
+swing-occurred evidence) and dropped nothing. A first run's retrieval
+attempt is also recorded honestly: aiming at the cell broke the sapling
+itself in creative, which is why the sacrificial stone stands there now.
+Fail-capable legs: `SELFTEST=effect-powder` inverts the powdered-sapling
+assertion — `FAIL: the powdered sapling (selftest: must fail) is
+minecraft:oak_sapling, expected minecraft:oak_log` + `EXIT:1`
+(`e2e-selftest-effect-powder.log`); `SELFTEST=effect-cacherecharge` and
+`SELFTEST=1` stay as before; `CONTROL=1` shows the unmodded game refusing
+`/naturesaura aura` and `naturesaura:aura_bloom`, then phases A-Y pass
+modded in the same log + `EXIT:0`. Phases A-X stayed green in the same
+default run. No screenshot claimed: the leg is `--offscreen` and asserts
+parsed values (component, spot, block ids, dropped-item absence).
+
+Load flakes recorded honestly: the default leg needed several attempts
+under full machine load (five e2e games running) — phase W's recorded
+extra-pass race twice (fixed by the step-out above), phase V's control
+wolf gaining anger once (the animal slice's flake), and phase Y's own
+creative-break harness defect once. No code or package byte changed
+between the passing attempts except the harness fixes named above.
+
+### Ladder (forwarded first per step; fits scoped local)
+
+Every cargo step ran forwarded with `BUILD_LOCAL` unset and passed, except
+`fits`: the remote runner cannot verify the signed SDK channel
+(`no SDK release for a build starting 11cd443`), so `fits` ran in the
+scoped local pair (`BUILD_LOCAL=1`, `HORIZON_SDK_BASE` set) — the repin
+trap, recorded again. The e2e legs ran through leased `--step e2e` runs
+(the script names absolute local paths and launches `--offscreen`, so the
+runner kept them on this box). Job `powder-na`.
+
+| Check | Result |
+|---|---|
+| `cargo test --offline` (red) | exit 101: the powder API did not exist (`powder-red.log`) |
+| `cargo fmt --check` + clippy + test (green) | exit 0, **80 passed** (`powder-lint.log`) |
+| Package twice (`rm -f Cargo.lock && cargo horizon-mod build` x2 in one lease) | `cmp`-identical, exit 0 (`powder-build.log`) |
+| `cargo horizon-mod check naturesaura.hmod` (forwarded) | `naturesaura 0.2.20 (native-mod, format native-1/11cd4438f.../e59da90..., for 26.3)`, 131347 bytes, sha256 `79a21ae7ffc0347fbfd9fd737abd9dccb2920db86210413072d02fed40cccadd`, exit 0 |
+| `cargo horizon-mod fits naturesaura.hmod --build 11cd443` (local pair) | **`11cd443  made for`**, exit 0 (`powder-check-fits.log`); forwarded attempt exit 2, no SDK release (`powder-check-fits-forwarded.log`) |
+| `verify-sdk-package.py naturesaura` | **1/1**, including package matches the tree |
+| `data_shape.py` on tree and package | 13 recipe/loot files in the 26.3 dialect, exit 0 (`powder-data-shape.log`) |
+| Game build | `Compiling naturesaura (1 of 1)` (`powder-launcher-build.log`) |
+| E2e default | phases A-Y, `PASS:` + `EXIT:0` (`powder-e2e-default.log`, canonical `e2e-launcher.log`) |
+| Can fail | `SELFTEST=effect-powder` → `FAIL: the powdered sapling (selftest: must fail) is minecraft:oak_sapling, expected minecraft:oak_log` + `EXIT:1` |
+| Control | `CONTROL=1` → unmodded game refuses `/naturesaura` and `naturesaura:aura_bloom`, then all phases pass modded in the same log, `EXIT:0` |
+
+Evidence trap handled (standing, observed again this slice): forwarded
+runs pulled stale remote copies over the canonical `sdk-*.log` files and
+the canonical e2e logs held the previous slice's runs; both were restored
+from the slice's own `powder-*` logs after the last leg and re-read
+(`verify-sdk-package.py` reads 80 passed; canonical default/selftest/
+control ends are `PASS`/`EXIT:0`, `FAIL`/`EXIT:1`, `PASS`/`EXIT:0`).
+
+### Coverage moved by this slice
+
+| Family | In 0.2.20 | Status | Proof |
+|---|---|---|---|
+| effect-powder item + `effect_powder_data` component | carried item; component registered and encoded as upstream's `{effect}` codec | **tested** | phase H (given and read back, fifteen items); phase Y held-stack parse (`effect_powder_data plant_boost`, count 30) |
+| inhibitor carrier (general entity type, state, tick-synced per-level store) | declared 1x1 general type saving its rows; `EntityPartState` effect/amount; store upserted by uuid each tick | **tested** | phase Y: inhibition held through charged passes (store consulted by plant boost) |
+| placement (whole-stack use-on, count as range) | server-side `use_on`, hit point + 1y, minted UUID, transaction extract | **tested** | phase Y: placed on the bloom, sapling under it inhibited |
+| plant-boost inhibition | per-plant active check before bonemeal | **tested** | phase Y: west sapling stayed, spot kept exactly 600,000, east equal spot grew (586,000 after 4 passes); `SELFTEST=effect-powder` inverts it |
+| cache-recharge inhibition | per-player active check before storing | **tested (shared query)** | same `PowderStore::active` unit tests; no in-game powder leg (phase Y proves the plant-boost call site) |
+| retrieval by hitting the carrier | implemented (`attack_entity`: exact stack drop, discard, cancel; kind resolved through the entity) | **blocked(no-player-attack-targeting-for-general-entities)** | pin symbols above; phase Y swing no-op asserted in game |
+| powder placer block, inhibitor renderer/particles/tint, creative-tab component stacks, per-effect display names | — | **not ported** | deviations above |
+| animal effect — hatch branch | powder gate now satisfiable | **still unimplemented** (its own slice; spawn surfaces present) | this slice's system; breed branch additionally `blocked(no-set-in-love-handle)` |
+| ore_spawn / nether_grass enablement | powders placeable for all five effects | **still unimplemented** | their own effects; ore spawn additionally `blocked(no-carried-naturesaura-ore)` |
+| everything from slices 1-5 and the leaf-tag, moss, flower, oak, plant-boost, nether-decay, balance, spread, breathless, explosion, anger, replenishing, cache-recharge and animal-audit slices | unchanged code paths (plus the two inhibition checks) | **tested (unchanged)** | phases A-X green in the same default run; 80 unit tests green |
+| standing blocks | — | **blocked(no-public-fire-helper)** / **blocked(no-faithful-bush-target-set)** / **blocked(no-carried-\*)** / **blocked(no-living-heal-effect-read)** / **blocked(no-neutralmob-class-test)** / **blocked(no-carried-naturesaura:aura_trove)** / **blocked(no-set-in-love-handle)** / **blocked(no-player-attack-targeting-for-general-entities)** (new) | unchanged except the two named here |
+
+### Delivery (0.2.20)
+
+`ports/naturesaura/naturesaura.hmod`: **131,347 B**, SHA-256
+`79a21ae7ffc0347fbfd9fd737abd9dccb2920db86210413072d02fed40cccadd`, 121
+entries, no packed `Cargo.lock`. Changelog for the PR append: the
+effect-powder system now lands — a powder stack (its effect in the
+naturesaura:effect_powder_data component, its count as the range) placed
+on a block leaves an inhibitor entity above it, kept in a per-level store
+by its tick, and inhibits plant boost (and cache recharge) within its
+range for as long as it stands; retrieving it by hitting the carrier is
+blocked at this pin because no player attack path targets general
+entities. Proven in game in phase Y (plant_boost x30 over a sapling on a
+600,000 spot, radius-30 area 1,600,000: sapling stayed, spot kept exactly
+600,000, while the equal sapling 100 blocks east grew and drained 14,000),
+with a `SELFTEST=effect-powder` inversion. The slice also fixes upstream
+crashing when an effect-less powder stack is placed (the port refuses the
+placement).
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
+
+## Next slice
+
+- **Family:** the **animal effect's hatch branch**
+  (`AnimalEffect.update`'s egg hatching, `AnimalEffect.java:77-104`), from
+  the animal slice's coverage row: its powder gate
+  (`blocked(no-effect-powder-system)`) is now satisfiable by the landed
+  0.2.20 system, and its spawn surfaces are present (`LevelRef::spawn_mob`
+  + `MobRef::set_baby(true)` = age exactly -24,000; egg scan/age/shrink via
+  `Host::item_entity`; 2,000 drained from the highest spot in radius 35).
+  The breed branch stays `blocked(no-set-in-love-handle)`. Ore spawn
+  additionally stays `blocked(no-carried-naturesaura-ore)`.
+- **Why it fits:** `deep`-tier logic on owned infrastructure — the
+  200-tick driver shape beside breathless/explosion, the powder store this
+  slice landed (active check at the item's block position), and the
+  drain helpers every effect uses. Re-read `AnimalEffect` and
+  `powder-derivation.log` §2 (now landed as 0.2.20) before the brief.
+- **In-game assertion:** an aged egg item entity (age past half its
+  lifespan) inside the box of a rich spot (600,000 spot, radius-30 area
+  reach) with an active animal powder covering its position hatches into
+  a chicken at exactly age -24,000 (parsed baby age) with 2,000 drained
+  from the highest spot in radius 35, the egg count dropping by one;
+  without the powder (or 100 blocks east at spot 0) the egg stays.
+  `SELFTEST=effect-animal` inverts the hatch assertion to `EXIT:1`;
+  phases A-Y stay green in the same run.

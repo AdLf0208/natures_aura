@@ -782,6 +782,112 @@ pub fn plant_boost_exempt(block: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// The effect-powder system (`ItemEffectPowder`, `EntityEffectInhibitor`,
+// `LevelData.effectPowders`)
+// ---------------------------------------------------------------------------
+
+/// The five effects a powder can carry (`DrainSpotEffects.init`'s
+/// `EFFECT_POWDERS` registrations), in registration order.
+pub const POWDER_EFFECTS: [&str; 5] = [
+    "naturesaura:plant_boost",
+    "naturesaura:cache_recharge",
+    "naturesaura:animal",
+    "naturesaura:ore_spawn",
+    "naturesaura:nether_grass",
+];
+
+/// The candidate window of `isEffectPowderActive` (`new AABB(pos).inflate(64)`):
+/// a powder whose eye position lies outside it is never consulted, however
+/// large its amount is.
+pub const POWDER_CANDIDATE_RANGE: f64 = 64.0;
+
+/// One carrier's line in the per-level powder store
+/// (`LevelData.effectPowders[effect] = [(eyePos, amount)]`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PowderEntry {
+    /// The carrier entity's uuid: the port's key for the entry (upstream
+    /// matches the carrier's previous eye position instead).
+    pub uuid: u128,
+    /// The inhibited (or enabled) effect's id (`naturesaura:plant_boost`, ...).
+    pub effect: String,
+    /// The carrier's eye position (`EntityEffectInhibitor.getEyePosition()`).
+    pub eye: [f64; 3],
+    /// The range the powder reaches: the placed stack's count
+    /// (`EntityEffectInhibitor.setAmount(stack.getCount())`).
+    pub amount: i32,
+}
+
+/// The per-level store of active powders (`ILevelData.getLevelData(level)
+/// .effectPowders`), kept current by each carrier's tick.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PowderStore {
+    entries: Vec<PowderEntry>,
+}
+
+impl PowderStore {
+    /// An empty store.
+    pub fn new() -> PowderStore {
+        PowderStore {
+            entries: Vec::new(),
+        }
+    }
+
+    /// Insert or replace one carrier's entry (`updatePowderListStatus`):
+    /// the carrier contributes exactly one entry, at its current eye
+    /// position, whatever it held before.
+    pub fn upsert(&mut self, entry: PowderEntry) {
+        if let Some(slot) = self.entries.iter_mut().find(|e| e.uuid == entry.uuid) {
+            *slot = entry;
+        } else {
+            self.entries.push(entry);
+        }
+    }
+
+    /// Take one carrier's entry out (its removal from the level, or its
+    /// retrieval). Answers whether an entry was there.
+    pub fn remove(&mut self, uuid: u128) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|e| e.uuid != uuid);
+        self.entries.len() != before
+    }
+
+    /// The entries, in insertion order.
+    pub fn entries(&self) -> &[PowderEntry] {
+        &self.entries
+    }
+
+    /// Whether `effect`'s powder is active at block position `pos`
+    /// (`InternalHooks.isEffectPowderActive`): some entry for the effect has
+    /// its eye inside the candidate box `AABB(pos).inflate(64)` and the
+    /// block's centre point inside the eye's box inflated by its amount.
+    #[must_use]
+    pub fn active(&self, effect: &str, pos: [i32; 3]) -> bool {
+        let centre = [
+            f64::from(pos[0]) + 0.5,
+            f64::from(pos[1]) + 0.5,
+            f64::from(pos[2]) + 0.5,
+        ];
+        self.entries.iter().any(|entry| {
+            if entry.effect != effect {
+                return false;
+            }
+            let in_candidate = (0..3).all(|axis| {
+                let lo = f64::from(pos[axis]) - POWDER_CANDIDATE_RANGE;
+                let hi = f64::from(pos[axis]) + 1.0 + POWDER_CANDIDATE_RANGE;
+                entry.eye[axis] >= lo && entry.eye[axis] <= hi
+            });
+            if !in_candidate {
+                return false;
+            }
+            let reach = f64::from(entry.amount);
+            (0..3).all(|axis| {
+                centre[axis] >= entry.eye[axis] - reach && centre[axis] <= entry.eye[axis] + reach
+            })
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Drain-spot passive effect: nether decay (`NetherDecayEffect`)
 // ---------------------------------------------------------------------------
 
@@ -3659,5 +3765,83 @@ mod tests {
         assert_eq!(cache_pick(&[(36, true, 400_000)]), Some((36, 400_000)));
         assert_eq!(cache_pick(&[(0, false, 0)]), None);
         assert_eq!(cache_pick(&[]), None);
+    }
+
+    #[test]
+    fn powder_active_only_inside_the_inflated_range_and_candidate_window() {
+        // `InternalHooks.isEffectPowderActive`: the eye position must lie in the
+        // block's radius-64 candidate box, and the checked point (block centre)
+        // inside the eye box inflated by the powder's amount (its stack count).
+        let mut store = PowderStore::new();
+        store.upsert(PowderEntry {
+            uuid: 7,
+            effect: "naturesaura:plant_boost".to_owned(),
+            eye: [100.5, 201.85, 40.5],
+            amount: 30,
+        });
+        // The plant under the inhibitor: centre inside eye +/- 30 on every axis.
+        assert!(store.active("naturesaura:plant_boost", [100, 200, 40]));
+        // 31 blocks east of the eye the inflated box has ended.
+        assert!(!store.active("naturesaura:plant_boost", [132, 200, 40]));
+        // Another effect's powder never inhibits this one.
+        assert!(!store.active("naturesaura:cache_recharge", [100, 200, 40]));
+        // A huge amount still loses to the radius-64 candidate window: the eye
+        // is 100 blocks from this plant, outside AABB(pos).inflate(64), so the
+        // bounds are never consulted.
+        let mut far = PowderStore::new();
+        far.upsert(PowderEntry {
+            uuid: 8,
+            effect: "naturesaura:plant_boost".to_owned(),
+            eye: [200.5, 201.85, 40.5],
+            amount: 500,
+        });
+        assert!(!far.active("naturesaura:plant_boost", [100, 200, 40]));
+        assert_eq!(POWDER_CANDIDATE_RANGE, 64.0);
+    }
+
+    #[test]
+    fn powder_store_upsert_replaces_by_uuid_and_remove_clears_it() {
+        // `EntityEffectInhibitor.updatePowderListStatus`: one entry per carrier,
+        // refreshed with its (possibly moved) eye position every tick and taken
+        // out when the carrier leaves. The port keys the entry by the carrier's
+        // uuid where upstream matches the old eye position.
+        let mut store = PowderStore::new();
+        store.upsert(PowderEntry {
+            uuid: 9,
+            effect: "naturesaura:plant_boost".to_owned(),
+            eye: [100.5, 201.85, 40.5],
+            amount: 30,
+        });
+        store.upsert(PowderEntry {
+            uuid: 9,
+            effect: "naturesaura:plant_boost".to_owned(),
+            eye: [300.5, 201.85, 40.5],
+            amount: 30,
+        });
+        assert_eq!(store.entries().len(), 1);
+        assert!(!store.active("naturesaura:plant_boost", [100, 200, 40]));
+        assert!(store.active("naturesaura:plant_boost", [300, 200, 40]));
+        assert!(store.remove(9));
+        assert!(!store.remove(9));
+        assert!(store.entries().is_empty());
+        assert!(!store.active("naturesaura:plant_boost", [300, 200, 40]));
+    }
+
+    #[test]
+    fn the_five_powder_effects_are_the_registered_set() {
+        // `DrainSpotEffects.init` registers exactly five powders
+        // (`NaturesAuraAPI.EFFECT_POWDERS`); the component accepts these ids and
+        // no others is promised.
+        assert_eq!(
+            POWDER_EFFECTS,
+            [
+                "naturesaura:plant_boost",
+                "naturesaura:cache_recharge",
+                "naturesaura:animal",
+                "naturesaura:ore_spawn",
+                "naturesaura:nether_grass",
+            ]
+        );
+        assert_eq!(POWDER_CANDIDATE_RANGE, 64.0);
     }
 }

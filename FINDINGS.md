@@ -200,8 +200,24 @@ the spot list, the altar's container, the slot's item).
   exactly what was stored from the spot — upstream drains the full offered
   amount past a nearly full cache, fixed in the port, see `notes.md`; the
   trove half of the container set stays
-  `blocked(no-carried-naturesaura:aura_trove)`).
-  The animal and nether-grass effects remain later slices.
+  `blocked(no-carried-naturesaura:aura_trove)`) and animal (audit-only
+  2026-12-13: every 200 ticks at a positive spot whose radius-30 area reaches
+  1,500,000, aged `EggItem`s past half their lifespan inside the box inflated
+  by `clamp(area/150000, 5, 35)` hatch into chickens, 2,000 drained from the
+  highest spot in radius 35, and a chance-gated nearest pair is set in love,
+  3,500 drained — **both branches require an active animal powder at the
+  item/first animal**. The effect-powder system itself landed in 0.2.20
+  (item + `effect_powder_data` component + per-level store + inhibitor
+  general-entity carrier + placement and plant-boost/cache-recharge
+  inhibition; retrieval by hitting the carrier is
+  `blocked(no-player-attack-targeting-for-general-entities)` at this pin —
+  see `notes.md`'s powder section and `powder-derivation.log`). The animal
+  effect itself remains unimplemented: its hatch branch's powder gate is
+  now satisfiable (spawn surfaces `spawn_mob` + `set_baby` at exactly age
+  -24,000 are present), and its breed write stays
+  `blocked(no-set-in-love-handle)` — see `notes.md`'s animal section and
+  `animal-derivation.log`).
+  The nether-grass effect remains a later slice.
 - **The other natural sources** (oak/moss/flower/potion/firework/chorus/animal
   generators), the **aura detector/timer**, the **aura containers for items**
   (`aura_bottle`, `aura_trove`; the `aura_cache` container half shipped in

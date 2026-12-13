@@ -46,7 +46,7 @@ BLOCKS = [
     "generator_limit_remover",
     "ancient_leaves",
 ]
-ITEMS = ["infused_iron", "tainted_gold", "gold_fiber", "aura_cache"]
+ITEMS = ["infused_iron", "tainted_gold", "gold_fiber", "aura_cache", "effect_powder"]
 
 # Carried byte-for-byte from the jar: blockstates, block and item models, the
 # four textures families, the lang file, the `altar_*` block tags.

@@ -61,14 +61,16 @@ use std::sync::{Mutex, OnceLock};
 
 use mod_api::{
     self, ActiveEffect, ApplyEffectTickEvent, AttachmentCodec, AttachmentError, AttachmentType,
-    BlockClick, BlockEntityEvent, BlockEntityPart, BlockEntityTickEvent, BlockEntityTicksEvent,
-    BlockGrowFeatureEvent, BlockKey, BlockPart, BlockUpdateFlags, Command, CommandArgumentValue,
-    CommandSource, Component, ComponentTypesEvent, Compound, EffectKey, ExplosionInteraction,
-    ExplosionSettings, Flow, Heightmap, Hooks, Host, HostTransaction, InteractionResult, ItemKey,
-    ItemPlace, ItemResource, ItemStack, LevelDimension, LevelRandomHost, LevelRef, LevelSide,
-    ModBlockEntityView, ModContainer, RegisterCommandsEvent, Registrar, RegistrationContext,
-    RunModCommandEvent, ServerHost, ServerTickEvent, ServerTickPhase,
-    ShouldApplyEffectTickThisTickEvent, Tag, Text, UseItemOnEvent, UseWithoutItemEvent,
+    AttackEntityEvent, BlockClick, BlockEntityEvent, BlockEntityPart, BlockEntityTickEvent,
+    BlockEntityTicksEvent, BlockGrowFeatureEvent, BlockKey, BlockPart, BlockUpdateFlags, Command,
+    CommandArgumentValue, CommandSource, Component, ComponentTypesEvent, Compound, EffectKey,
+    EntityPart, EntityPartState, ExplosionInteraction, ExplosionSettings, Flow,
+    GeneralEntityCategory, GeneralEntityTickEvent, GeneralSavePolicy, Heightmap, Hooks, Host,
+    HostSide, HostTransaction, InteractionResult, ItemKey, ItemPart, ItemPlace, ItemResource,
+    ItemStack, LevelDimension, LevelRandomHost, LevelRef, LevelSide, ModBlockEntityView,
+    ModContainer, RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent,
+    ServerHost, ServerTickEvent, ServerTickPhase, ShouldApplyEffectTickThisTickEvent, Tag, Text,
+    UseItemOnEvent, UseOnEvent, UseWithoutItemEvent,
 };
 use runtime::{
     ALTAR_CHECK_TICKS, ALTAR_MAX_AURA, ALTAR_RADIUS, ALTAR_RECIPES, ANCIENT_LEAVES_AURA,
@@ -76,14 +78,14 @@ use runtime::{
     CACHE_RECHARGE_RADIUS, ChunkAura, DEFAULT_AURA, EXPLOSION_RADIUS, FLOWER_GENERATOR_TICKS,
     FlowerConsumed, GENERATE_RADIUS, GRASS_DIE_RADIUS, LEAVES_TAG, LEVEL_ADMINS, LOGS_TAG,
     MOSS_GENERATOR_AURA, MOSS_GENERATOR_TICKS, NETHER_DECAY_RADIUS, NYLIUM_TAG, OAK_GENERATOR_AURA,
-    OakQueue, PLANT_BOOST_COST, PLANT_BOOST_DRAIN_RADIUS, PLANT_BOOST_RADIUS, REPLENISH_RADIUS,
-    SMALL_FLOWERS_TAG, SPREAD_AREA_RADIUS, SPREAD_MAX_INSTALLMENTS, SPREAD_TARGET_RADIUS,
-    altar_complete, altar_parts, altar_recipe, anger, anger_target_player, balance_amount,
-    balance_due, balance_radius, balance_search_radius, breathless, breathless_due,
-    breathless_should_tick, cache_pick, cache_recharge, cache_store, can_generate, explosion,
-    explosion_due, explosion_target, flower_diminished, flower_targets, grass_die,
-    grass_die_replacement, grass_die_targets, is_neutral_mob, is_sapling_block, may_inspect,
-    moss_targets, nether_decay, nether_decay_replacement, nether_decay_targets,
+    OakQueue, PLANT_BOOST_COST, PLANT_BOOST_DRAIN_RADIUS, PLANT_BOOST_RADIUS, POWDER_EFFECTS,
+    PowderEntry, PowderStore, REPLENISH_RADIUS, SMALL_FLOWERS_TAG, SPREAD_AREA_RADIUS,
+    SPREAD_MAX_INSTALLMENTS, SPREAD_TARGET_RADIUS, altar_complete, altar_parts, altar_recipe,
+    anger, anger_target_player, balance_amount, balance_due, balance_radius, balance_search_radius,
+    breathless, breathless_due, breathless_should_tick, cache_pick, cache_recharge, cache_store,
+    can_generate, explosion, explosion_due, explosion_target, flower_diminished, flower_targets,
+    grass_die, grass_die_replacement, grass_die_targets, is_neutral_mob, is_sapling_block,
+    may_inspect, moss_targets, nether_decay, nether_decay_replacement, nether_decay_targets,
     oak_generator_search, oak_replacement, plant_boost, plant_boost_exempt, plant_boost_targets,
     pos_as_long, pos_of_long, recipe_at, replenish_pick, spread_choice, spread_fizzles,
     spread_gate, spread_installment, spread_offsets, spread_origin_for, transfer_is_complete,
@@ -146,6 +148,60 @@ impl Component for AuraData {
         Tag::Compound(data)
     }
 }
+
+/// The effect powder item (`ModItems.EFFECT_POWDER`): one item whose stacks
+/// carry the effect in the component below, the count becoming the placed
+/// powder's range.
+const EFFECT_POWDER_ITEM: &str = "naturesaura:effect_powder";
+/// The inhibitor carrier entity type (`ModEntities.EFFECT_INHIBITOR`): a plain
+/// 1x1 entity. At this pin it is a mod-declared general entity type; its row
+/// keeps still where it is placed, as upstream's `Entity.tick` does.
+const EFFECT_INHIBITOR: &str = "naturesaura:effect_inhibitor";
+/// The powder component (`ItemEffectPowder.Data.TYPE`, registered as
+/// `naturesaura:effect_powder_data`): a record `{effect: string}`.
+const EFFECT_POWDER_DATA: &str = "naturesaura:effect_powder_data";
+/// The component value's one key (`Data.CODEC`'s `effect` field).
+const EFFECT_KEY: &str = "effect";
+/// The carrier type's path in its own namespace, for the declaration.
+const INHIBITOR_PATH: &str = "effect_inhibitor";
+
+/// The effect a powder stack carries, as the `naturesaura:effect_powder_data`
+/// component: upstream's `Data(String effect)` record, encoded as its codec's
+/// compound. An absent or malformed component reads as none, upstream's
+/// `getEffect` answer for a stack that never had one set.
+struct EffectPowderData;
+
+impl Component for EffectPowderData {
+    type Value = String;
+
+    fn id(&self) -> &str {
+        EFFECT_POWDER_DATA
+    }
+
+    fn decode(&self, value: &Tag) -> Option<String> {
+        match value {
+            Tag::Compound(data) => match tag(data, EFFECT_KEY) {
+                Some(Tag::String(effect)) => Some(effect.to_string_lossy()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn encode(&self, value: String) -> Tag {
+        let mut data = Compound::new();
+        data.insert(EFFECT_KEY.into(), Tag::String(value.as_str().into()));
+        Tag::Compound(data)
+    }
+}
+
+/// The effect powder item's key, requested once at registration: retrieval
+/// builds its drop stack from it.
+static POWDER_ITEM_KEY: OnceLock<ItemKey> = OnceLock::new();
+
+/// Running serial for minted carrier UUIDs (see the placement path): each
+/// placement takes the next value, mixed into the placing player's uuid.
+static POWDER_SERIAL: AtomicU64 = AtomicU64::new(0);
 
 /// The block entity types this mod declares, one per block, in its own namespace.
 const BLOOM_TYPE: &str = "aura_bloom";
@@ -284,6 +340,192 @@ fn decode_aura(data: &Compound) -> Result<ChunkAura, AttachmentError> {
         spots.push(([x, y, z], amount, origin));
     }
     Ok(ChunkAura::from_saved(spots))
+}
+
+// ---------------------------------------------------------------------------
+// The effect-powder store and carrier state (typed attachments)
+// ---------------------------------------------------------------------------
+
+/// What one carrier entity remembers (`EntityEffectInhibitor`'s synced
+/// INHIBITED_EFFECT and AMOUNT): the effect it carries and its range, the
+/// placed stack's count. The empty state is a carrier nobody configured —
+/// its tick contributes nothing, upstream's `""` effect with amount 0.
+#[derive(Clone, Debug, PartialEq, Eq, mod_api::Wire)]
+struct PowderState {
+    effect: String,
+    amount: i32,
+}
+
+fn powder_state_default() -> PowderState {
+    PowderState {
+        effect: String::new(),
+        amount: 0,
+    }
+}
+
+/// The carrier's saved state (`addAdditionalSaveData`: effect/amount), kept
+/// on the entity holder so it survives the row's save and reload.
+/// `sync: false`: the client renderer is not ported.
+static POWDER_STATE: AttachmentType<PowderState> = AttachmentType {
+    namespace: "naturesaura",
+    name: "effect_powder_state",
+    default: powder_state_default,
+    codec: Some(AttachmentCodec {
+        encode: encode_powder_state,
+        decode: decode_powder_state,
+    }),
+    copy_on_death: false,
+    sync: false,
+};
+
+fn encode_powder_state(state: &PowderState) -> Result<Compound, AttachmentError> {
+    let mut out = Compound::new();
+    out.insert(EFFECT_KEY.into(), Tag::String(state.effect.as_str().into()));
+    write_int(&mut out, "amount", state.amount);
+    Ok(out)
+}
+
+fn decode_powder_state(data: &Compound) -> Result<PowderState, AttachmentError> {
+    let effect = match tag(data, EFFECT_KEY) {
+        Some(Tag::String(effect)) => effect.to_string_lossy(),
+        _ => String::new(),
+    };
+    Ok(PowderState {
+        effect,
+        amount: int_of(data, "amount").unwrap_or(0),
+    })
+}
+
+/// The per-level powder store (`LevelData.effectPowders`), saved as
+/// `{powders: [{uuid, effect, x, y, z, amount}]}` here because the package
+/// writes NBT compounds: the uuid keys each carrier's one entry, doubles
+/// ride as their bit patterns.
+static POWDERS: AttachmentType<PowderStore> = AttachmentType {
+    namespace: "naturesaura",
+    name: "effect_powders",
+    default: PowderStore::new,
+    codec: Some(AttachmentCodec {
+        encode: encode_powders,
+        decode: decode_powders,
+    }),
+    copy_on_death: false,
+    sync: false,
+};
+
+fn encode_powders(store: &PowderStore) -> Result<Compound, AttachmentError> {
+    let entries = store
+        .entries()
+        .iter()
+        .map(|entry| {
+            let mut saved = Compound::new();
+            let uuid = format!("{:032x}", entry.uuid);
+            saved.insert("uuid".into(), Tag::String(uuid.as_str().into()));
+            saved.insert(EFFECT_KEY.into(), Tag::String(entry.effect.as_str().into()));
+            for (axis, key) in [(0, "x"), (1, "y"), (2, "z")] {
+                saved.insert(key.into(), Tag::Double(entry.eye[axis].to_bits()));
+            }
+            write_int(&mut saved, "amount", entry.amount);
+            Tag::Compound(saved)
+        })
+        .collect();
+    let mut out = Compound::new();
+    out.insert("powders".into(), Tag::List(entries));
+    Ok(out)
+}
+
+fn decode_powders(data: &Compound) -> Result<PowderStore, AttachmentError> {
+    let Some(Tag::List(list)) = tag(data, "powders") else {
+        return Ok(PowderStore::new());
+    };
+    let mut store = PowderStore::new();
+    for entry in list {
+        let Tag::Compound(saved) = entry else {
+            return Err(AttachmentError::Decode);
+        };
+        let (Some(Tag::String(uuid)), Some(Tag::String(effect)), Some(amount)) = (
+            tag(saved, "uuid"),
+            tag(saved, EFFECT_KEY),
+            int_of(saved, "amount"),
+        ) else {
+            return Err(AttachmentError::Decode);
+        };
+        let Ok(uuid) = u128::from_str_radix(&uuid.to_string_lossy(), 16) else {
+            return Err(AttachmentError::Decode);
+        };
+        let mut eye = [0.0; 3];
+        for (axis, key) in [(0, "x"), (1, "y"), (2, "z")] {
+            match tag(saved, key) {
+                Some(Tag::Double(bits)) => eye[axis] = f64::from_bits(*bits),
+                _ => return Err(AttachmentError::Decode),
+            }
+        }
+        store.upsert(PowderEntry {
+            uuid,
+            effect: effect.to_string_lossy(),
+            eye,
+            amount,
+        });
+    }
+    Ok(store)
+}
+
+/// The inhibitor carrier's Part: its tick keeps the level store current
+/// (upstream's `powderListDirty` refresh in `tick()`), one upsert by uuid
+/// per tick. The eye position is the row's position raised by its height:
+/// the carrier is a 1x1 plain entity, whose eye height is its height.
+struct InhibitorPart;
+
+#[mod_api::horizon_part]
+impl EntityPart for InhibitorPart {
+    fn general_entity_tick(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut GeneralEntityTickEvent<'_>,
+    ) {
+        powder_tick(host, event.entity);
+    }
+}
+
+impl EntityPartState for InhibitorPart {
+    type Data = PowderState;
+
+    const DATA: &'static AttachmentType<PowderState> = &POWDER_STATE;
+}
+
+/// One carrier tick: refresh its store entry from its state and position.
+/// A carrier with no configured effect contributes nothing.
+fn powder_tick(host: &mut dyn ServerHost, entity: mod_api::EntityRef) {
+    let Ok(Some(state)) = InhibitorPart::state_existing(&*host, entity) else {
+        return;
+    };
+    if state.effect.is_empty() || state.amount <= 0 {
+        return;
+    }
+    let (Some(mut at), Some(uuid)) = (entity.position(&*host), entity.uuid(host)) else {
+        return;
+    };
+    at[1] += 1.0;
+    let Ok(mut store) = POWDERS.get(host.attachments(), mod_api::Holder::Level) else {
+        return;
+    };
+    store.upsert(PowderEntry {
+        uuid,
+        effect: state.effect,
+        eye: at,
+        amount: state.amount,
+    });
+    let _ = POWDERS.set(host.attachments(), mod_api::Holder::Level, store);
+}
+
+/// Whether `effect`'s powder is active at `pos` in the level currently in
+/// place (`InternalHooks.isEffectPowderActive`): the store lookup the
+/// inhibition checks share.
+fn powder_active_at(host: &mut dyn ServerHost, effect: &str, pos: [i32; 3]) -> bool {
+    POWDERS
+        .get_existing(host.attachments(), mod_api::Holder::Level)
+        .ok()
+        .flatten()
+        .is_some_and(|store| store.active(effect, pos))
 }
 
 /// The chunks a block position and radius touch, in a stable order.
@@ -1394,8 +1636,8 @@ fn spread_fizzle_at(host: &mut dyn ServerHost, pos: [i32; 3]) {
 /// branch upstream checks first), stores what fits of the pass's amount into it
 /// through the in-place slot write, and drains exactly what was stored from the
 /// effect spot (live amount, the replenishing precedent — upstream's spot is the
-/// live `DrainSpot`). Two upstream behaviours are not reproduced, recorded in
-/// `notes.md`: the effect-powder inhibition (no powder system exists here) and
+/// live `DrainSpot`), skipping a player an active cache-recharge powder
+/// covers. One upstream behaviour is not reproduced, recorded in `notes.md`:
 /// the full-amount drain past a nearly full container (the port drains the
 /// stored amount only). The `cacheRechargeEffect` config gate likewise has no
 /// surface here, as every landed effect slice records.
@@ -1428,6 +1670,18 @@ fn cache_recharge_at(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) 
         .filter(|player| entities.contains(&player.entity()))
         .collect();
     for player in players {
+        // `CacheRechargeEffect.update`: an active cache-recharge powder over
+        // the player inhibits the recharge for this pass.
+        let player_pos = player.entity().position(&*host).map(|at| {
+            [
+                at[0].floor() as i32,
+                at[1].floor() as i32,
+                at[2].floor() as i32,
+            ]
+        });
+        if player_pos.is_some_and(|at| powder_active_at(host, "naturesaura:cache_recharge", at)) {
+            continue;
+        }
         let Some(slots) = player.inventory_slots(host) else {
             continue;
         };
@@ -1597,11 +1851,98 @@ fn plant_boost_at(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], amo
         if plant_boost_exempt(&block_key.id(host)) {
             continue;
         }
+        // `PlantBoostEffect.update`: an active plant-boost powder over this
+        // plant inhibits its growth (and no aura is drained for it).
+        if powder_active_at(host, "naturesaura:plant_boost", plant_pos) {
+            continue;
+        }
         if !level.bone_meal(host, plant_pos) {
             continue;
         }
         let drain_pos = highest_spot(host, plant_pos, PLANT_BOOST_DRAIN_RADIUS).unwrap_or(pos);
         drain_at(host, drain_pos, PLANT_BOOST_COST);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Placing a powder (`ItemEffectPowder.useOn`)
+// ---------------------------------------------------------------------------
+
+/// The powder item's Part: right-clicking a block with a powder stack places
+/// its carrier above the clicked point and pays the whole stack as the
+/// powder's range (`EntityEffectInhibitor.place(level, stack, hit.x,
+/// hit.y + 1, hit.z)`, then `stack.setCount(0)`).
+struct PowderItemPart;
+
+#[mod_api::horizon_part]
+impl ItemPart for PowderItemPart {
+    fn use_on(&self, host: HostSide<'_>, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
+        let HostSide::Server(host) = host else {
+            return None;
+        };
+        // Upstream places even an effect-less stack and crashes doing so (the
+        // colour lookup unboxes null); the port refuses the placement
+        // instead — the recorded defect fix.
+        let effect = event.stack.get(&EffectPowderData)?;
+        if effect.is_empty() || !POWDER_EFFECTS.contains(&effect.as_str()) {
+            return None;
+        }
+        let count = event.stack.count();
+        if count == 0 {
+            return None;
+        }
+        let Ok(amount) = i32::try_from(count) else {
+            return None;
+        };
+        let hit = event.hit.point;
+        let at = [hit[0], hit[1] + 1.0, hit[2]];
+        let hand = ItemPlace::PlayerHand {
+            player: event.player,
+            hand: event.hand,
+        };
+        let resource = ItemResource::of(event.stack);
+        // The summon compound must carry the row's UUID: the pin's general
+        // record load refuses a tree whose envelope has none (its mob loads
+        // generate one instead; the general path does not), so the port
+        // mints one from the placing player's uuid and a running counter.
+        let serial = POWDER_SERIAL
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        let mixed = event.player
+            ^ u128::from(serial).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ u128::from(serial.rotate_left(32));
+        let mut summon_nbt = Compound::new();
+        summon_nbt.insert(
+            "UUID".into(),
+            Tag::IntArray(vec![
+                mixed as i32,
+                (mixed >> 32) as i32,
+                (mixed >> 64) as i32,
+                (mixed >> 96) as i32,
+            ]),
+        );
+        let placed = host
+            .transaction(|host, tx| {
+                // A creative player's hand gives without losing any (the
+                // altar precedent); upstream's `setCount(0)` empties it even
+                // there — recorded deviation.
+                let _ = hand.extract(host, tx, &resource, count);
+                let dimension = host.dimension();
+                let id = host
+                    .summon(dimension, EFFECT_INHIBITOR, at, summon_nbt)
+                    .ok_or(())?;
+                let entity = host.entity(id).ok_or(())?;
+                InhibitorPart::edit_state(host, entity, |_, state| {
+                    *state = PowderState {
+                        effect: effect.clone(),
+                        amount,
+                    };
+                })
+                .map_err(|_| ())?;
+                Ok::<(), ()>(())
+            })
+            .is_ok();
+        placed.then_some(InteractionResult::Success)
     }
 }
 
@@ -1708,6 +2049,58 @@ impl Hooks for Mod {
         Flow::Continue
     }
 
+    /// Retrieving a powder (`EntityEffectInhibitor.hurt`): any player's blow
+    /// on a carrier drops its powder stack at its position and removes it,
+    /// and the blow itself does nothing more. The dropped stack is the
+    /// effect powder of the carrier's amount carrying its effect.
+    fn attack_entity(&self, host: &mut dyn ServerHost, event: &mut AttackEntityEvent<'_>) -> Flow {
+        let Ok(id) = u32::try_from(event.entity) else {
+            return Flow::Continue;
+        };
+        let Some(entity) = host.entity(id) else {
+            return Flow::Continue;
+        };
+        // The guest attack path reports an empty kind for general rows at
+        // this pin (its target_type names no general type), so the resolved
+        // entity kind answers when the event's does not.
+        if event.kind != EFFECT_INHIBITOR
+            && entity.kind(&*host).map(|key| key.id(&*host)).as_deref() != Some(EFFECT_INHIBITOR)
+        {
+            return Flow::Continue;
+        }
+        let Ok(Some(state)) = InhibitorPart::state_existing(&*host, entity) else {
+            return Flow::Continue;
+        };
+        if state.effect.is_empty() || state.amount <= 0 {
+            return Flow::Continue;
+        }
+        let Some(key) = POWDER_ITEM_KEY.get().copied() else {
+            return Flow::Continue;
+        };
+        let Some(mut stack) = u32::try_from(state.amount)
+            .ok()
+            .and_then(|count| ItemStack::new(key, count))
+        else {
+            return Flow::Continue;
+        };
+        if stack.set(&EffectPowderData, state.effect.clone()).is_err() {
+            return Flow::Continue;
+        }
+        let uuid = entity.uuid(host);
+        if entity.spawn_at_location(host, stack, 0.0).is_err() {
+            return Flow::Continue;
+        }
+        entity.discard(host);
+        event.cancelled = true;
+        if let Some(uuid) = uuid
+            && let Ok(mut store) = POWDERS.get(host.attachments(), mod_api::Holder::Level)
+        {
+            store.remove(uuid);
+            let _ = POWDERS.set(host.attachments(), mod_api::Holder::Level, store);
+        }
+        Flow::Continue
+    }
+
     /// Declare the six block entity types (each held by its own block), their Parts, the
     /// altar's one item slot, the click Part and the recipe outputs.
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
@@ -1767,6 +2160,27 @@ impl Hooks for Mod {
             },
         );
         r.block_part(altar, AltarClickPart);
+
+        // The inhibitor carrier (`ModRegistry.java:293-296`): a plain 1x1
+        // entity, tracking range 64, update interval 20, saving its rows.
+        // At this pin it is a declared general entity type; the Part's state
+        // rides the entity holder (the pin test's robot pattern).
+        let _ = r.declare_general_entity(
+            INHIBITOR_PATH,
+            GeneralEntityCategory::Misc,
+            1.0,
+            1.0,
+            GeneralSavePolicy::Save,
+            true,
+            64,
+            20,
+            1,
+            &[],
+        );
+        let _ = r.entity_part_with_state(EFFECT_INHIBITOR, InhibitorPart);
+        let powder_key = r.item_key(EFFECT_POWDER_ITEM);
+        let _ = POWDER_ITEM_KEY.set(powder_key);
+        r.item_part(powder_key, PowderItemPart);
     }
 
     /// `ItemAuraContainer.Data.TYPE`'s registration (`naturesaura:aura_data`):
@@ -1774,6 +2188,10 @@ impl Hooks for Mod {
     /// before content loads so stack writes carrying it validate.
     fn component_types(&self, _cx: &RegistrationContext, event: &mut ComponentTypesEvent<'_>) {
         event.types.push(AURA_DATA.to_owned());
+        // `ItemEffectPowder.Data.TYPE`'s registration (`naturesaura:
+        // effect_powder_data`, ModRegistry.java:364): the component a powder
+        // stack's effect rides on.
+        event.types.push(EFFECT_POWDER_DATA.to_owned());
     }
 
     /// `/naturesaura aura|spot|altar|altar-build|altar-aura|drain` (upstream's own command

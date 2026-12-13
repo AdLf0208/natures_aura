@@ -14,7 +14,8 @@
     "naturesaura:infused_iron",
     "naturesaura:tainted_gold",
     "naturesaura:gold_fiber",
-    "naturesaura:aura_cache"
+    "naturesaura:aura_cache",
+    "naturesaura:effect_powder"
   ],
   "title": "item_group.naturesaura.tab"
 }
