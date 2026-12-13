@@ -44,7 +44,12 @@
 //! cache, draining the same from the spot; every 200 ticks, at a positive spot
 //! whose radius-30 area reaches 1,500,000, an aged egg under an active animal
 //! powder hatches into a baby chicken for 2,000 aura from the fullest spot in
-//! radius 35 (its breed branch has no pin love write and is not ported); every 200 ticks the
+//! radius 35 (its breed branch has no pin love write and is not ported); every 40 ticks, at a
+//! positive spot whose radius-30 area exceeds 2,000,000, the ore-spawn effect turns stone under
+//! an active ore_spawn powder into a weighted first member of the game's merged
+//! `c:ores` block tags, draining `(20000 - 2*weight) * 2` from the fullest spot in
+//! radius 30 of the ore (Overworld only in this slice; its nether branch
+//! is not ported); every 200 ticks the
 //! balance effect moves a fiftieth of any spot of at least 100,000 aura into the deepest indebted
 //! spot in its radius, in every dimension, conserving the area's aura; and
 //! the spread effect moves 72% of any spot of at least 500,000 whose
@@ -69,11 +74,12 @@ use mod_api::{
     CommandArgumentValue, CommandSource, Component, ComponentTypesEvent, Compound, EffectKey,
     EntityPart, EntityPartState, ExplosionInteraction, ExplosionSettings, Flow,
     GeneralEntityCategory, GeneralEntityTickEvent, GeneralSavePolicy, Heightmap, Hooks, Host,
-    HostSide, HostTransaction, InteractionResult, ItemKey, ItemPart, ItemPlace, ItemResource,
-    ItemStack, LevelDimension, LevelRandomHost, LevelRef, LevelSide, ModBlockEntityView,
-    ModContainer, RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent,
-    ServerHost, ServerTickEvent, ServerTickPhase, ShouldApplyEffectTickThisTickEvent, SpawnReason,
-    Tag, Text, UseItemOnEvent, UseOnEvent, UseWithoutItemEvent,
+    HostSide, HostTransaction, Identifier, InteractionResult, ItemKey, ItemPart, ItemPlace,
+    ItemResource, ItemStack, LevelDimension, LevelRandomHost, LevelRef, LevelSide,
+    ModBlockEntityView, ModContainer, RegisterCommandsEvent, Registrar, RegistrationContext,
+    RunModCommandEvent, ServerHost, ServerTickEvent, ServerTickPhase,
+    ShouldApplyEffectTickThisTickEvent, SpawnReason, Tag, Text, UseItemOnEvent, UseOnEvent,
+    UseWithoutItemEvent,
 };
 use runtime::{
     ALTAR_CHECK_TICKS, ALTAR_MAX_AURA, ALTAR_RADIUS, ALTAR_RECIPES, ANCIENT_LEAVES_AURA,
@@ -81,19 +87,20 @@ use runtime::{
     BLOOM_GENERATED_AURA, BREATHLESS_DURATION, BREATHLESS_RADIUS, CACHE_RECHARGE_RADIUS, ChunkAura,
     DEFAULT_AURA, EXPLOSION_RADIUS, FLOWER_GENERATOR_TICKS, FlowerConsumed, GENERATE_RADIUS,
     GRASS_DIE_RADIUS, LEAVES_TAG, LEVEL_ADMINS, LOGS_TAG, MOSS_GENERATOR_AURA,
-    MOSS_GENERATOR_TICKS, NETHER_DECAY_RADIUS, NYLIUM_TAG, OAK_GENERATOR_AURA, OakQueue,
-    PLANT_BOOST_COST, PLANT_BOOST_DRAIN_RADIUS, PLANT_BOOST_RADIUS, POWDER_EFFECTS, PowderEntry,
-    PowderStore, REPLENISH_RADIUS, SMALL_FLOWERS_TAG, SPREAD_AREA_RADIUS, SPREAD_MAX_INSTALLMENTS,
+    MOSS_GENERATOR_TICKS, NETHER_DECAY_RADIUS, NYLIUM_TAG, OAK_GENERATOR_AURA,
+    ORE_SPAWN_DRAIN_RADIUS, ORE_SPAWN_RADIUS, OVERWORLD_ORES, OakQueue, PLANT_BOOST_COST,
+    PLANT_BOOST_DRAIN_RADIUS, PLANT_BOOST_RADIUS, POWDER_EFFECTS, PowderEntry, PowderStore,
+    REPLENISH_RADIUS, SMALL_FLOWERS_TAG, SPREAD_AREA_RADIUS, SPREAD_MAX_INSTALLMENTS,
     SPREAD_TARGET_RADIUS, altar_complete, altar_parts, altar_recipe, anger, anger_target_player,
     animal, animal_due, balance_amount, balance_due, balance_radius, balance_search_radius,
     breathless, breathless_due, breathless_should_tick, cache_pick, cache_recharge, cache_store,
     can_generate, explosion, explosion_due, explosion_target, flower_diminished, flower_targets,
     grass_die, grass_die_replacement, grass_die_targets, hatch_ready, is_neutral_mob,
     is_sapling_block, may_inspect, moss_targets, nether_decay, nether_decay_replacement,
-    nether_decay_targets, oak_generator_search, oak_replacement, plant_boost, plant_boost_exempt,
-    plant_boost_targets, pos_as_long, pos_of_long, recipe_at, replenish_pick, spread_choice,
-    spread_fizzles, spread_gate, spread_installment, spread_offsets, spread_origin_for,
-    transfer_is_complete,
+    nether_decay_targets, oak_generator_search, oak_replacement, ore_drain, ore_pick, ore_roll,
+    ore_spawn, ore_spawn_due, ore_targets, plant_boost, plant_boost_exempt, plant_boost_targets,
+    pos_as_long, pos_of_long, recipe_at, replenish_pick, spread_choice, spread_fizzles,
+    spread_gate, spread_installment, spread_offsets, spread_origin_for, transfer_is_complete,
 };
 
 /// The aura bloom (`BlockAuraBloom("aura_bloom", …)`).
@@ -1259,6 +1266,8 @@ fn effects_second(
     breathless_due_now: bool,
     explosion_due_now: bool,
     animal_due_now: bool,
+    ore_due_now: bool,
+    tick: i64,
 ) {
     let players = host.players().server_players();
     for level in host.levels().list_levels() {
@@ -1320,6 +1329,12 @@ fn effects_second(
                         // is blocked(no-set-in-love-handle)).
                         if animal_due_now {
                             animal_hatch_at(host, level, pos, amount);
+                        }
+                        // `OreSpawnEffect.appliesHere`: overworld (its
+                        // nether branch is not ported in this slice);
+                        // registered tenth, after animal.
+                        if ore_due_now && in_overworld {
+                            ore_spawn_at(host, level, pos, amount, tick);
                         }
                         if in_nether {
                             nether_decay_at(host, level, pos, amount);
@@ -1812,6 +1827,102 @@ fn animal_hatch_at(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], am
     }
 }
 
+/// One spot's ore-spawn pass (`OreSpawnEffect.update`), due every 40
+/// ticks in the Overworld. The threshold, the weighted family table, the
+/// drain formula and the target scatter live in [`runtime`]; this
+/// function reads the installed game's merged `c:ores/*` tags through
+/// the pin's tag service (the artefact's
+/// `BuiltInRegistries.BLOCK.getTag` loop), converts the first found
+/// stone under an active ore_spawn powder to the picked family's first
+/// member, and drains by the family's weight from the fullest spot in
+/// radius 30. Deviations, recorded: the deterministic scatter and roll
+/// (runtime), the placement state is the block's default (upstream's
+/// fake-player context chooses the same for ores), the
+/// `SPAWN_EXCEPTIONS` config set is empty without a config surface, and
+/// the nether branch is not ported in this slice.
+fn ore_spawn_at(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], amount: i32, tick: i64) {
+    let (sum, count) = area_spots(host, pos, ORE_SPAWN_RADIUS);
+    let area = DEFAULT_AURA.saturating_add(sum);
+    let Some(params) = ore_spawn(amount, area, count as i32) else {
+        return;
+    };
+    // The pass is inert without an active ore_spawn powder in the
+    // inflated box (the enabling polarity): the first target being the
+    // spot itself means the spot's own coverage is the gate, and every
+    // later attempt re-checks coverage at its target.
+    if !powder_active_at(host, "naturesaura:ore_spawn", pos) {
+        return;
+    }
+    // The membered families, in table order, each with its first
+    // non-air member in the tag's vanilla order (upstream iterates the
+    // holders and places the first usable one).
+    let mut entries: Vec<(&str, i32, String)> = Vec::new();
+    for &(tag, weight) in OVERWORLD_ORES {
+        let Ok(id) = Identifier::parse(tag) else {
+            continue;
+        };
+        let Some(key) = host.tags().key(&id) else {
+            continue;
+        };
+        let Some(members) = host.tags().blocks(key) else {
+            continue;
+        };
+        let Some(first) = members
+            .iter()
+            .map(|member| member.id(&*host))
+            .find(|member| member != "minecraft:air")
+        else {
+            continue;
+        };
+        entries.push((tag, weight, first));
+    }
+    let weighted: Vec<(&str, i32)> = entries
+        .iter()
+        .map(|(tag, weight, _)| (*tag, *weight))
+        .collect();
+    let Some((picked_tag, weight)) = ore_pick(&weighted, ore_roll(pos, tick)) else {
+        return;
+    };
+    let Some((_, _, target_block)) = entries.iter().find(|(tag, _, _)| *tag == picked_tag) else {
+        return;
+    };
+    let dist2 = i64::from(params.dist) * i64::from(params.dist);
+    for target in ore_targets(pos, &params, tick) {
+        let dx = i64::from(target[0] - pos[0]);
+        let dy = i64::from(target[1] - pos[1]);
+        let dz = i64::from(target[2] - pos[2]);
+        if dx * dx + dy * dy + dz * dz > dist2 {
+            continue;
+        }
+        if target != pos && !powder_active_at(host, "naturesaura:ore_spawn", target) {
+            continue;
+        }
+        let Some(block_key) = level.block(host, target) else {
+            continue;
+        };
+        if block_key.id(&*host) != "minecraft:stone" {
+            continue;
+        }
+        let Some(state) = host.block_state_id(target_block) else {
+            continue;
+        };
+        if level
+            .set_block(
+                host,
+                target,
+                state,
+                BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS,
+            )
+            .is_err()
+        {
+            continue;
+        }
+        let spot = highest_spot(host, target, ORE_SPAWN_DRAIN_RADIUS).unwrap_or(pos);
+        drain_at(host, spot, ore_drain(weight));
+        break;
+    }
+}
+
 /// One spot's breathless pass (`BreathlessEffect.update`), due every 100
 /// ticks in every dimension. The threshold, reach and amplifier live in
 /// [`runtime`]; this function inflates the spot block's box by `dist` on
@@ -2073,6 +2184,8 @@ impl Hooks for Mod {
                 breathless_due(tick.cast_signed()),
                 explosion_due(tick.cast_signed()),
                 animal_due(tick.cast_signed()),
+                ore_spawn_due(tick.cast_signed()),
+                tick.cast_signed(),
             );
         }
     }

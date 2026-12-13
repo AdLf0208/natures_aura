@@ -988,6 +988,189 @@ pub fn hatch_ready(item_id: &str, age: i32) -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// Drain-spot passive effect: ore spawn (`OreSpawnEffect`)
+// ---------------------------------------------------------------------------
+
+/// The radius the ore-spawn effect measures the area over
+/// (`getAuraAndSpotAmountInArea(level, pos, 30)`).
+pub const ORE_SPAWN_RADIUS: i32 = 30;
+
+/// The least signed radius-30 area aura the effect fires past
+/// (`aura <= 2000000` returns — strictly greater required).
+pub const ORE_SPAWN_MIN_AREA: i32 = 2_000_000;
+
+/// How often the effect fires (`level.getGameTime() % 40 != 0` returns).
+/// The port's effects driver is a running-tick counter, so the period is
+/// the same 40 ticks at an arbitrary phase (explosion precedent).
+pub const ORE_SPAWN_TICKS: i64 = 40;
+
+/// The cap on the attempt count (`min(20, ceil(aura / 300000 / count))`).
+pub const ORE_SPAWN_MAX_AMOUNT: i32 = 20;
+
+/// The cap on the inflated-box reach (`clamp(aura / 150000, 5, 20)`).
+pub const ORE_SPAWN_MAX_DIST: i32 = 20;
+
+/// The radius the conversion drain searches for its spot
+/// (`getHighestSpot(level, orePos, 30, pos)`).
+pub const ORE_SPAWN_DRAIN_RADIUS: i32 = 30;
+
+/// The overworld ore families upstream registers (`ModRecipes.init`):
+/// each entry is a NeoForge common block tag and its weight
+/// (`WeightedOre`, `ModRecipes.java:45-96`). Families the installed game
+/// has no members for (every modded tag here in a vanilla-only game)
+/// are filtered out by the glue, which is upstream's re-pick loop
+/// renormalized; the nether table is not ported in this slice.
+pub const OVERWORLD_ORES: &[(&str, i32)] = &[
+    ("c:ores/coal", 5_000),
+    ("c:ores/iron", 3_000),
+    ("c:ores/gold", 500),
+    ("c:ores/diamond", 50),
+    ("c:ores/lapis", 250),
+    ("c:ores/redstone", 200),
+    ("c:ores/emerald", 30),
+    ("c:ores/copper", 2_000),
+    ("c:ores/tin", 1_800),
+    ("c:ores/lead", 1_500),
+    ("c:ores/silver", 1_000),
+    ("c:ores/nickel", 100),
+    ("c:ores/platinum", 20),
+    ("c:ores/aluminum", 1_200),
+    ("c:ores/aluminium", 1_200),
+    ("c:ores/osmium", 1_500),
+    ("c:ores/zinc", 1_000),
+    ("c:ores/yellorite", 1_200),
+    ("c:ores/uranium", 400),
+    ("c:ores/apatite", 700),
+    ("c:ores/ruby", 40),
+    ("c:ores/peridot", 40),
+    ("c:ores/topaz", 40),
+    ("c:ores/tanzanite", 40),
+    ("c:ores/malachite", 40),
+    ("c:ores/sapphire", 40),
+    ("c:ores/amber", 150),
+    ("c:ores/resonating", 50),
+    ("c:ores/sulfur", 600),
+    ("c:ores/saltpeter", 250),
+    ("c:ores/salt", 2_900),
+    ("c:ores/draconium", 5),
+];
+
+/// What one ore-spawn pass derives from a spot (`OreSpawnEffect.calcValues`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OreSpawn {
+    /// The per-pass attempt count (`amount`, capped at 20).
+    pub amount: i32,
+    /// The inflated-box reach (`dist`, clamped to 5..=20).
+    pub dist: i32,
+}
+
+/// Whether an ore-spawn pass fires at a spot, and with what reach.
+///
+/// Upstream fires only at a *strictly positive* spot whose signed
+/// radius-30 area aura **exceeds** 2,000,000 (`aura <= 2000000` returns,
+/// unlike the other effects' at-least gates). `amount =
+/// min(20, ceil(|aura| / 300000 / spotCount))` (the float ceil becomes
+/// exact integer ceil-division in i64, the spread precedent) and `dist =
+/// clamp(|aura| / 150000, 5, 20)` (Java integer division; at the floor
+/// the quotient is already 13). A spot count of 0 cannot occur for a
+/// spot that exists; the guard keeps the division total.
+#[must_use]
+pub fn ore_spawn(spot: i32, area_aura: i32, spot_count: i32) -> Option<OreSpawn> {
+    if spot <= 0 || spot_count <= 0 || area_aura <= ORE_SPAWN_MIN_AREA {
+        return None;
+    }
+    let magnitude = i64::from(area_aura.unsigned_abs());
+    let denominator = 300_000_i64 * i64::from(spot_count);
+    let amount = ((magnitude + denominator - 1) / denominator).min(i64::from(ORE_SPAWN_MAX_AMOUNT));
+    if amount <= 0 {
+        return None;
+    }
+    let dist = (magnitude / 150_000).clamp(5, i64::from(ORE_SPAWN_MAX_DIST));
+    Some(OreSpawn {
+        amount: amount as i32,
+        dist: dist as i32,
+    })
+}
+
+/// Whether the ore-spawn pass is due on this tick (`gameTime % 40 == 0`).
+#[must_use]
+pub fn ore_spawn_due(tick: i64) -> bool {
+    tick % ORE_SPAWN_TICKS == 0
+}
+
+/// What one conversion drains from the fullest spot in radius 30 of the
+/// ore (`(20000 - ore.getWeight().asInt() * 2) * 2`): the rarer the
+/// family, the dearer the stone.
+#[must_use]
+pub fn ore_drain(weight: i32) -> i32 {
+    (20_000 - weight * 2) * 2
+}
+
+/// The weighted family draw (`WeightedRandom.getRandomItem`): `roll`
+/// reduced over the entries' total weight, walked in table order.
+/// Entries are the families the installed game has members for (the
+/// glue's filter), which is upstream's re-pick-until-membered loop
+/// renormalized. Non-positive weights never draw.
+#[must_use]
+pub fn ore_pick<'a>(entries: &[(&'a str, i32)], roll: u64) -> Option<(&'a str, i32)> {
+    let total: u64 = entries
+        .iter()
+        .map(|&(_, weight)| u64::try_from(weight.max(0)).unwrap_or(0))
+        .sum();
+    if total == 0 {
+        return None;
+    }
+    let mut draw = roll % total;
+    for &(tag, weight) in entries {
+        let span = u64::try_from(weight.max(0)).unwrap_or(0);
+        if draw < span {
+            return Some((tag, weight));
+        }
+        draw -= span;
+    }
+    None
+}
+
+/// The deterministic draw seed for one pass (`level.random` has no
+/// observable order the port can reproduce; the landed effects shake a
+/// position-seeded LCG instead, grass-die precedent). Seeded by the spot
+/// and the driver tick, so passes differ and runs reproduce.
+#[must_use]
+pub fn ore_roll(pos: [i32; 3], tick: i64) -> u64 {
+    let mut seed = (pos[0] as u64 & 0xffff_ffff)
+        ^ ((pos[1] as u64 & 0xffff) << 32)
+        ^ ((pos[2] as u64 & 0xffff) << 48)
+        ^ (tick as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        ^ 0xd1b5_4a32_d192_ed03;
+    next_offset(&mut seed)
+}
+
+/// Where one ore-spawn pass looks for stone: the spot itself first, then
+/// `amount - 1` positions scattered within `dist` (halved on Y, the
+/// grass-die shape). Starting at the spot is a deliberate deviation:
+/// upstream's gaussian scatter around the powder eye can miss the very
+/// spot that drives the effect, which makes it unobservable in a small
+/// game scenario (the grass-die precedent, recorded there).
+#[must_use]
+pub fn ore_targets(pos: [i32; 3], params: &OreSpawn, tick: i64) -> Vec<[i32; 3]> {
+    let mut targets = Vec::with_capacity(params.amount.max(1) as usize);
+    targets.push(pos);
+    let mut seed = (pos[0] as u64 & 0xffff_ffff)
+        ^ ((pos[1] as u64 & 0xffff) << 32)
+        ^ ((pos[2] as u64 & 0xffff) << 48)
+        ^ (tick as u64).wrapping_mul(0x2545_f491_4f6c_dd1d)
+        ^ 0x9e37_79b9_7f4a_7c15;
+    let (span, yspan) = (params.dist.max(1), (params.dist / 2).max(1));
+    for _ in 1..params.amount.max(1) {
+        let x = pos[0] + (next_offset(&mut seed) % (2 * span as u64 + 1)) as i32 - span;
+        let y = pos[1] + (next_offset(&mut seed) % (2 * yspan as u64 + 1)) as i32 - yspan;
+        let z = pos[2] + (next_offset(&mut seed) % (2 * span as u64 + 1)) as i32 - span;
+        targets.push([x, y, z]);
+    }
+    targets
+}
+
+// ---------------------------------------------------------------------------
 // Drain-spot passive effect: nether decay (`NetherDecayEffect`)
 // ---------------------------------------------------------------------------
 
@@ -4024,5 +4207,130 @@ mod tests {
         assert!(!hatch_ready("minecraft:turtle_egg", 5_999));
         assert_eq!(EGG_ITEM_LIFESPAN, 6_000);
         assert_eq!(EGG_ITEM_LIFESPAN / 2, 3_000);
+    }
+
+    #[test]
+    fn ore_spawn_fires_only_at_a_positive_spot_whose_radius_30_area_exceeds_two_million() {
+        // `calcValues` (`OreSpawnEffect.java:48-60`): spot <= 0 refuses;
+        // the signed radius-30 area aura <= 2,000,000 refuses (strictly
+        // greater required); amount = min(20, ceil(|aura| / 300000 /
+        // spotCount)); dist = clamp(|aura| / 150000, 5, 20).
+        assert_eq!(ore_spawn(0, 3_000_000, 1), None);
+        assert_eq!(ore_spawn(-600_000, 3_000_000, 1), None);
+        assert_eq!(ore_spawn(1_000_000, 2_000_000, 1), None);
+        assert_eq!(ore_spawn(1_000_000, 1_999_999, 1), None);
+        // Just past the floor at count 1: ceil(2000001 / 300000) = 7;
+        // 2000001 / 150000 = 13 (Java int division, already above 5).
+        assert_eq!(
+            ore_spawn(1_000_001, 2_000_001, 1),
+            Some(OreSpawn {
+                amount: 7,
+                dist: 13
+            })
+        );
+        // The e2e tune: the radius-30 area read includes the two partner
+        // spots, so the count dilutes the amount to ceil(2200000/900000)=3.
+        assert_eq!(
+            ore_spawn(600_000, 2_200_000, 3),
+            Some(OreSpawn {
+                amount: 3,
+                dist: 14
+            })
+        );
+        // Caps: amount clamps at 20, dist at 20, however rich the area.
+        assert_eq!(
+            ore_spawn(9_000_000, 10_000_000, 1),
+            Some(OreSpawn {
+                amount: 20,
+                dist: 20
+            })
+        );
+        assert_eq!(ore_spawn(600_000, 2_200_000, 0), None);
+        assert_eq!(ORE_SPAWN_RADIUS, 30);
+        assert_eq!(ORE_SPAWN_MIN_AREA, 2_000_000);
+        assert_eq!(ORE_SPAWN_MAX_DIST, 20);
+        assert_eq!(ORE_SPAWN_MAX_AMOUNT, 20);
+    }
+
+    #[test]
+    fn ore_spawn_is_due_every_40_ticks_and_drains_by_the_weight_formula() {
+        // `update`: gameTime % 40 gate (:80-81); the drain is
+        // (20000 - weight * 2) * 2 (:143) from the highest spot in
+        // radius 30 of the ore (:144).
+        assert!(ore_spawn_due(40));
+        assert!(ore_spawn_due(80));
+        assert!(!ore_spawn_due(20));
+        assert!(!ore_spawn_due(39));
+        assert!(!ore_spawn_due(41));
+        assert_eq!(ORE_SPAWN_TICKS, 40);
+        assert_eq!(ORE_SPAWN_DRAIN_RADIUS, 30);
+        assert_eq!(ore_drain(5_000), 20_000);
+        assert_eq!(ore_drain(30), 39_880);
+        assert_eq!(ore_drain(8_000), 8_000);
+    }
+
+    #[test]
+    fn ore_pick_is_the_weighted_draw_over_the_membered_families() {
+        // `WeightedRandom.getRandomItem(level.random, ores, totalWeight)`
+        // (:116), re-picking while the tag has no members — which is a
+        // weighted draw renormalized over the membered entries, the set
+        // the glue hands in. Rolls walk the weights in table order.
+        let entries: &[(&str, i32)] = &[("c:ores/coal", 5_000), ("c:ores/iron", 3_000)];
+        assert_eq!(ore_pick(entries, 0), Some(("c:ores/coal", 5_000)));
+        assert_eq!(ore_pick(entries, 4_999), Some(("c:ores/coal", 5_000)));
+        assert_eq!(ore_pick(entries, 5_000), Some(("c:ores/iron", 3_000)));
+        assert_eq!(ore_pick(entries, 7_999), Some(("c:ores/iron", 3_000)));
+        assert_eq!(ore_pick(entries, 8_000), Some(("c:ores/coal", 5_000)));
+        assert_eq!(ore_pick(&[], 0), None);
+        let sparse: &[(&str, i32)] = &[("c:ores/coal", 5_000), ("c:ores/diamond", 50)];
+        assert_eq!(ore_pick(sparse, 5_049), Some(("c:ores/diamond", 50)));
+        assert_eq!(ore_pick(sparse, 5_050), Some(("c:ores/coal", 5_000)));
+    }
+
+    #[test]
+    fn the_overworld_ore_table_is_the_registrations_weights() {
+        // `ModRecipes.init` (`ModRecipes.java:45-96`): the `c:ores/<name>`
+        // tag and weight per family. The glue filters this table to the
+        // families the installed game has members for.
+        let weight = |tag: &str| {
+            OVERWORLD_ORES
+                .iter()
+                .find(|(name, _)| *name == tag)
+                .map(|(_, weight)| *weight)
+        };
+        assert_eq!(weight("c:ores/coal"), Some(5_000));
+        assert_eq!(weight("c:ores/iron"), Some(3_000));
+        assert_eq!(weight("c:ores/copper"), Some(2_000));
+        assert_eq!(weight("c:ores/gold"), Some(500));
+        assert_eq!(weight("c:ores/lapis"), Some(250));
+        assert_eq!(weight("c:ores/redstone"), Some(200));
+        assert_eq!(weight("c:ores/diamond"), Some(50));
+        assert_eq!(weight("c:ores/emerald"), Some(30));
+        assert_eq!(weight("c:ores/tin"), Some(1_800));
+        assert_eq!(weight("c:ores/draconium"), Some(5));
+    }
+
+    #[test]
+    fn ore_targets_start_at_the_spot_and_stay_within_dist() {
+        // The grass-die precedent: the spot itself is the first target
+        // (upstream's gaussian scatter can miss it), the rest scatter
+        // within dist on x/z and dist/2 on y, seeded by spot and tick so
+        // passes differ. Exactly `amount` attempts per pass.
+        let params = OreSpawn {
+            amount: 3,
+            dist: 14,
+        };
+        let pos = [2880, 200, 40];
+        let targets = ore_targets(pos, &params, 40);
+        assert_eq!(targets.len(), 3);
+        assert_eq!(targets[0], pos);
+        for target in &targets {
+            assert!((target[0] - pos[0]).abs() <= 14, "{target:?}");
+            assert!((target[1] - pos[1]).abs() <= 7, "{target:?}");
+            assert!((target[2] - pos[2]).abs() <= 14, "{target:?}");
+        }
+        assert_ne!(ore_targets(pos, &params, 40), ore_targets(pos, &params, 80));
+        let one = OreSpawn { amount: 1, dist: 5 };
+        assert_eq!(ore_targets(pos, &one, 40), vec![pos]);
     }
 }

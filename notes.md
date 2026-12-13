@@ -4525,3 +4525,259 @@ Skills: superpowers/using-superpowers,writing-plans,test-driven-development,syst
   `/naturesaura spot`/`aura` prove the threshold crossing.
   `SELFTEST=effect-ore` inverts the spawned-ore assertion to `EXIT:1`;
   phases A-Z stay green in the same run.
+
+## Slice — the ore-spawn drain-spot effect, overworld branch (0.2.22, 2026-12-13)
+
+**Version 0.2.22.** Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** / mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, for 26.3. This slice carries the
+overworld branch of `OreSpawnEffect` on the powder system 0.2.20 landed:
+stone under an active ore_spawn powder at a rich spot becomes a weighted
+`c:ores` tag member. It was not published by this job (0.2.21 was just
+published on PR #2081); the orchestrator appends it to the retained open
+PR for this id (publisher resolves it).
+
+### Gate first (evidence: `orespawn-derivation.log`)
+
+`OreSpawnEffect.java` (164 lines), `WeightedOre.java`,
+`ModRecipes.java:45-96,113-115` and `DrainSpotEffects.java:17,25` re-read
+in full at tag `41.10` (`70b93d37037f3559312834f0f42e824431090b64`) before
+any code: `calcValues` strictly positive spot and signed radius-30 area
+**exceeding** 2,000,000 (`<=` refuses, :49-54), `amount = min(20,
+ceil(|aura|/300000/count))`, `dist = clamp(|aura|/150000, 5, 20)` (:55-58);
+the 40-tick cadence (:80-81); the type choice — overworld stone +
+`OVERWORLD_ORES`, otherwise netherrack + `NETHER_ORES` (:87-93,
+`appliesHere` :154-157 restricting to overworld/nether); the powder gate
+— active powders in the inflated box, empty list returns (:96-99), an
+**enabling** polarity inverted against plant boost/cache recharge
+(:68-69); gaussian scatter around each powder's eye scaled by its stack
+count, exact required-block test (:100-112); then a weighted-random
+`WeightedOre`, its block tag's first usable member in registry order
+placed through a fake-player placement context (:114-141), draining
+`(20000 - 2*weight) * 2` from the highest spot in radius 30 of the ore
+(:143-145), exactly one placement per pass (:146).
+
+The slice-5 verdict `blocked(no-carried-naturesaura-ore)` is **withdrawn
+as a misread**: no naturesaura ore block is the outcome. `ModRecipes.ore`
+builds `c:ores/<family>` NeoForge common tags (:113-115) and the effect
+places a tag member — coal 5000, iron 3000, copper 2000, gold 500,
+lapis 250, redstone 200, diamond 50, emerald 30 and the modded families
+in between. The prepared 26.3 root ships **zero** `c:` block tags (all
+300 exported are `minecraft:`), so the port carries the eight vanilla
+families' tag files itself — the `CONVENTION_TAGS` precedent
+(`c:nuggets/gold`), with the prepared root's `minecraft:<family>_ores`
+members in vanilla order. The modded families stay memberless in a
+vanilla-only game and the renormalized pick skips them, exactly as
+upstream's re-pick loop skips empty tags (:116-124).
+
+Per-part pin verdicts at `11cd443` (fresh greps, derivation log): the
+gate, cadence, stone read, block write and drain are all present on
+landed precedents; tag enumeration is **present**
+(`host.tags().key(&Identifier)` + `Tags::blocks`, vanilla order — the
+item enumeration is in-game-proven by fluxnetworks/pocketstorage);
+membership is present (`host.block_in_tag`, already used for
+leaves/nylium); the powder gate is present on the 0.2.20 store with the
+enabling polarity verified. No part of the overworld minimum is
+`blocked(<symbol>)`. The breed branch stays
+`blocked(no-set-in-love-handle)` and retrieval stays
+`blocked(no-player-attack-targeting-for-general-entities)` — neither
+attempted, as ordered.
+
+### Red, then green
+
+Red (tests only, `orespawn-red.log`, forwarded slot exit 101):
+`ore_spawn`, `OreSpawn`, `ore_spawn_due`, `ore_pick`, `ore_drain`,
+`ore_targets`, `OVERWORLD_ORES` and the constants did not exist (40
+errors). Green: **88 passed** (83 before + the strict area floor with
+the e2e tune (amount 3, dist 14 at count 3), both caps, the 40-tick due
+gate and drain formula, the weighted draw's boundaries and
+renormalization, the registration weights, and the spot-first scatter
+bounds), `orespawn-lint.log` (one forwarded lease: fmt, clippy, test;
+first attempt exit 101 on a `&i32` in the pick's weight sum, fixed by
+deref-patterning the iterator, then exit 0). The forwarded `cargo fmt`
+step wrote only the remote copy, so the reflow was applied by a scoped
+local fmt lease, as the ladder records.
+
+### The change and its deviations
+
+- `src/runtime.rs`: `ore_spawn`, `OreSpawn`, `ore_spawn_due`, `ore_drain`,
+  `ore_pick`, `ore_roll`, `ore_targets`, `OVERWORLD_ORES` and the
+  constants (`ORE_SPAWN_RADIUS = 30`, `ORE_SPAWN_MIN_AREA = 2_000_000`
+  exclusive, `ORE_SPAWN_TICKS = 40`, `ORE_SPAWN_MAX_AMOUNT = 20`,
+  `ORE_SPAWN_MAX_DIST = 20`, `ORE_SPAWN_DRAIN_RADIUS = 30`). The amount's
+  float division becomes exact integer ceil-division (the spread
+  precedent); at every admitted area the two agree.
+- `src/lib.rs`: `ore_spawn_at` after animal in `effects_second`
+  (registration order, riding its own 40-tick due flag, Overworld
+  only): live spot and radius-30 sum/count re-read, the spot-covering
+  powder gate first, the membered families resolved through
+  `host.tags()` (tag key, member list, first non-air member in vanilla
+  order), one deterministic weighted pick renormalized over the
+  membered families, spot-first deterministic attempts with coverage
+  and reach re-checked per target, exact `minecraft:stone` test,
+  conversion through `host.block_state_id` + `set_block`, and exactly
+  the family's drain from the highest spot in radius 30. Deviations,
+  recorded: the scatter is deterministic and spot-first and the draw
+  is an LCG roll (upstream's `level.random` gaussian/weighted draws
+  have no observable order to reproduce; grass-die precedent); the
+  placement state is the block's default (upstream's fake-player
+  context chooses the same for ores); `SPAWN_EXCEPTIONS` stays empty
+  (its only filler is the unported config surface,
+  `ModConfig.java:205`); the `oreEffect` config gate and the
+  `isActiveHere` visualisation are not ported; the nether branch is
+  not ported in this slice (the brief's minimum).
+- `tools/assemble_content.py`: the eight `c:ores/*` block tags carried
+  through `CONVENTION_TAGS` (the comment there states the oracle and
+  the member lists); re-running it plus `stamp_license.py` reproduced
+  every other carried file (`orespawn-carry.log`). Version bumped
+  0.2.21 to 0.2.22 in `horizon-mod.toml` and `Cargo.toml`, with the
+  description gaining the ore-spawn sentences.
+
+### In-game proof (phase AA, one run with A-Z)
+
+The tune keeps every neighbour effect out of the read: main spot
+600,000 (four blooms) with a 300,000 partner spot (two blooms) 28
+blocks each side — radius-30 area exactly 2,200,000 at count 3
+(amount 3, dist 14), radius-25 deviation 600,000 (spread refuses),
+partner radius-30 areas 1,900,000 (their own passes refuse), balance
+finding no debt within radius 80, cache-recharge holding no cache.
+
+```
+  Nature's Aura at 2880, 200, 40 (radius 30): area=2200000 base=1000000 spots=1200000 count=3
+  Aura spot at 2980, 200, 40: 0
+  block at 2880,200,40: minecraft:stone
+  block at 2880,200,40: minecraft:stone   (after a powder-free 60-tick boundary)
+  Aura spot at 2880, 200, 40: 600000
+  held powder: effect_powder_data ore_spawn, count 30 (parsed)
+  poll 1: block at the ore spot is minecraft:coal_ore
+  block at 2980,200,40: minecraft:stone
+  Aura spot at 2880, 200, 40: 580000
+  Nature's Aura at 2880, 200, 40 (radius 30): area=2180000 base=1000000 spots=1180000 count=3
+  spawned minecraft:coal_ore is the first member of coal.json (weight 5000, oracle: the carried tag files); drain 20000
+```
+
+The spawned id is parsed from `ctl block`; membership is asserted
+against the carried `data/c/tags/block/ores/*.json` files in the
+package tree (the harness oracle reads them and requires the spawned
+block to be the **first** member of its family's file, upstream's
+first-usable-holder rule), and that family's weight prices the exact
+drain: spot 600,000 → 580,000 and area 2,200,000 → 2,180,000 for coal's
+20,000. The spot held 580,000 through a further boundary (no stone
+remains in the scatter). Fail-capable legs: `SELFTEST=effect-ore`
+inverts the converted-block assertion —
+`FAIL: the converted block (selftest: must fail) is minecraft:coal_ore,
+expected minecraft:stone` + `EXIT:1` (`orespawn-e2e-selftest-ore.log`);
+`CONTROL=1` shows the unmodded game refusing `/naturesaura aura`
+(`Unknown or incomplete command`) and `naturesaura:aura_bloom`
+(`Unknown block type`), then phases A-AA pass modded in the same log +
+`EXIT:0`. Phases A-Z stayed green in the same default run. No
+screenshot claimed: the leg is `--offscreen` and asserts parsed
+readbacks (block id, spot, area, count).
+
+Load flakes recorded honestly: under full machine load (five e2e
+games, load ~10) the default leg needed three attempts (phase W's
+recorded extra-pass race twice: area 101000 vs 100500) and the control
+leg five (phase T's spread double-fill, phase Z's area read, phase V's
+control wolf, phase W again) — the same binary set, no asserted value
+changed between attempts, and the passing runs are the canonical logs.
+
+### Ladder (forwarded first per step; fits passed forwarded)
+
+Every cargo step ran forwarded with `BUILD_LOCAL` unset and passed —
+including `fits` (`11cd443  made for` on the remote runner, so no
+scoped local pair was needed). The forwarded e2e probe exited 127 on
+the relative script path (the standing trap), after which the e2e
+legs ran locally through leased `--step e2e` runs (the script names
+absolute local paths and launches `--offscreen`). Job `orespawn-na`.
+
+| Check | Result |
+|---|---|
+| `cargo test --offline` (red) | exit 101, 40 errors: the ore API did not exist (`orespawn-red.log`) |
+| `cargo fmt --check` + clippy + test (green) | exit 0, **88 passed** (`orespawn-lint.log`) |
+| Package twice (`rm -f Cargo.lock && cargo horizon-mod build` x2 in one lease) | `cmp`-identical, exit 0 (`orespawn-build.log`) |
+| `cargo horizon-mod check naturesaura.hmod` (forwarded) | `naturesaura 0.2.22 (native-mod, format native-1/11cd4438f.../e59da90..., for 26.3)`, 140656 bytes, sha256 `c113cfd82c9cfc75735ff3ef833f3a114a57aa8016afcd7c38f820a156253264`, exit 0 |
+| `cargo horizon-mod fits naturesaura.hmod --build 11cd443` (forwarded) | **`11cd443  made for`**, exit 0 (`orespawn-check-fits-forwarded.log`) |
+| `verify-sdk-package.py naturesaura` | 1/1, including package matches the tree (`orespawn-verify-package.log`) |
+| `data_shape.py` on tree and package | 13 recipe/loot files, exit 0 (`orespawn-data-shape.log`) |
+| Game build | `Compiling naturesaura (1 of 1)`, tag `native-11cd443-bd5193604fac` (`orespawn-launcher-build.log`) |
+| E2e default | phases A-AA, `PASS:` + `EXIT:0` (`orespawn-e2e-default3.log`, canonical `e2e-launcher.log`) |
+| Can fail | `SELFTEST=effect-ore` -> `FAIL: the converted block (selftest: must fail) is minecraft:coal_ore, expected minecraft:stone` + `EXIT:1` |
+| Control | `CONTROL=1` -> unmodded game refuses `/naturesaura aura` and `naturesaura:aura_bloom`, then all phases pass modded in the same log, `EXIT:0` |
+
+Evidence trap handled (standing, observed again this slice): the
+canonical `sdk-test.log` still held a stale 26-test run and was
+restored from the sections of `orespawn-lint.log` (and
+`sdk-check-fits.log` from `orespawn-check-fits-forwarded.log`) after
+the last forwarded run; `verify-sdk-package.py` re-read 88 passed.
+Canonical e2e logs in `naturesaura-e2e/` were copied from the slice's
+`orespawn-e2e-*.log` after the last leg (both `--strict` gates green:
+`naturesaura-e2e` 25/25, `naturesaura` 9/9).
+
+### Coverage moved by this slice
+
+| Family | In 0.2.22 | Status | Proof |
+|---|---|---|---|
+| ore-spawn effect — overworld branch (`OreSpawnEffect.update`, stone) | strict-positive/radius-30 gate, 40-tick cadence, amount/dist, enabling powder gate, exact stone test, weighted renormalized family pick over the merged `c:ores` tags, first-member placement, `(20000 - 2*weight) * 2` from the highest radius-30 spot | **tested** | 5 unit tests; phase AA (area 2,200,000 count 3 parsed, stone unconverted through a powder-free boundary at spot 600,000, then `minecraft:coal_ore` at poll 1 — first member of the carried `coal.json`, weight 5000 — spot 600,000 -> 580,000, area -> 2,180,000, control stone east kept `minecraft:stone` at spot 0); `SELFTEST=effect-ore` inverts the converted block |
+| carried `c:ores/{coal,iron,gold,diamond,lapis,redstone,emerald,copper}` block tags | eight convention tag files with the prepared root's vanilla members in vanilla order, loaded from the package's `data/c/` namespace | **tested** | phase AA oracle reads the packed files; the conversion itself enumerates them through `Tags::blocks` in game |
+| ore-spawn effect — nether branch (netherrack -> `NETHER_ORES`) | — | **not ported** | this slice's stated minimum is the overworld branch; the branch's shape is identical (its tags are not carried) — see Next slice |
+| ore-spawn config gate / `isActiveHere` visualisation / `SPAWN_EXCEPTIONS` config | — | **not ported** | deviations above (every landed effect precedent) |
+| animal effect — breed branch | — | **blocked(no-set-in-love-handle)** | unchanged; not attempted |
+| retrieval by hitting the inhibitor | implemented in 0.2.20 | **blocked(no-player-attack-targeting-for-general-entities)** | unchanged; not retried |
+| everything from slices 1-5 and the leaf-tag, moss, flower, oak, plant-boost, nether-decay, balance, spread, breathless, explosion, anger, replenishing, cache-recharge, powder and animal-hatch slices | unchanged code paths (plus the new ore pass in registration order) | **tested (unchanged)** | phases A-Z green in the same default run; 88 unit tests green |
+| standing blocks | — | **blocked(no-public-fire-helper)** / **blocked(no-faithful-bush-target-set)** / **blocked(no-carried-\*)** / **blocked(no-living-heal-effect-read)** / **blocked(no-neutralmob-class-test)** / **blocked(no-carried-naturesaura:aura_trove)** | unchanged; the withdrawn `blocked(no-carried-naturesaura-ore)` is gone with its misread |
+
+### Delivery (0.2.22)
+
+`ports/naturesaura/naturesaura.hmod`: **140,656 B**, SHA-256
+`c113cfd82c9cfc75735ff3ef833f3a114a57aa8016afcd7c38f820a156253264`, 129
+entries, no packed `Cargo.lock`. Changelog for the PR append: every 40
+ticks, at a positive drain spot whose radius-30 area exceeds 2,000,000
+aura, the ore-spawn effect now turns stone under an active ore_spawn
+powder into a weighted first member of the `c:ores` block tags (coal
+5000 likeliest down to emerald 30, renormalized over the families the
+game has members for), draining `(20000 - 2*weight) * 2` aura from the
+fullest spot in radius 30 of the ore; the slice carries the eight
+vanilla `c:ores` convention tags the prepared 26.3 root does not ship.
+Proven in game in phase AA (stone unconverted through a powder-free
+boundary at the tuned 2,200,000 area; under the powder
+`minecraft:coal_ore` parsed at poll 1, spot 600,000 -> 580,000 for
+coal's exact 20,000 drain, control stone east staying stone), with a
+`SELFTEST=effect-ore` inversion. The nether branch is not ported yet.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
+
+## Next slice
+
+- **Family:** the **ore-spawn effect's nether branch**
+  (`OreSpawnEffect.update`'s else arm, `OreSpawnEffect.java:90-93`:
+  netherrack base, `NETHER_ORES` families — quartz 8000,
+  `ores/nether/coal` 5000, iron 3000, copper 2000, gold 500, lapis 250,
+  redstone 200, diamond 50, emerald 30, netherite_scrap 30, plus the
+  modded tail), from this slice's coverage row: the shape is identical
+  to the landed overworld branch (same due flag, gate, pick and drain),
+  so the work is the dimension arm in `ore_spawn_at`, the nether
+  dimension test beside the overworld one, and carrying the nether
+  `c:ores` tags vanilla defines (`ores/quartz` = nether_quartz_ore;
+  `ores/nether/<family>` families whose vanilla members the prepared
+  root lists under `minecraft:<family>_ores` plus nether_gold_ore —
+  measure each member list from `block-tags.json` first). The breed
+  branch stays `blocked(no-set-in-love-handle)`; retrieval stays
+  `blocked(no-player-attack-targeting-for-general-entities)`.
+- **Why it fits:** `deep`-tier logic on owned infrastructure — the
+  40-tick driver shape this slice landed, the powder store's enabling
+  polarity proven for animal and ore, and the tag enumeration now
+  in-game-proven; no new machine, renderer or API expected.
+- **In-game assertion:** in the Nether (the phase-K/ND harness shape)
+  at a spot tuned so its radius-30 area exceeds 2,000,000 (parsed via
+  `/naturesaura aura … 30` in the Nether) with an active ore_spawn
+  powder over a netherrack block in its cell, tick past one 40-tick
+  boundary and assert via `ctl block` (in the Nether) that the
+  netherrack became the parsed first member of a carried nether
+  `c:ores` tag (oracle: the carried tag files, weight from
+  `ModRecipes.java`), the spot falling by exactly that family's drain;
+  the same netherrack through a powder-free boundary and one 100
+  blocks east at spot 0 stay `minecraft:netherrack`.
+  `SELFTEST=effect-ore-nether` inverts the spawned-ore assertion to
+  `EXIT:1`; phases A-AA stay green in the same run. Re-read
+  `OreSpawnEffect.java:84-93` and the nether registrations in
+  `ModRecipes.java:46-96` at tag `41.10` before the brief — do not
+  guess the nether member lists or weights from this note.

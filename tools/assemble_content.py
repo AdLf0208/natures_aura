@@ -291,7 +291,47 @@ MINEABLE_AXE = {
 
 # The `gold_fiber` recipe names `c:nuggets/gold`, which the prepared 26.3 root
 # does not ship; an unknown tag is an empty ingredient, so it is written.
-CONVENTION_TAGS = {"data/c/tags/item/nuggets/gold.json": {"values": ["minecraft:gold_nugget"]}}
+# The ore-spawn effect reads the NeoForge common ore tags the same way
+# (`ModRecipes.ore` registers `c:ores/<family>`; the jar ships none of
+# them, NeoForge supplies them upstream). The prepared root ships only
+# the `minecraft:<family>_ores` spellings, so the common tags are
+# written here with the prepared root's vanilla members in vanilla
+# order (stone-hosted first, gold's nether ore second as
+# `minecraft:gold_ores` lists it). Only the families vanilla defines
+# are carried; the modded families (tin, lead, ...) stay memberless and
+# the effect's renormalized pick skips them, as upstream's re-pick loop
+# skips empty tags.
+CONVENTION_TAGS = {
+    "data/c/tags/item/nuggets/gold.json": {"values": ["minecraft:gold_nugget"]},
+    "data/c/tags/block/ores/coal.json": {
+        "values": ["minecraft:coal_ore", "minecraft:deepslate_coal_ore"]
+    },
+    "data/c/tags/block/ores/iron.json": {
+        "values": ["minecraft:iron_ore", "minecraft:deepslate_iron_ore"]
+    },
+    "data/c/tags/block/ores/gold.json": {
+        "values": [
+            "minecraft:gold_ore",
+            "minecraft:nether_gold_ore",
+            "minecraft:deepslate_gold_ore",
+        ]
+    },
+    "data/c/tags/block/ores/diamond.json": {
+        "values": ["minecraft:diamond_ore", "minecraft:deepslate_diamond_ore"]
+    },
+    "data/c/tags/block/ores/lapis.json": {
+        "values": ["minecraft:lapis_ore", "minecraft:deepslate_lapis_ore"]
+    },
+    "data/c/tags/block/ores/redstone.json": {
+        "values": ["minecraft:redstone_ore", "minecraft:deepslate_redstone_ore"]
+    },
+    "data/c/tags/block/ores/emerald.json": {
+        "values": ["minecraft:emerald_ore", "minecraft:deepslate_emerald_ore"]
+    },
+    "data/c/tags/block/ores/copper.json": {
+        "values": ["minecraft:copper_ore", "minecraft:deepslate_copper_ore"]
+    },
+}
 
 def ingredient(value):
     """One 1.21.1 ingredient object as 26.3's bare `id` / `#tag` string.

@@ -150,6 +150,17 @@
 #       the aged egg 100 blocks east at spot 0 stays.
 #       SELFTEST=effect-animal inverts the hatched-age assertion and
 #       must FAIL.
+#   AA  ore spawn (OreSpawnEffect): at a positive spot whose radius-30
+#       area exceeds 2,000,000 (tuned: main 600,000 + two 300,000 partner
+#       spots at +/-28 blocks, area 2,200,000 count 3 — spread stays out
+#       at radius-25 deviation 600,000, partner areas stay 1,900,000),
+#       stone under an active ore_spawn powder becomes, within one
+#       40-tick boundary, the first member of a weighted c:ores family
+#       tag (parsed id, membership asserted against the carried tag
+#       files), draining (20000 - 2*weight) * 2 from the main spot; the
+#       same stone through a powder-free boundary and the stone 100
+#       blocks east at spot 0 both stay stone. SELFTEST=effect-ore
+#       inverts the converted-block assertion and must FAIL.
 #
 # The game is a launcher-built client that carries the flat `.hmod` (the SDK
 # format, 2026-11-18): no `--dev-mod`, because `assets/` and `data/` travel in
@@ -431,6 +442,24 @@ ANIMAL_SPOT_AFTER=$((ANIMAL_SPOT - ANIMAL_HATCH_COST))
 ANIMAL_AREA30_AFTER=$((ANIMAL_AREA30 - ANIMAL_HATCH_COST))
 ANIMAL_EGG_AGE=3000
 ANIMAL_MAX_POLLS=80
+# The ore-spawn patch (phase AA): the main spot at ORX (four blooms,
+# 600,000) with a 300,000 partner spot (two blooms) 28 blocks each side
+# — inside the radius-30 area read (2,200,000, count 3, past the strict
+# 2,000,000 floor) but outside radius 25 (deviation 600,000 keeps
+# spread out) and outside the partner spots' own radius-30 reads
+# (1,900,000 each, refusing). The control stone is 100 blocks east of
+# the main spot at spot 0. 200 blocks east of the animal patch.
+ORX=2880
+ORY=200
+ORZ=40
+ORWX=$((ORX - 28))
+OREX=$((ORX + 28))
+ORCX=$((ORX + 100))
+ORE_MAIN_SPOT=600000
+ORE_PARTNER_SPOT=300000
+ORE_AREA30=2200000
+ORE_AREA30_AFTER_BASE=2200000
+ORE_MAX_POLLS=80
 # The nether-decay patch: in the Nether at negative x, so its chunk coords share
 # no radius-50 area with any Overworld spot above (all at x >= 150). One
 # -2,500,000 spot: radius-50 area -1,500,000, count 1, so the artefact's
@@ -2458,4 +2487,153 @@ spot "$ZX" "$ZY" "$ZZ"
 expect "the rich spot after the hatch and the egg's removal" "$SPOT" "$ANIMAL_SPOT_AFTER"
 echo "  chicken Age ${CHICKEN_AGE:-unfound} (spawned at exactly -24000, baby:true in ctl entities), egg 2 -> 1, spot $ANIMAL_SPOT -> $ANIMAL_SPOT_AFTER, radius-30 area $ANIMAL_AREA30 -> $ANIMAL_AREA30_AFTER, control egg east kept its 1 at spot 0: the aged egg hatched under the active animal powder for exactly $ANIMAL_HATCH_COST drained from the fullest spot in radius 35, and stayed unhatched through a powder-free boundary before it"
 
-echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, all three carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all fifteen carried items read back, all ten carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone, and balance moves exactly spot/50 from a rich spot into the deepest debt in its radius-80 area while conserving the area's aura and leaving a sub-100,000 control spot untouched, and spread moves exactly 72% (432,000) out of a 600,000 spot whose radius-25 area deviates by 1,000,000 into its offset spots within one effect second while conserving the radius-25 area and leaving a 400,000 control below its floor untouched, and breathless gives the cow inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) 300 ticks of naturesaura:breathless at amplifier 0 every 100 ticks while the cow 100 blocks east at spot 0 carries none, and explosion destroys the floor cells at and beside a lone -29,000,000 spot's column (radius-85 area -28,000,000 at the gate: chance 0, strength 5, dist 100) within one 40-tick boundary while the patch 200 blocks east at spot 0 stays dirt, and anger sets the wolf inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) on the player — its parsed angry_at is exactly the pin's player reference UUID — while the wolf 100 blocks east at spot 0 carries none, and replenishing drains the ancient leaves on a -2,500,000 Overworld spot passively by exactly 500 aura into the spot within one effect second (radius-25 area 100,000 after the drain, held there by twenty sub-balance partner spots against spread) while the leaves 100 blocks east at spot 0 keep their full 2,000-aura container, and cache recharge stores exactly 6,400 aura (ceil(1600000/250/1)) into the player's aura cache within one effect second at a lone 600,000 spot whose radius-20 area is 1,600,000 while the player stands inside the box inflated by 15, draining the same from the spot, and gains the cache nothing while the player stands 100 blocks east at spot 0, and a plant_boost powder of count 30 placed over a sapling on a 600,000 spot (radius-30 area 1,600,000) keeps that sapling a sapling and its spot at exactly 600,000 through charged passes while the equal sapling 100 blocks east grows and drains multiples of 3,500 (retrieval by hitting the inhibitor is blocked at this pin: no local-player attack targeting for general entities, asserted by the swing changing nothing), and an aged egg (Age 3000, half its lifespan) under an active animal powder hatches into a baby chicken — first parsed Age in the just-hatched band under its exact -24,000 spawn age, baby:true — for exactly 2,000 aura drained from the fullest spot in radius 35 (spot 600,000 -> 598,000) with the egg count falling by exactly one, while the same egg stayed unhatched through a powder-free 200-tick boundary and its control twin 100 blocks east kept its count at spot 0"
+echo "== AA: stone under an active ore_spawn powder at radius-30 area 2,200,000 becomes a weighted c:ores member for exactly its family's drain; powder-free and spot-0 stones stay stone =="
+# The tune: main spot 600,000 (four blooms in ORX's cell) + a 300,000
+# partner spot (two blooms) 28 blocks each side. Each bloom fills the
+# emptiest spot in radius 35, which is its own cell's spot while that
+# cell is below its neighbours' — the partner cells start at 0 against
+# the main 600,000, so they take their own 150,000s. Radius-30 area at
+# the main spot is then exactly 2,200,000 with count 3 (amount 3,
+# dist 14); radius-25 deviation is 600,000 (spread refuses); each
+# partner's radius-30 area is 1,900,000 (its own pass refuses); balance
+# finds no debt within radius 80 (the animal spot is 200 west).
+ore_block_of() { # ore_block_of X — ORE_BLOCK holds the parsed block id at (X, ORY, ORZ)
+    ORE_BLOCK=$(block_name "$1" "$ORY" "$ORZ")
+    echo "  block at $1,$ORY,$ORZ: $ORE_BLOCK" >&2
+}
+ctl command "execute in minecraft:overworld run tp @s $((ORWX - 30)).5 $ORY $ORZ.5" >/dev/null
+ctl wait 40
+ctl command "execute in minecraft:overworld run fill $((ORWX - 10)) $((ORY - 1)) $((ORZ - 10)) $((ORCX + 10)) $((ORY - 1)) $((ORZ + 10)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run fill $((ORWX - 10)) $ORY $((ORZ - 10)) $((ORCX + 10)) $((ORY + 12)) $((ORZ + 10)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "clear @s" >/dev/null
+for i in 1 2 3 4; do
+    ctl command "execute in minecraft:overworld run setblock $ORX $ORY $ORZ minecraft:air" >/dev/null
+    ctl wait 6 >/dev/null
+    ctl command "execute in minecraft:overworld run setblock $ORX $ORY $ORZ naturesaura:aura_bloom" >/dev/null
+    ctl wait 30 >/dev/null
+    spot "$ORX" "$ORY" "$ORZ"
+    expect "the ore main spot after bloom $i in its cell" "$SPOT" $((i * BLOOM_AURA))
+done
+for side in "$ORWX" "$OREX"; do
+    for i in 1 2; do
+        ctl command "execute in minecraft:overworld run setblock $side $ORY $ORZ minecraft:air" >/dev/null
+        ctl wait 6 >/dev/null
+        ctl command "execute in minecraft:overworld run setblock $side $ORY $ORZ naturesaura:aura_bloom" >/dev/null
+        ctl wait 30 >/dev/null
+        spot "$side" "$ORY" "$ORZ"
+        expect "the ore partner spot at $side after bloom $i in its cell" "$SPOT" $((i * BLOOM_AURA))
+    done
+done
+aura "$ORX" "$ORY" "$ORZ" 30
+expect "the tuned ore radius-30 area" "$AREA" "$ORE_AREA30"
+expect "the tuned ore radius-30 spot count" "$COUNT" 3
+spot "$ORCX" "$ORY" "$ORZ"
+expect "the ore control cell's spot" "$SPOT" 0
+# The targets: stone in the main spot's own cell (the spot persists in
+# the chunk store) and in the control cell; the partner blooms stay.
+ctl command "execute in minecraft:overworld run setblock $ORX $ORY $ORZ minecraft:stone" >/dev/null
+ctl command "execute in minecraft:overworld run setblock $ORCX $ORY $ORZ minecraft:stone" >/dev/null
+ctl wait 6 >/dev/null
+ore_block_of "$ORX"
+expect "the ore target block before any boundary" "$ORE_BLOCK" "minecraft:stone"
+ore_block_of "$ORCX"
+expect "the ore control block before any boundary" "$ORE_BLOCK" "minecraft:stone"
+# The powder-free differential: one full 40-tick boundary (with its
+# effect-second driver) passes at the tuned area with no powder
+# standing. The stone must stay stone and the spot untouched.
+ctl wait 60 >/dev/null
+ore_block_of "$ORX"
+expect "the ore target block after a powder-free boundary" "$ORE_BLOCK" "minecraft:stone"
+ore_block_of "$ORCX"
+expect "the ore control block after a powder-free boundary" "$ORE_BLOCK" "minecraft:stone"
+spot "$ORX" "$ORY" "$ORZ"
+expect "the ore main spot after the powder-free boundary" "$SPOT" "$ORE_MAIN_SPOT"
+# Place the ore_spawn powder on the stone in the main spot's cell
+# (count 30 = its range, the phase-Y/Z placement shape).
+ctl command "clear @s" >/dev/null
+ctl command "item replace entity @s hotbar.0 with naturesaura:effect_powder[naturesaura:effect_powder_data={effect:'naturesaura:ore_spawn'}] $POWDER_COUNT" >/dev/null
+ctl wait 4 >/dev/null
+ctl select 1 >/dev/null
+ctl wait 2 >/dev/null
+REPLY=$(ctl command "execute in minecraft:overworld run data get entity @e[type=minecraft:player,x=$ORX,y=$ORY,z=$ORZ,distance=..200,limit=1,sort=nearest] Inventory[{Slot:0b}]" 2>&1 || true)
+echo "  data get entity player Inventory[{Slot:0b}]: $REPLY" >&2
+case "$REPLY" in
+    *'naturesaura:effect_powder_data'*'naturesaura:ore_spawn'*|*'naturesaura:ore_spawn'*'naturesaura:effect_powder_data'*) ;;
+    *) fail "the held powder does not carry the parsed ore_spawn component: $REPLY" ;;
+esac
+case "$REPLY" in
+    *"count: $POWDER_COUNT"*|*"count:$POWDER_COUNT"*) ;;
+    *) fail "the held ore_spawn powder stack is not exactly $POWDER_COUNT: $REPLY" ;;
+esac
+echo "  held powder: effect_powder_data ore_spawn, count $POWDER_COUNT (parsed)"
+click "$ORX" "$ORY" "$ORZ"
+ctl wait 4 >/dev/null
+# Poll the target block: the pass is due every 40 ticks and the poll
+# cycle is a few ticks, so the conversion lands inside one boundary.
+ore_polls=0
+ORE_BLOCK="minecraft:stone"
+while [ "$ORE_BLOCK" = "minecraft:stone" ] && [ "$ore_polls" -lt "$ORE_MAX_POLLS" ]; do
+    ore_block_of "$ORX"
+    [ "$ORE_BLOCK" != "minecraft:stone" ] && [ -n "$ORE_BLOCK" ] && break
+    ctl wait 3 >/dev/null
+    ore_polls=$((ore_polls + 1))
+done
+echo "  poll $ore_polls: block at the ore spot is ${ORE_BLOCK:-unfound}"
+ctl wait 6 >/dev/null
+ore_block_of "$ORX"
+ore_spawned_block=$ORE_BLOCK
+ore_block_of "$ORCX"
+ore_control_block=$ORE_BLOCK
+spot "$ORX" "$ORY" "$ORZ"
+ore_main_spot_after=$SPOT
+aura "$ORX" "$ORY" "$ORZ" 30
+ore_area_after=$AREA
+ore_count_after=$COUNT
+# The oracle: the carried c:ores tag files in the package tree. The
+# spawned block must be the FIRST member of exactly its family's tag
+# file (upstream places the first usable holder), and the family's
+# weight (ModRecipes.java's table, stated here) prices the drain:
+# (20000 - 2*weight) * 2.
+ORE_TAG_FILE=""
+ORE_DRAIN=0
+for candidate in "$PORT"/data/c/tags/block/ores/*.json; do
+    case "$(basename "$candidate")" in
+        coal.json) ORE_FAMILY_WEIGHT=5000 ;;
+        iron.json) ORE_FAMILY_WEIGHT=3000 ;;
+        copper.json) ORE_FAMILY_WEIGHT=2000 ;;
+        gold.json) ORE_FAMILY_WEIGHT=500 ;;
+        lapis.json) ORE_FAMILY_WEIGHT=250 ;;
+        redstone.json) ORE_FAMILY_WEIGHT=200 ;;
+        diamond.json) ORE_FAMILY_WEIGHT=50 ;;
+        emerald.json) ORE_FAMILY_WEIGHT=30 ;;
+        *) ORE_FAMILY_WEIGHT=0 ;;
+    esac
+    ORE_FIRST=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["values"][0])' "$candidate" 2>/dev/null || true)
+    if [ "$ORE_FIRST" = "$ore_spawned_block" ]; then
+        ORE_TAG_FILE=$candidate
+        break
+    fi
+done
+if [ "$SELFTEST" = effect-ore ]; then
+    expect "the converted block (selftest: must fail)" "$ore_spawned_block" "minecraft:stone"
+else
+    [ -n "$ORE_TAG_FILE" ] \
+        || fail "the spawned block '${ore_spawned_block:-unfound}' is the first member of no carried c:ores tag file under $PORT/data/c/tags/block/ores (the harness oracle)"
+    ORE_DRAIN=$(( (20000 - 2 * ORE_FAMILY_WEIGHT) * 2 ))
+    echo "  spawned $ore_spawned_block is the first member of $(basename "$ORE_TAG_FILE") (weight $ORE_FAMILY_WEIGHT, oracle: the carried tag files); drain $ORE_DRAIN"
+    expect "the ore control block at spot 0 after the conversion" "$ore_control_block" "minecraft:stone"
+    expect "the ore main spot after the conversion" "$ore_main_spot_after" $((ORE_MAIN_SPOT - ORE_DRAIN))
+    expect "the radius-30 area after the conversion" "$ore_area_after" $((ORE_AREA30_AFTER_BASE - ORE_DRAIN))
+    expect "the radius-30 spot count after the conversion" "$ore_count_after" 3
+fi
+# Stability: with the ore in place no later boundary can convert again
+# (no stone remains within the scatter), so the spot keeps exactly the
+# one family's drain.
+ctl wait 45 >/dev/null
+spot "$ORX" "$ORY" "$ORZ"
+expect "the ore main spot after the conversion and a further boundary" "$SPOT" $((ORE_MAIN_SPOT - ORE_DRAIN))
+echo "  spawned ${ore_spawned_block:-unfound} (first member of its carried c:ores tag, oracle above), main spot $ORE_MAIN_SPOT -> $ore_main_spot_after, radius-30 area $ORE_AREA30 -> $ore_area_after, control stone east kept minecraft:stone at spot 0: the stone under the active ore_spawn powder converted within one 40-tick boundary for exactly its family's drain, and stayed stone through the powder-free boundary before it"
+
+echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, all three carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all fifteen carried items read back, all ten carried blocks place and drop themselves with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone, and balance moves exactly spot/50 from a rich spot into the deepest debt in its radius-80 area while conserving the area's aura and leaving a sub-100,000 control spot untouched, and spread moves exactly 72% (432,000) out of a 600,000 spot whose radius-25 area deviates by 1,000,000 into its offset spots within one effect second while conserving the radius-25 area and leaving a 400,000 control below its floor untouched, and breathless gives the cow inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) 300 ticks of naturesaura:breathless at amplifier 0 every 100 ticks while the cow 100 blocks east at spot 0 carries none, and explosion destroys the floor cells at and beside a lone -29,000,000 spot's column (radius-85 area -28,000,000 at the gate: chance 0, strength 5, dist 100) within one 40-tick boundary while the patch 200 blocks east at spot 0 stays dirt, and anger sets the wolf inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) on the player — its parsed angry_at is exactly the pin's player reference UUID — while the wolf 100 blocks east at spot 0 carries none, and replenishing drains the ancient leaves on a -2,500,000 Overworld spot passively by exactly 500 aura into the spot within one effect second (radius-25 area 100,000 after the drain, held there by twenty sub-balance partner spots against spread) while the leaves 100 blocks east at spot 0 keep their full 2,000-aura container, and cache recharge stores exactly 6,400 aura (ceil(1600000/250/1)) into the player's aura cache within one effect second at a lone 600,000 spot whose radius-20 area is 1,600,000 while the player stands inside the box inflated by 15, draining the same from the spot, and gains the cache nothing while the player stands 100 blocks east at spot 0, and a plant_boost powder of count 30 placed over a sapling on a 600,000 spot (radius-30 area 1,600,000) keeps that sapling a sapling and its spot at exactly 600,000 through charged passes while the equal sapling 100 blocks east grows and drains multiples of 3,500 (retrieval by hitting the inhibitor is blocked at this pin: no local-player attack targeting for general entities, asserted by the swing changing nothing), and an aged egg (Age 3000, half its lifespan) under an active animal powder hatches into a baby chicken — first parsed Age in the just-hatched band under its exact -24,000 spawn age, baby:true — for exactly 2,000 aura drained from the fullest spot in radius 35 (spot 600,000 -> 598,000) with the egg count falling by exactly one, while the same egg stayed unhatched through a powder-free 200-tick boundary and its control twin 100 blocks east kept its count at spot 0, and ore spawn turns the stone in a tuned spot's cell (radius-30 area 2,200,000, count 3) under an active ore_spawn powder into the first member of a weighted c:ores tag family within one 40-tick boundary — parsed block id asserted against the carried tag files as the oracle, the main spot falling by exactly that family's (20000 - 2*weight) * 2 drain — while the same stone through a powder-free boundary and the stone 100 blocks east at spot 0 both stay minecraft:stone"
