@@ -49,7 +49,11 @@
 //! an active ore_spawn powder into a weighted first member of the game's merged
 //! `c:ores` block tags, draining `(20000 - 2*weight) * 2` from the fullest spot in
 //! radius 30 of the ore — in the Nether the same pass requires netherrack
-//! and reads the `NETHER_ORES` families; every 200 ticks the
+//! and reads the `NETHER_ORES` families; every 40 ticks in the Nether, at a
+//! positive spot whose radius-30 area reaches 1,500,000, the nether-grass
+//! growth effect turns an open-topped netherracks-tag block into the mod's
+//! nether grass for exactly 500 aura from the fullest spot in radius 25,
+//! unless an active nether_grass powder inhibits that cell; every 200 ticks the
 //! balance effect moves a fiftieth of any spot of at least 100,000 aura into the deepest indebted
 //! spot in its radius, in every dimension, conserving the area's aura; and
 //! the spread effect moves 72% of any spot of at least 500,000 whose
@@ -70,16 +74,16 @@ use std::sync::{Mutex, OnceLock};
 use mod_api::{
     self, ActiveEffect, ApplyEffectTickEvent, AttachmentCodec, AttachmentError, AttachmentType,
     AttackEntityEvent, BlockClick, BlockEntityEvent, BlockEntityPart, BlockEntityTickEvent,
-    BlockEntityTicksEvent, BlockGrowFeatureEvent, BlockKey, BlockPart, BlockUpdateFlags, Command,
-    CommandArgumentValue, CommandSource, Component, ComponentTypesEvent, Compound, EffectKey,
-    EntityPart, EntityPartState, ExplosionInteraction, ExplosionSettings, Flow,
+    BlockEntityTicksEvent, BlockFace, BlockGrowFeatureEvent, BlockKey, BlockPart, BlockUpdateFlags,
+    Command, CommandArgumentValue, CommandSource, Component, ComponentTypesEvent, Compound,
+    EffectKey, EntityPart, EntityPartState, ExplosionInteraction, ExplosionSettings, Flow,
     GeneralEntityCategory, GeneralEntityTickEvent, GeneralSavePolicy, Heightmap, Hooks, Host,
     HostSide, HostTransaction, Identifier, InteractionResult, ItemKey, ItemPart, ItemPlace,
     ItemResource, ItemStack, LevelDimension, LevelRandomHost, LevelRef, LevelSide,
     ModBlockEntityView, ModContainer, RegisterCommandsEvent, Registrar, RegistrationContext,
     RunModCommandEvent, ServerHost, ServerTickEvent, ServerTickPhase,
-    ShouldApplyEffectTickThisTickEvent, SpawnReason, Tag, Text, UseItemOnEvent, UseOnEvent,
-    UseWithoutItemEvent,
+    ShouldApplyEffectTickThisTickEvent, SpawnReason, SupportType, Tag, Text, UseItemOnEvent,
+    UseOnEvent, UseWithoutItemEvent,
 };
 use runtime::{
     ALTAR_CHECK_TICKS, ALTAR_MAX_AURA, ALTAR_RADIUS, ALTAR_RECIPES, ANCIENT_LEAVES_AURA,
@@ -87,20 +91,23 @@ use runtime::{
     BLOOM_GENERATED_AURA, BREATHLESS_DURATION, BREATHLESS_RADIUS, CACHE_RECHARGE_RADIUS, ChunkAura,
     DEFAULT_AURA, EXPLOSION_RADIUS, FLOWER_GENERATOR_TICKS, FlowerConsumed, GENERATE_RADIUS,
     GRASS_DIE_RADIUS, LEAVES_TAG, LEVEL_ADMINS, LOGS_TAG, MOSS_GENERATOR_AURA,
-    MOSS_GENERATOR_TICKS, NETHER_DECAY_RADIUS, NYLIUM_TAG, OAK_GENERATOR_AURA,
-    ORE_SPAWN_DRAIN_RADIUS, ORE_SPAWN_RADIUS, OakQueue, PLANT_BOOST_COST, PLANT_BOOST_DRAIN_RADIUS,
-    PLANT_BOOST_RADIUS, POWDER_EFFECTS, PowderEntry, PowderStore, REPLENISH_RADIUS,
-    SMALL_FLOWERS_TAG, SPREAD_AREA_RADIUS, SPREAD_MAX_INSTALLMENTS, SPREAD_TARGET_RADIUS,
-    altar_complete, altar_parts, altar_recipe, anger, anger_target_player, animal, animal_due,
-    balance_amount, balance_due, balance_radius, balance_search_radius, breathless, breathless_due,
-    breathless_should_tick, cache_pick, cache_recharge, cache_store, can_generate, explosion,
-    explosion_due, explosion_target, flower_diminished, flower_targets, grass_die,
-    grass_die_replacement, grass_die_targets, hatch_ready, is_neutral_mob, is_sapling_block,
-    may_inspect, moss_targets, nether_decay, nether_decay_replacement, nether_decay_targets,
-    oak_generator_search, oak_replacement, ore_branch, ore_drain, ore_pick, ore_roll, ore_spawn,
-    ore_spawn_due, ore_targets, plant_boost, plant_boost_exempt, plant_boost_targets, pos_as_long,
-    pos_of_long, recipe_at, replenish_pick, spread_choice, spread_fizzles, spread_gate,
-    spread_installment, spread_offsets, spread_origin_for, transfer_is_complete,
+    MOSS_GENERATOR_TICKS, NETHER_DECAY_RADIUS, NETHER_GRASS_GROW_COST,
+    NETHER_GRASS_GROW_DRAIN_RADIUS, NETHER_GRASS_GROW_RADIUS, NETHER_RACKS_TAG, NYLIUM_TAG,
+    OAK_GENERATOR_AURA, ORE_SPAWN_DRAIN_RADIUS, ORE_SPAWN_RADIUS, OakQueue, PLANT_BOOST_COST,
+    PLANT_BOOST_DRAIN_RADIUS, PLANT_BOOST_RADIUS, POWDER_EFFECTS, PowderEntry, PowderStore,
+    REPLENISH_RADIUS, SMALL_FLOWERS_TAG, SPREAD_AREA_RADIUS, SPREAD_MAX_INSTALLMENTS,
+    SPREAD_TARGET_RADIUS, altar_complete, altar_parts, altar_recipe, anger, anger_target_player,
+    animal, animal_due, balance_amount, balance_due, balance_radius, balance_search_radius,
+    breathless, breathless_due, breathless_should_tick, cache_pick, cache_recharge, cache_store,
+    can_generate, explosion, explosion_due, explosion_target, flower_diminished, flower_targets,
+    grass_die, grass_die_replacement, grass_die_targets, hatch_ready, is_neutral_mob,
+    is_sapling_block, may_inspect, moss_targets, nether_decay, nether_decay_replacement,
+    nether_decay_targets, nether_grass_grow, nether_grass_grow_converts, nether_grass_grow_due,
+    nether_grass_grow_targets, oak_generator_search, oak_replacement, ore_branch, ore_drain,
+    ore_pick, ore_roll, ore_spawn, ore_spawn_due, ore_targets, plant_boost, plant_boost_exempt,
+    plant_boost_targets, pos_as_long, pos_of_long, recipe_at, replenish_pick, spread_choice,
+    spread_fizzles, spread_gate, spread_installment, spread_offsets, spread_origin_for,
+    transfer_is_complete,
 };
 
 /// The aura bloom (`BlockAuraBloom("aura_bloom", …)`).
@@ -1336,6 +1343,12 @@ fn effects_second(
                         if ore_due_now && (in_overworld || in_nether) {
                             ore_spawn_at(host, level, pos, amount, tick, in_nether);
                         }
+                        // `NetherGrassEffect.appliesHere`: nether only;
+                        // registered eleventh, after ore spawn. Its gate
+                        // is the same 40-tick due shape on this driver.
+                        if in_nether && nether_grass_grow_due(tick) {
+                            nether_grass_grow_at(host, level, pos, amount, tick);
+                        }
                         if in_nether {
                             nether_decay_at(host, level, pos, amount);
                         }
@@ -1928,6 +1941,74 @@ fn ore_spawn_at(
         let spot = highest_spot(host, target, ORE_SPAWN_DRAIN_RADIUS).unwrap_or(pos);
         drain_at(host, spot, ore_drain(weight));
         break;
+    }
+}
+
+/// One spot's nether-grass growth pass (`NetherGrassEffect.update`), due
+/// every 40 ticks in the Nether. The threshold, attempt count, scatter and
+/// conversion rule live in [`runtime`]; this function scans each target's
+/// column `y - 5 ..= y + 5` as upstream does, skips a goal an active
+/// nether_grass powder inhibits (the inhibiting polarity, per goal, no
+/// spot-level gate) or whose cell above is face-sturdy down through the
+/// pin's `LevelRef::block_face_sturdy` read, converts the first
+/// netherracks-tag block found in the column to the mod's nether grass,
+/// and drains exactly [`NETHER_GRASS_GROW_COST`] from the fullest spot in
+/// radius [`NETHER_GRASS_GROW_DRAIN_RADIUS`] of it. Deviations, recorded:
+/// the deterministic scatter (runtime), an unknown sturdy answer is inert
+/// rather than a conversion (runtime), and the `PLANT_BOOST` particles
+/// packet is not fired (the moss/flower/oak particle precedent).
+fn nether_grass_grow_at(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: [i32; 3],
+    amount: i32,
+    tick: i64,
+) {
+    let (sum, count) = area_spots(host, pos, NETHER_GRASS_GROW_RADIUS);
+    let area = DEFAULT_AURA.saturating_add(sum);
+    let Some(params) = nether_grass_grow(amount, area, count as i32) else {
+        return;
+    };
+    let Some(state) = host.block_state_id("naturesaura:nether_grass") else {
+        return;
+    };
+    let limit = i64::from(params.dist) * i64::from(params.dist);
+    for target in nether_grass_grow_targets(pos, &params, tick) {
+        for y_off in -5..=5 {
+            let goal = [target[0], target[1] + y_off, target[2]];
+            let dx = i64::from(goal[0] - pos[0]);
+            let dy = i64::from(goal[1] - pos[1]);
+            let dz = i64::from(goal[2] - pos[2]);
+            if dx * dx + dy * dy + dz * dz > limit {
+                continue;
+            }
+            if powder_active_at(host, "naturesaura:nether_grass", goal) {
+                continue;
+            }
+            let above = [goal[0], goal[1] + 1, goal[2]];
+            let sturdy = level.block_face_sturdy(host, above, BlockFace::Down, SupportType::Full);
+            let Some(block_key) = level.block(host, goal) else {
+                continue;
+            };
+            let in_tag = host.block_in_tag(block_key, NETHER_RACKS_TAG);
+            if !nether_grass_grow_converts(in_tag, sturdy) {
+                continue;
+            }
+            if level
+                .set_block(
+                    host,
+                    goal,
+                    state,
+                    BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS,
+                )
+                .is_err()
+            {
+                continue;
+            }
+            let spot = highest_spot(host, goal, NETHER_GRASS_GROW_DRAIN_RADIUS).unwrap_or(pos);
+            drain_at(host, spot, NETHER_GRASS_GROW_COST);
+            break;
+        }
     }
 }
 

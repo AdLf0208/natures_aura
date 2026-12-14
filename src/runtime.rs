@@ -1221,6 +1221,141 @@ pub fn ore_targets(pos: [i32; 3], params: &OreSpawn, tick: i64) -> Vec<[i32; 3]>
 }
 
 // ---------------------------------------------------------------------------
+// Drain-spot passive effect: nether-grass growth (`NetherGrassEffect`)
+// ---------------------------------------------------------------------------
+
+/// The radius the nether-grass growth effect measures the area over
+/// (`getAuraAndSpotAmountInArea(level, pos, 30)`).
+pub const NETHER_GRASS_GROW_RADIUS: i32 = 30;
+
+/// The least signed radius-30 area aura the effect fires at
+/// (`aura < 1500000` returns — allow-on-equal).
+pub const NETHER_GRASS_GROW_MIN_AREA: i32 = 1_500_000;
+
+/// How often the effect fires (`level.getGameTime() % 40 != 0` returns).
+/// The port's effects driver is a running-tick counter, so the period is
+/// the same 40 ticks at an arbitrary phase (ore-spawn precedent).
+pub const NETHER_GRASS_GROW_TICKS: i64 = 40;
+
+/// The cap on the attempt count (`min(20, ceil(aura / 100000 / count))`).
+pub const NETHER_GRASS_GROW_MAX_AMOUNT: i32 = 20;
+
+/// The cap on the scatter reach (`clamp(aura / 100000, 5, 35)`).
+pub const NETHER_GRASS_GROW_MAX_DIST: i32 = 35;
+
+/// The radius the conversion drain searches for its spot
+/// (`getHighestSpot(level, goalPos, 25, pos)`).
+pub const NETHER_GRASS_GROW_DRAIN_RADIUS: i32 = 25;
+
+/// What one conversion drains from the fullest spot in radius 25
+/// (`drainAura(closestSpot, 500)`).
+pub const NETHER_GRASS_GROW_COST: i32 = 500;
+
+/// The common block tag the growth branch converts (`Tags.Blocks.NETHERRACKS`,
+/// the NeoForge common tag `c:netherracks`; the port carries that tag file
+/// with the vanilla `minecraft:netherrack` member, as the ore-spawn slice
+/// carries `c:ores/*`, because the prepared 26.3 root ships no `c:` tags).
+pub const NETHER_RACKS_TAG: &str = "c:netherracks";
+
+/// What one nether-grass growth pass derives from a spot
+/// (`NetherGrassEffect.calcValues`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NetherGrassGrow {
+    /// The ceiling of the per-pass attempt count (`amount`, capped at 20).
+    pub amount: i32,
+    /// The scatter radius, clamped to 5..=35 (`dist`).
+    pub dist: i32,
+}
+
+/// Whether a rich spot's nether-grass growth effect fires, and with what reach.
+///
+/// Upstream fires only at a *strictly positive* spot whose signed
+/// radius-30 area aura reaches 1,500,000 (`aura < 1500000` returns).
+/// `amount = min(20, ceil(|aura| / 100000 / spotCount))` (the float ceil
+/// becomes exact integer ceil-division in i64, the ore-spawn precedent),
+/// refused at `<= 1`; `dist = clamp(|aura| / 100000, 5, 35)` (Java integer
+/// division). A spot count of 0 cannot occur for a spot that exists; the
+/// guard keeps the division total.
+#[must_use]
+pub fn nether_grass_grow(spot: i32, area_aura: i32, spot_count: i32) -> Option<NetherGrassGrow> {
+    if spot <= 0 || spot_count <= 0 || area_aura < NETHER_GRASS_GROW_MIN_AREA {
+        return None;
+    }
+    let magnitude = i64::from(area_aura.unsigned_abs());
+    let denominator = 100_000_i64 * i64::from(spot_count);
+    let amount =
+        ((magnitude + denominator - 1) / denominator).min(i64::from(NETHER_GRASS_GROW_MAX_AMOUNT));
+    if amount <= 1 {
+        return None;
+    }
+    let dist = (magnitude / 100_000).clamp(5, i64::from(NETHER_GRASS_GROW_MAX_DIST));
+    Some(NetherGrassGrow {
+        amount: amount as i32,
+        dist: dist as i32,
+    })
+}
+
+/// Whether the nether-grass growth pass is due on this tick
+/// (`gameTime % 40 == 0`).
+#[must_use]
+pub fn nether_grass_grow_due(tick: i64) -> bool {
+    tick % NETHER_GRASS_GROW_TICKS == 0
+}
+
+/// How many targets one pass tries. Upstream's inclusive loop starts at
+/// `amount / 2 + random(amount / 2)` down to 0, so between `amount / 2 + 1`
+/// and `amount` attempts; the port takes the minimum, deterministically.
+#[must_use]
+pub fn nether_grass_grow_attempts(params: &NetherGrassGrow) -> i32 {
+    params.amount / 2 + 1
+}
+
+/// Whether a block converts to nether grass (`NetherGrassEffect.update`
+/// `:76-82`): it is in the netherracks tag, and the cell above it is not
+/// face-sturdy down. Both answers are the glue's reads (the merged tag and
+/// the pin's face-support query); an unknown answer on either side is
+/// inert, never a conversion — the leaves-tag `None` precedent, and for
+/// the sturdy read the loader's settled cells the query answers `Some`.
+#[must_use]
+pub fn nether_grass_grow_converts(
+    in_netherracks_tag: Option<bool>,
+    above_sturdy: Option<bool>,
+) -> bool {
+    in_netherracks_tag == Some(true) && above_sturdy == Some(false)
+}
+
+/// Where one nether-grass growth pass looks: the spot itself first, then
+/// `attempts - 1` positions scattered within `dist` (halved on Y, the
+/// ore-spawn shape; upstream scatters by a full gaussian on every axis,
+/// which can miss the driving spot entirely). Seeded by spot and tick so
+/// passes differ and runs reproduce. The glue scans each target's column
+/// `y - 5 ..= y + 5` as upstream does (`:71-73`).
+#[must_use]
+pub fn nether_grass_grow_targets(
+    pos: [i32; 3],
+    params: &NetherGrassGrow,
+    tick: i64,
+) -> Vec<[i32; 3]> {
+    let attempts = nether_grass_grow_attempts(params).max(1);
+    let mut targets = Vec::with_capacity(attempts as usize);
+    targets.push(pos);
+    let mut seed = (pos[0] as u64 & 0xffff_ffff)
+        ^ ((pos[1] as u64 & 0xffff) << 32)
+        ^ ((pos[2] as u64 & 0xffff) << 48)
+        ^ (tick as u64).wrapping_mul(0x2545_f491_4f6c_dd1d)
+        ^ 0x9e37_79b9_7f4a_7c15
+        ^ 0xa24b_a303_9b2c_7d19;
+    let (span, yspan) = (params.dist.max(1), (params.dist / 2).max(1));
+    for _ in 1..attempts {
+        let x = pos[0] + (next_offset(&mut seed) % (2 * span as u64 + 1)) as i32 - span;
+        let y = pos[1] + (next_offset(&mut seed) % (2 * yspan as u64 + 1)) as i32 - yspan;
+        let z = pos[2] + (next_offset(&mut seed) % (2 * span as u64 + 1)) as i32 - span;
+        targets.push([x, y, z]);
+    }
+    targets
+}
+
+// ---------------------------------------------------------------------------
 // Drain-spot passive effect: nether decay (`NetherDecayEffect`)
 // ---------------------------------------------------------------------------
 
@@ -4464,5 +4599,112 @@ mod tests {
         assert_ne!(ore_targets(pos, &params, 40), ore_targets(pos, &params, 80));
         let one = OreSpawn { amount: 1, dist: 5 };
         assert_eq!(ore_targets(pos, &one, 40), vec![pos]);
+    }
+
+    #[test]
+    fn nether_grass_grow_fires_only_at_a_rich_positive_spot() {
+        // `NetherGrassEffect.calcValues` (:30-42): strictly positive spot,
+        // radius-30 area at least 1,500,000 (allow-on-equal, unlike ore
+        // spawn's strict gate), amount = min(20, ceil(|aura| / 100000 /
+        // spotCount)) refused at <= 1, dist = clamp(|aura| / 100000, 5, 35).
+        // The 600,000 tune: area 1,600,000, count 1 -> amount 16, dist 16.
+        assert_eq!(
+            nether_grass_grow(600_000, 1_600_000, 1),
+            Some(NetherGrassGrow {
+                amount: 16,
+                dist: 16
+            })
+        );
+        // Exactly at the floor fires (aura < 1500000 refuses, :35-36).
+        assert_eq!(
+            nether_grass_grow(500_000, 1_500_000, 1),
+            Some(NetherGrassGrow {
+                amount: 15,
+                dist: 15
+            })
+        );
+        assert_eq!(nether_grass_grow(0, 1_600_000, 1), None);
+        assert_eq!(nether_grass_grow(-600_000, 1_600_000, 1), None);
+        assert_eq!(nether_grass_grow(600_000, 1_499_999, 1), None);
+        // The spot count dilutes the amount to the <= 1 refusal (:37-39).
+        assert_eq!(nether_grass_grow(600_000, 1_600_000, 16), None);
+        assert_eq!(nether_grass_grow(600_000, 1_600_000, 0), None);
+        // Caps: amount clamps at 20, dist at 35, however rich the area.
+        assert_eq!(
+            nether_grass_grow(9_000_000, 10_000_000, 1),
+            Some(NetherGrassGrow {
+                amount: 20,
+                dist: 35
+            })
+        );
+        assert_eq!(NETHER_GRASS_GROW_RADIUS, 30);
+        assert_eq!(NETHER_GRASS_GROW_MIN_AREA, 1_500_000);
+        assert_eq!(NETHER_GRASS_GROW_MAX_AMOUNT, 20);
+        assert_eq!(NETHER_GRASS_GROW_MAX_DIST, 35);
+        assert_eq!(NETHER_GRASS_GROW_DRAIN_RADIUS, 25);
+        assert_eq!(NETHER_GRASS_GROW_COST, 500);
+        assert_eq!(NETHER_RACKS_TAG, "c:netherracks");
+    }
+
+    #[test]
+    fn nether_grass_grow_is_due_every_40_ticks_with_the_inclusive_attempts() {
+        // `update` (:62-63): gameTime % 40 gate. The attempt loop (:66) is
+        // inclusive down to 0, so between amount/2 + 1 and amount tries;
+        // the port takes the minimum, deterministically.
+        assert!(nether_grass_grow_due(40));
+        assert!(nether_grass_grow_due(80));
+        assert!(!nether_grass_grow_due(20));
+        assert!(!nether_grass_grow_due(39));
+        assert!(!nether_grass_grow_due(41));
+        assert_eq!(NETHER_GRASS_GROW_TICKS, 40);
+        let params = NetherGrassGrow {
+            amount: 16,
+            dist: 16,
+        };
+        assert_eq!(nether_grass_grow_attempts(&params), 9);
+        let params = NetherGrassGrow {
+            amount: 15,
+            dist: 15,
+        };
+        assert_eq!(nether_grass_grow_attempts(&params), 8);
+    }
+
+    #[test]
+    fn nether_grass_grow_converts_only_open_topped_netherracks() {
+        // `update` (:76-82): the cell above must NOT be face-sturdy-down,
+        // and the block itself must be in the netherracks tag. An unknown
+        // sturdy answer (unloaded above cell) or an unknown tag answer is
+        // inert, never a conversion.
+        assert!(nether_grass_grow_converts(Some(true), Some(false)));
+        assert!(!nether_grass_grow_converts(Some(true), Some(true)));
+        assert!(!nether_grass_grow_converts(Some(false), Some(false)));
+        assert!(!nether_grass_grow_converts(None, Some(false)));
+        assert!(!nether_grass_grow_converts(Some(true), None));
+        assert!(!nether_grass_grow_converts(None, None));
+    }
+
+    #[test]
+    fn nether_grass_grow_targets_start_at_the_spot_and_stay_within_dist() {
+        // The ore-spawn precedent: the spot itself is the first target
+        // (upstream's gaussian scatter (:67-69) can miss it), the rest
+        // scatter within dist on x/z and dist/2 on y, seeded by spot and
+        // tick so passes differ. Exactly the minimum attempt count.
+        let params = NetherGrassGrow {
+            amount: 16,
+            dist: 16,
+        };
+        let pos = [-2600, 120, 40];
+        let targets = nether_grass_grow_targets(pos, &params, 40);
+        assert_eq!(targets.len(), 9);
+        assert_eq!(targets[0], pos);
+        for target in &targets {
+            assert!((target[0] - pos[0]).abs() <= 16, "{target:?}");
+            assert!((target[1] - pos[1]).abs() <= 8, "{target:?}");
+            assert!((target[2] - pos[2]).abs() <= 16, "{target:?}");
+        }
+        assert_ne!(
+            nether_grass_grow_targets(pos, &params, 40),
+            nether_grass_grow_targets(pos, &params, 80)
+        );
     }
 }

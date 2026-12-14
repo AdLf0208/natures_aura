@@ -373,6 +373,11 @@ CONVENTION_TAGS = {
     "data/c/tags/block/ores/nether/emerald.json": {"values": ["minecraft:emerald_ore"]},
     "data/c/tags/block/ores/nether/copper.json": {"values": ["minecraft:copper_ore"]},
     "data/c/tags/block/ores/quartz.json": {"values": ["minecraft:nether_quartz_ore"]},
+    # The nether-grass growth effect converts `Tags.Blocks.NETHERRACKS`
+    # blocks; that NeoForge common tag is `c:netherracks`, whose only
+    # vanilla member is `minecraft:netherrack`. Same shape as the ore tags
+    # above: the prepared root ships no `c:` tags, so it is written here.
+    "data/c/tags/block/netherracks.json": {"values": ["minecraft:netherrack"]},
 }
 
 def ingredient(value):
