@@ -45,6 +45,7 @@ BLOCKS = [
     "oak_generator",
     "generator_limit_remover",
     "ancient_leaves",
+    "nether_grass",
 ]
 ITEMS = ["infused_iron", "tainted_gold", "gold_fiber", "aura_cache", "effect_powder"]
 
@@ -63,6 +64,9 @@ CARRIED = [
     # The oak generator's cube_bottom_top model does the same.
     f"assets/{MOD}/textures/block/oak_generator_bottom.png",
     f"assets/{MOD}/textures/block/oak_generator_top.png",
+    # The nether grass cube_bottom_top model does the same (its bottom is
+    # vanilla netherrack, its side is the looped texture below).
+    f"assets/{MOD}/textures/block/nether_grass_top.png",
     *(f"assets/{MOD}/textures/item/{name}.png" for name in ITEMS),
     # The breathless effect's icon (`PotionBreathless`'s sprite, 18x18).
     f"assets/{MOD}/textures/mob_effect/breathless.png",
@@ -124,6 +128,16 @@ def item_definition(name: str) -> dict:
 #    Its loot table drops itself only to silk touch, as decayed leaves'.
 #    Upstream's empty-container random tick to decayed leaves and its client
 #    colour/particles are not ported (recorded in `notes.md`).
+#  - `nether_grass` is `BlockNetherGrass extends BlockImpl`:
+#    `Properties.ofFullCopy(Blocks.NETHERRACK).randomTicks()`, a single-state
+#    cube (`cube_bottom_top`: netherrack bottom, its own side/top). The
+#    `minecraft:netherrack` template is single-state, so the jar's `""`
+#    variant binds, and its numbers (hardness/resistance 0.4, netherrack
+#    sounds, requires the pickaxe the jar's tag lists) are the copy's. It is
+#    the source of grass death's last arm (`-> netherrack`). Its random tick
+#    (covered nether grass decays to netherrack), bonemeal spread and the
+#    separate nether-grass growth effect are not ported (recorded in
+#    `notes.md`, the decayed-leaves random-tick precedent).
 #  - `decayed_leaves` is `BlockDecayedLeaves`: `Properties.of().strength(0.2F)
 #    .sound(SoundType.GRASS).noOcclusion().randomTicks()`, a plain `BlockImpl` with
 #    one state (the jar's blockstate is a single `""` variant). It is the outcome
@@ -233,6 +247,15 @@ BLOCK_DECLARATIONS = {
             "requires_tool": False,
         },
     },
+    "nether_grass": {
+        "template": "minecraft:netherrack",
+        "properties": {
+            "hardness": 0.4,
+            "explosion_resistance": 0.4,
+            "sounds": "minecraft:netherrack",
+            "requires_tool": True,
+        },
+    },
 }
 
 # The plain materials (`ModItems`: `new ItemBase("infused_iron")` …), plus
@@ -275,8 +298,12 @@ MINEABLE_PICKAXE = {
         f"{MOD}:infused_stone",
         f"{MOD}:moss_generator",
         f"{MOD}:generator_limit_remover",
+        f"{MOD}:nether_grass",
     ]
 }
+# The jar's dirt tag (`nether_grass` is its only value): the block counts as
+# dirt upstream, so vanilla dirt checks see it the same way here.
+DIRT_TAG = {"values": [f"{MOD}:nether_grass"]}
 SMALL_FLOWERS = {"values": [f"{MOD}:aura_bloom"]}
 LEAVES_TAG = {"values": [f"{MOD}:decayed_leaves", f"{MOD}:ancient_leaves"]}
 # The jar's axe tag (`IAxeBreakable` blocks), filtered to the carried blocks:
@@ -375,13 +402,28 @@ def upgrade_recipe(recipe: dict) -> dict:
 
 
 def upgrade_loot(loot: dict) -> dict:
-    """The carry pipeline's loot upgrade: one `condition` object per pool."""
-    for pool in loot.get("pools", []):
-        conditions = pool.pop("conditions", None)
-        if conditions:
-            condition = dict(conditions[0])
-            condition["type"] = f"minecraft:{condition.pop('condition').split(':')[-1]}"
-            pool["condition"] = condition
+    """The carry pipeline's loot upgrade: one `condition` object per pool.
+
+    26.3 spells every `conditions` list singular, at pool level and at entry
+    level alike (the `nether_grass` alternatives child carries its silk-touch
+    match there), so the conversion walks the whole table. A list with more
+    than one condition keeps its first — every carried table here has at
+    most one, and a 26.3 `condition` object cannot spell an AND list.
+    """
+    def walk(node):
+        if isinstance(node, dict):
+            conditions = node.pop("conditions", None)
+            if conditions:
+                condition = dict(conditions[0])
+                condition["type"] = f"minecraft:{condition.pop('condition').split(':')[-1]}"
+                node["condition"] = condition
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(loot)
     return loot
 
 
@@ -425,6 +467,7 @@ def main() -> None:
     write("data/minecraft/tags/block/mineable/axe.json", MINEABLE_AXE)
     write("data/minecraft/tags/block/small_flowers.json", SMALL_FLOWERS)
     write("data/minecraft/tags/block/leaves.json", LEAVES_TAG)
+    write("data/minecraft/tags/block/dirt.json", DIRT_TAG)
     for relative, data in CONVENTION_TAGS.items():
         write(relative, data)
 

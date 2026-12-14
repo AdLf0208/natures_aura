@@ -655,10 +655,17 @@ pub const LEAVES_TAG: &str = "minecraft:leaves";
 /// loaded yet) leaves the leaf branch inert while grass still changes. Our
 /// content puts decayed leaves in that tag, but upstream targets
 /// `LeavesBlock` instances and decayed leaves are not one, so they are never
-/// re-targeted. The bush and nether-grass branches remain gaps in `notes.md`.
+/// re-targeted. Our own `nether_grass` is matched by id, as upstream's
+/// `block == ModBlocks.NETHER_GRASS` arm is: `BlockNetherGrass` extends
+/// `BlockImpl`, so it is no `LeavesBlock` upstream even if a datapack put it
+/// in the tag, and it answers before the tag test for that reason. The bush
+/// branch remains a gap in `notes.md`.
 pub fn grass_die_replacement(block: &str, in_leaves_tag: Option<bool>) -> Option<&'static str> {
     if block == "naturesaura:decayed_leaves" {
         return None;
+    }
+    if block == "naturesaura:nether_grass" {
+        return Some("minecraft:netherrack");
     }
     if in_leaves_tag == Some(true) {
         return Some("naturesaura:decayed_leaves");
@@ -2709,8 +2716,9 @@ mod tests {
             grass_die_replacement("minecraft:grass_block", None),
             Some("minecraft:coarse_dirt")
         );
-        // The bush -> air and nether-grass -> netherrack branches still need
-        // blocks/behaviour this port does not carry; they remain gaps in notes.md.
+        // The bush -> air branch still needs behaviour this port does not
+        // carry; it remains a gap in notes.md. (The nether-grass arm has its
+        // own test below.)
         assert_eq!(
             grass_die_replacement("naturesaura:aura_bloom", Some(false)),
             None
@@ -2748,6 +2756,26 @@ mod tests {
         assert_eq!(
             grass_die_replacement("minecraft:grass_block", Some(false)),
             Some("minecraft:coarse_dirt")
+        );
+    }
+
+    #[test]
+    fn grass_die_turns_nether_grass_into_netherrack() {
+        // `GrassDieEffect.update`'s last arm (`block == ModBlocks.NETHER_GRASS
+        // -> Blocks.NETHERRACK`): `BlockNetherGrass` extends `BlockImpl`, so
+        // it is neither a `LeavesBlock` nor a `GrassBlock` upstream — the id
+        // arm answers whatever the leaves tag says, tags unloaded included.
+        assert_eq!(
+            grass_die_replacement("naturesaura:nether_grass", Some(false)),
+            Some("minecraft:netherrack")
+        );
+        assert_eq!(
+            grass_die_replacement("naturesaura:nether_grass", Some(true)),
+            Some("minecraft:netherrack")
+        );
+        assert_eq!(
+            grass_die_replacement("naturesaura:nether_grass", None),
+            Some("minecraft:netherrack")
         );
     }
 

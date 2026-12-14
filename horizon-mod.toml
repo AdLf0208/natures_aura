@@ -13,14 +13,15 @@
 # until the maintainer approves publishing (ARCHITECTURE.md §8).
 id = "naturesaura"
 name = "Nature's Aura"
-version = "0.2.23"
+version = "0.2.24"
 description = """A port of Nature's Aura for Horizon: the chunk aura store (1,000,000 at the base plus
 its drain spots), the aura bloom that fills 150,000 aura once when it appears, and the nature's
 altar — its 9x4x9 multiblock, its 500,000-aura container, 300 aura a tick pulled from the area it
 stands in, and its three catalyst-free transmutations. A hand takes a finished output only when it
 can hold the whole stack; `/naturesaura altar` needs an operator or a player within 8 blocks. The
 grass-death drain-spot effect turns grass into coarse dirt and leaves in the installed game's
-minecraft:leaves tag into the mod's decayed leaves once a second where the area's aura is negative.
+minecraft:leaves tag into the mod's decayed leaves once a second where the area's aura is negative,
+and the mod's own nether grass into netherrack at the same threshold.
 The moss generator strips moss from a block in its range-2 cube every 20 ticks and generates
 5,000 aura for it, unless the radius-35 area is already at the 2,000,000 cap and no generator
 limit remover sits below it — then the block still converts but no aura is generated. The flower

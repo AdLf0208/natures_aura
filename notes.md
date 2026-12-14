@@ -5008,3 +5008,248 @@ Skills: superpowers/using-superpowers,writing-plans,test-driven-development,syst
   Re-read `GrassDieEffect.java`'s branch order and `BlockNetherGrass` at
   tag `41.10` before the brief — do not guess the carried block's
   properties from this note.
+
+## Slice — the grass-death nether-grass branch (0.2.24, 2026-12-14)
+
+**Version 0.2.24.** Pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** / mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, for 26.3. This slice carries the
+last arm of `GrassDieEffect.update`: the mod's own `naturesaura:nether_grass`
+becomes `minecraft:netherrack` at a drained spot, with the block carried from
+the jar. It was not published by this job (0.2.23 was just published, PR
+#2107); the orchestrator appends it to the retained open PR for this id
+(publisher resolves it).
+
+### Gate first (evidence: `nethergrass-derivation.log`)
+
+`GrassDieEffect.java` re-read at tag `41.10`
+(`70b93d37037f3559312834f0f42e824431090b64`) before any code: `calcValues`
+is the landed slice-3 shape (negative spot, negative radius-50 area,
+`amount > 1`, dist clamp); `update`'s branch order is Leaves →
+GrassBlock → BushBlock → `block == ModBlocks.NETHER_GRASS →
+Blocks.NETHERRACK.defaultBlockState()`. `BlockNetherGrass` extends
+`BlockImpl` (plain `Block`, so neither a `LeavesBlock` nor a `GrassBlock`
+nor a `BushBlock` upstream — the id arm is reached on its own test), with
+`Properties.ofFullCopy(Blocks.NETHERRACK).randomTicks()`, implementing
+`ICustomBlockState` (single variant, `cube_bottom_top`: netherrack
+bottom, own side/top), `BonemealableBlock` and `IPickaxeBreakable`. Its
+jar files: blockstate, block/item models, side + top textures, a loot
+table (silk touch → itself, else `minecraft:netherrack`), the pickaxe tag
+and the `minecraft:dirt` tag (its only value). Its tree-ritual powder
+recipe is not carried (the tree ritual itself is unported).
+
+Per-part pin verdicts at `11cd443` (fresh greps, derivation log): block
+registration **present** (content declaration on the single-state
+`minecraft:netherrack` template, whose prepared-root facts are hardness
+0.4 / resistance 0.4 / requires-tool — the `ofFullCopy` numbers); the
+replacement read/write **present** (`LevelRef::block`,
+`Host::block_in_tag`, `host.block_state_id`, `level.set_block` — the
+landed `grass_die_at` calls); dimension gating **present**
+(`grass_die_at` already runs overworld-or-nether, `appliesHere`'s pair).
+No part is `blocked(<symbol>)`. Breed stays
+`blocked(no-set-in-love-handle)` and retrieval stays
+`blocked(no-player-attack-targeting-for-general-entities)` — neither
+attempted, as ordered.
+
+One interaction the gate measured before writing the harness: grass-die
+is registered first and nether-decay twelfth, and both sides of this port
+are spot-first deterministic. At the spot cell itself the same effect
+second therefore chains `nether_grass → netherrack → soul_soil` (nether
+decay's target #1 is the spot, and it runs after grass-die in the same
+pass) before any poll can read the intermediate — upstream's gaussian
+scatter makes that same-cell chain a random rarity there. Phase AC
+therefore polls two cells: the off-spot grass-die target (#2 of the
+deterministic scatter, not a nether-decay target), which reads the
+artefact's exact outcome `minecraft:netherrack` and stands there, and
+the spot cell, whose chain to terminal soul sand is the
+conversion-started evidence (nether decay alone never converts
+`nether_grass`: its replacement rule answers `None` for that id).
+
+### Red, then green
+
+Red (tests only, `nethergrass-red.log`, forwarded slot exit 101):
+`grass_die_turns_nether_grass_into_netherrack` failed — `None` against
+`Some("minecraft:netherrack")` — with the other 90 green. Green: **91
+passed** (90 before + the nether-grass arm against all three tag answers:
+the id arm upstream is class-exact, so it answers `Some(true)` and `None`
+alike, never decaying into leaves), `nethergrass-lint.log` (one forwarded
+lease: fmt, clippy, test; exit 0).
+
+### The change and its deviations
+
+- `src/runtime.rs`: one id row in `grass_die_replacement`, answered
+  **before** the leaves-tag test (upstream's `instanceof LeavesBlock` is
+  false for `BlockImpl`, so a datapack putting nether grass in
+  `minecraft:leaves` must not decay it — unit-pinned). No glue change:
+  `grass_die_at` already resolves whatever id the rule returns.
+- `tools/assemble_content.py`: `nether_grass` carried from the kept jar
+  (9 new files: blockstate, item definition, block/item models, both
+  textures, declaration, loot table, `minecraft:dirt` tag; the pickaxe
+  tag and creative tab gain it — `nethergrass-carry.log`: only those
+  files differ, every other carried file byte-identical). The loot
+  upgrade now walks entry-level `conditions` too (the jar's alternatives
+  child carries its silk-touch match there, where the old pool-only walk
+  left the 1.21.1 array form — a dead table in 26.3), and
+  `tools/data_shape.py` checks nested conditions the same way (it fails
+  the raw jar form with `EXIT:1`, passes the carry). Declaration on the
+  `minecraft:netherrack` template, hardness/resistance 0.4, netherrack
+  sounds, requires-tool (the `ofFullCopy` copy).
+- Deviations, recorded: the block's random tick (a covered nether grass
+  decays to netherrack — no face-sturdy read or random-tick hook in this
+  slice, the decayed-leaves precedent), its bonemeal spread, and the
+  separate `NetherGrassEffect` growth effect are **not ported**; the
+  grass-die bush branch stays `blocked(no-faithful-bush-target-set)`.
+- E2e phase AC; phases H/I extended to sixteen items and eleven blocks
+  (nether grass placed/read back in H; plain pickaxe → `minecraft:netherrack`,
+  silk touch → itself in I). Version bumped 0.2.23 to 0.2.24 in
+  `horizon-mod.toml` and `Cargo.toml` (verified unused), with the
+  description gaining the nether-grass sentence.
+
+### In-game proof (phase AC, one run with A-AB)
+
+Lone drained spot −2,500,000 at (−1800, 120, 40) in the Nether — 800
+blocks west of phase AB, 1,400 west of phase Q, so no balance, spread or
+explosion radius interacts. The drain command's own reply line parses
+the tune (`drained 2500000, -2500000 left; area=-1500000`, in the log);
+a pre-pass spot read was tried and raced the 20-tick pass (attempt 2,
+below), so the spot/area proof is phase Q's shape: after one pass the
+spot reads −700,000 (= −2,500,000 + spread's 1,800,000 fill) and the
+radius-50 line reads `area=-1500000 ... spots=-2500000 count=7`
+(recipients conserved inside radius 50).
+
+```
+  Aura spot at -1800, 120, 40: 0
+  poll 0: off-spot block naturesaura:nether_grass, spot cell naturesaura:nether_grass, control naturesaura:nether_grass
+  poll 1: off-spot block minecraft:netherrack, spot cell minecraft:soul_soil, control naturesaura:nether_grass
+  Aura spot at -1800, 120, 40: -700000
+  Nature's Aura at -1800, 120, 40 (radius 50): area=-1500000 base=1000000 spots=-2500000 count=7
+  Aura spot at -1700, 120, 40: 0
+  spot 0 (control), drained spot -2500000 -> -700000 after one spread fill, area -1500000: the drained nether grass became netherrack within one effect second (off-spot cell parsed minecraft:netherrack and stable; spot cell chained to terminal soul sand under nether decay), while the undrained nether grass 100 blocks east stayed naturesaura:nether_grass
+```
+
+Poll 1 is the first change (passes every 20 ticks, polls every 5): the
+off-spot cell read `minecraft:netherrack` exactly and stood there
+through a further 45 ticks (it is no nether-decay target); the spot
+cell read `minecraft:soul_soil` in the same second and reached terminal
+soul sand, stable. The control 100 blocks east stayed
+`naturesaura:nether_grass` at spot 0. Phases A-AB stayed green in the
+same run — AB spawned `minecraft:coal_ore` this run (weight 5000, drain
+20,000; the 0.2.23 run drew quartz — the phase oracle asserts the
+first-member + exact-drain rule for whichever family the draw picks).
+SELFTEST/CONTROL rows are in the ladder below. No screenshot claimed:
+the leg is `--offscreen` and asserts parsed readbacks.
+
+Harness attempts kept, values never changed: attempt 1 died in phase W
+on its recorded extra-pass race (area 101000 vs 100500) before AC;
+attempt 2 (identical binary) reached AC and failed my added pre-pass
+spot expect (−700,000 read, −2,500,000 expected — the chat reply lagged
+one full pass, `nethergrass-e2e-default2.log`), which the Q-pattern fix
+above removes; attempt 3 is the passing run
+(`nethergrass-e2e-default3.log`, canonical `e2e-launcher.log`). The
+control leg's first attempt crossed the same post-pass spot window
+(−196,000 against −700,000) under full load after converting
+correctly at poll 1; the unchanged re-run is the canonical control log.
+
+### Ladder (forwarded first per step: `BUILD_LOCAL` unset)
+
+Cargo steps all forwarded and passed first try — including `check` and
+`fits` (`11cd443  made for`, `nethergrass-check-fits-forwarded.log`), so
+no scoped local pair was needed there. The forwarded launcher build
+exited 10 on the remote runner (it lacks ALSA/libudev development files,
+`nethergrass-launcher-forwarded.log`), and the forwarded e2e probe
+exited 1 on the missing `GAME` env there (`nethergrass-e2e-forwarded-probe.log`
+— the orenether precedent), so both ran scoped-local through leased runs
+(`--step build` / `--step e2e`, absolute paths + `--offscreen`). Job
+`nethergrass-na`. Slot status was checked first: no orphan naturesaura
+lease existed (adopted: none).
+
+| Check | Result |
+|---|---|
+| `cargo test --offline` (red) | exit 101, 1 failed: the nether-grass arm did not exist (`nethergrass-red.log`) |
+| `cargo fmt --check` + clippy + test (green) | exit 0, **91 passed** (`nethergrass-lint.log`) |
+| Package twice (`rm -f Cargo.lock && cargo horizon-mod build` x2 in one lease) | `cmp`-identical, exit 0 (`nethergrass-build.log`) |
+| `cargo horizon-mod check naturesaura.hmod` (forwarded) | `naturesaura 0.2.24 (native-mod, format native-1/11cd4438f.../e59da90..., for 26.3)`, 147890 bytes, sha256 `60a56e5a25ccc5d14377e07587fc3bd755507d2bf7692c8005f5affb048965b3`, exit 0 |
+| `cargo horizon-mod fits naturesaura.hmod --build 11cd443` (forwarded) | **`11cd443  made for`**, exit 0 (`nethergrass-check-fits-forwarded.log`) |
+| `verify-sdk-package.py naturesaura` | 1/1, including package matches the tree (`nethergrass-verify-package.log`) |
+| `data_shape.py` on tree and package | 14 recipe/loot files, exit 0 (`nethergrass-data-shape.log`, `nethergrass-data-shape-pkg.log`) |
+| Game build | `Compiling naturesaura (1 of 1)`, tag `native-11cd443-acb51114fe9b` (`nethergrass-launcher-build.log`) |
+| E2e default | phases A-AC, `PASS:` + `EXIT:0` (`nethergrass-e2e-default3.log`, canonical `e2e-launcher.log`) |
+| Can fail | `SELFTEST=effect-nethergrass` -> `FAIL: the drained nether grass (selftest: must fail) is minecraft:netherrack, expected naturesaura:nether_grass` + `EXIT:1` (`nethergrass-e2e-selftest-nethergrass.log`) |
+| Control | `CONTROL=1` -> unmodded game refuses `/naturesaura aura` (`Unknown or incomplete command`) and `naturesaura:aura_bloom` (`Unknown block type`), then phases A-AC pass modded in the same log, `PASS:` + `EXIT:0` (`nethergrass-e2e-control2.log`; attempt 1 crossed AC's post-pass spot window under load, −196,000 read against −700,000 expected, and was re-run unchanged) |
+
+Evidence trap handled (standing, observed again this slice): forwarded
+runs pulled a stale 26-test copy over the canonical `sdk-test.log` —
+restored from the sections of `nethergrass-lint.log` after the last
+forwarded cargo run (`sdk-check-fits.log` from
+`nethergrass-check-fits-forwarded.log`), and `verify-sdk-package.py`
+re-read 91 passed. Canonical e2e logs in `naturesaura-e2e/` were copied
+from the slice's `nethergrass-e2e-*.log` after the last leg.
+
+### Coverage moved by this slice
+
+| Family | In 0.2.24 | Status | Proof |
+|---|---|---|---|
+| grass-die nether-grass branch (`GrassDieEffect.update`'s `block == NETHER_GRASS` arm) | id row in `grass_die_replacement` before the leaves-tag test, threshold/driver/targets shared with the landed grass/leaves branches | **tested** | 1 unit test (all three tag answers); phase AC (off-spot cell `naturesaura:nether_grass → minecraft:netherrack` at poll 1 within one effect second at spot −2,500,000 / area −1,500,000, stable; spot cell chained to terminal soul sand under nether decay; control 100 east stayed `naturesaura:nether_grass` at spot 0); `SELFTEST=effect-nethergrass` inverts the off-spot assertion to `EXIT:1` |
+| carried `nether_grass` block, item, loot table, dirt + pickaxe tags | blockstate/models/textures (side + top), `minecraft:netherrack`-template declaration (0.4/0.4, netherrack sounds, requires-tool), alternatives loot (silk → itself, else netherrack) upgraded at entry level, creative tab | **tested** | phases H (give/place/read back, sixteen items / eleven blocks), I (plain pickaxe drops `minecraft:netherrack`, silk touch drops itself), AC (placed blocks convert) |
+| entry-level loot `conditions` upgrade (`upgrade_loot` walk, `data_shape.py` nested check) | recursive singular-condition conversion over the whole table | **tested (fix)** | raw jar form fails `data_shape.py` with `EXIT:1` (kept in the slice log); the carry passes tree + package |
+| nether grass random tick (covered → netherrack), bonemeal spread, `NetherGrassEffect` growth effect | — | **not ported** | deviations above; the growth effect is the Next slice |
+| grass-die bush branch | — | **blocked(no-faithful-bush-target-set)** | unchanged |
+| animal effect — breed branch | — | **blocked(no-set-in-love-handle)** | unchanged; not attempted |
+| retrieval by hitting the inhibitor | implemented in 0.2.20 | **blocked(no-player-attack-targeting-for-general-entities)** | unchanged; not retried |
+| everything from slices 1-5 and the leaf-tag, moss, flower, oak, plant-boost, nether-decay, balance, spread, breathless, explosion, anger, replenishing, cache-recharge, powder, animal-hatch and ore-spawn (both branches) slices | unchanged code paths (plus the one replacement row) | **tested (unchanged)** | phases A-AB green in the same default run; 91 unit tests green |
+| standing blocks | — | **blocked(no-public-fire-helper)** / **blocked(no-living-heal-effect-read)** / **blocked(no-neutralmob-class-test)** / **blocked(no-carried-naturesaura:aura_trove)** | unchanged; `blocked(no-carried-naturesaura:nether_grass)` is gone with this slice |
+
+### Delivery (0.2.24)
+
+`ports/naturesaura/naturesaura.hmod`: **147,890 B**, SHA-256
+`60a56e5a25ccc5d14377e07587fc3bd755507d2bf7692c8005f5affb048965b3`, 147
+entries, no packed `Cargo.lock`. Changelog for the PR append: the
+grass-death effect now also turns the mod's own nether grass into
+netherrack at a drained spot, carrying the `nether_grass` block (on the
+netherrack template: hardness and resistance 0.4, netherrack sounds,
+pickaxe tag and dirt tag) with its silk-touch loot table (anything else
+drops netherrack); the carry's loot upgrade now also converts
+entry-level conditions, which the nether-grass table needed to load in
+26.3 at all. Proven in game in phase AC (off-spot nether grass parsed
+`minecraft:netherrack` at poll 1 within one effect second at spot
+−2,500,000, radius-50 area −1,500,000, and stable; the spot cell
+chained through netherrack to terminal soul sand under nether decay;
+control nether grass 100 blocks east at spot 0 untouched), with a
+`SELFTEST=effect-nethergrass` inversion.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+- **Family:** the **nether-grass growth effect**
+  (`chunk/effect/NetherGrassEffect`, registered eleventh in
+  `DrainSpotEffects.java:18`): skimmed at tag `41.10` for this proposal —
+  strictly positive spot, radius-30 area at least 1,500,000,
+  `amount = min(20, ceil(|aura|/100000/count))` refused at `<= 1`,
+  `dist = clamp(|aura|/100000, 5, 35)`, every 40 ticks; it converts a
+  `minecraft:netherrack`-tag block to `naturesaura:nether_grass` when
+  the block above is not face-sturdy downward, draining exactly 500
+  from the highest spot in radius 25 — and, unlike ore spawn, an active
+  `nether_grass` powder **inhibits** it (the powder landed in 0.2.20,
+  and the block landed in this slice, so both gates are new-satisfied).
+  Gate first in the brief on the pin's face-sturdy-down read for the
+  cell above; absent it is `blocked(<symbol>)` for that part. The breed
+  branch stays `blocked(no-set-in-love-handle)`; retrieval stays
+  `blocked(no-player-attack-targeting-for-general-entities)`.
+- **Why it fits:** `deep`-tier logic on owned infrastructure — the
+  40-tick due shape beside ore spawn, the powder store's inhibiting
+  polarity proven for plant boost and cache recharge, and the carried
+  block this slice landed; no new machine, renderer or API expected
+  beyond the one sturdy read.
+- **In-game assertion:** in the Nether at a rich spot (600,000 spot,
+  radius-30 area at least 1,500,000 parsed via `/naturesaura aura …
+  30`) with a netherrack block in the scatter whose above-cell is air,
+  tick past one 40-tick boundary and assert via `ctl block` (in the
+  Nether) that it became `naturesaura:nether_grass` with exactly 500
+  drained from the highest radius-25 spot, while the same netherrack
+  under an active `nether_grass` powder and one 100 blocks east at spot
+  0 stay `minecraft:netherrack`; `/naturesaura spot`/`aura` prove the
+  threshold. `SELFTEST=effect-nethergrass-grow` inverts the grown-block
+  assertion to `EXIT:1`; phases A-AC stay green in the same run. Re-read
+  `NetherGrassEffect.update` and its netherracks-tag test at
+  tag `41.10` before the brief — do not guess the sturdy rule or the
+  y-offset scan from this note.

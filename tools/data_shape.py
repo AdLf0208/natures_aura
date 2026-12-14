@@ -43,10 +43,21 @@ def recipe_offenders(recipe: dict) -> list[str]:
 
 
 def loot_offenders(table: dict) -> list[str]:
-    """Every pool of a loot table still using the 1.21.1 `conditions` array."""
-    return [json.dumps(pool["conditions"])
-            for pool in table.get("pools", [])
-            if "conditions" in pool]
+    """Every `conditions` array in a loot table (pool or entry level)."""
+    found: list[str] = []
+
+    def walk(node) -> None:
+        if isinstance(node, dict):
+            if "conditions" in node:
+                found.append(json.dumps(node["conditions"]))
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(table)
+    return found
 
 
 def check_recipe(name: str, parsed, bad: list[str]) -> None:
@@ -62,10 +73,10 @@ def check_recipe(name: str, parsed, bad: list[str]) -> None:
 def check_loot(name: str, parsed, bad: list[str]) -> None:
     wrong = loot_offenders(parsed)
     if wrong:
-        bad.append(f"{name}: loot pool condition in the 1.21.1 array form "
+        bad.append(f"{name}: loot condition in the 1.21.1 array form "
                    f"({wrong[0]}); 26.3 uses \"condition\": {{...}}")
     else:
-        print(f"  ok   {name}: loot pool uses the 26.3 condition form")
+        print(f"  ok   {name}: loot uses the 26.3 condition form")
 
 
 def read(name: str) -> list[tuple[str, str]]:
