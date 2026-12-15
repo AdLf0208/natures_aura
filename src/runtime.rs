@@ -1374,6 +1374,63 @@ pub fn nether_grass_decay_decays(block_id: &str, above_sturdy: Option<bool>) -> 
     block_id == "naturesaura:nether_grass" && above_sturdy == Some(true)
 }
 
+/// Whether a block id is air (`BlockState.isAir`: the three air blocks).
+#[must_use]
+pub fn nether_grass_is_air(block_id: &str) -> bool {
+    matches!(
+        block_id,
+        "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
+    )
+}
+
+/// Whether bone meal is a valid target on a nether grass whose cell above
+/// holds `above` (`BlockNetherGrass.isValidBonemealTarget`).
+#[must_use]
+pub fn nether_grass_bonemeal_valid(above: &str) -> bool {
+    nether_grass_is_air(above)
+}
+
+/// Whether the spread places a grass block in a cell (`performBonemeal`):
+/// the cell is air and the block below it is in the dirt tag
+/// (`GrassBlock.canSurvive`); an unknown tag answer never places.
+#[must_use]
+pub fn nether_grass_spread_places(cell: &str, below_in_dirt: Option<bool>) -> bool {
+    nether_grass_is_air(cell) && below_in_dirt == Some(true)
+}
+
+/// Whether the spread walk continues from a cell (`performBonemeal`'s walk
+/// test): the block below the walk cell is this block and the walk cell is
+/// not a full collision cube.
+#[must_use]
+pub fn nether_grass_walk_continues(below: &str, cell_full_collision: bool) -> bool {
+    below == "naturesaura:nether_grass" && !cell_full_collision
+}
+
+/// Whether collision `boxes` at `cell` are exactly the cell's full cube
+/// (`BlockState.isCollisionShapeFullBlock` under an empty context).
+#[must_use]
+pub fn nether_grass_collision_is_full(boxes: &[[f64; 6]], cell: [i32; 3]) -> bool {
+    boxes.len() == 1
+        && boxes[0]
+            == [
+                f64::from(cell[0]),
+                f64::from(cell[1]),
+                f64::from(cell[2]),
+                f64::from(cell[0] + 1),
+                f64::from(cell[1] + 1),
+                f64::from(cell[2] + 1),
+            ]
+}
+
+/// How many attempts one bonemeal spread makes (`for (i = 0; i < 128; ++i)`);
+/// attempt `i` walks `i / 16` steps before its placement check.
+pub const NETHER_GRASS_BONEMEAL_ATTEMPTS: i32 = 128;
+
+/// The block tag the spread's placement test reads (`GrassBlock.canSurvive`
+/// asks the block below against `minecraft:dirt`); this port carries the tag
+/// with the mod's nether grass as its only value.
+pub const DIRT_TAG: &str = "minecraft:dirt";
+
 // ---------------------------------------------------------------------------
 // Drain-spot passive effect: nether decay (`NetherDecayEffect`)
 // ---------------------------------------------------------------------------
@@ -4761,5 +4818,67 @@ mod tests {
         // cell; upstream's boolean false there is no decay either.
         assert!(!nether_grass_decay_decays("naturesaura:nether_grass", None));
         assert_eq!(NETHER_GRASS_DECAY_TARGET, "minecraft:netherrack");
+    }
+
+    #[test]
+    fn nether_grass_bonemeal_valid_only_under_air() {
+        // `BlockNetherGrass.isValidBonemealTarget`: the cell above is air.
+        // The covered twin (stone above) is refused, so the meal is kept.
+        assert!(nether_grass_bonemeal_valid("minecraft:air"));
+        assert!(nether_grass_bonemeal_valid("minecraft:cave_air"));
+        assert!(nether_grass_bonemeal_valid("minecraft:void_air"));
+        assert!(!nether_grass_bonemeal_valid("minecraft:stone"));
+        assert!(!nether_grass_bonemeal_valid("naturesaura:nether_grass"));
+        assert!(!nether_grass_bonemeal_valid("minecraft:netherrack"));
+    }
+
+    #[test]
+    fn nether_grass_spread_places_only_in_air_over_dirt() {
+        // `performBonemeal`'s placement: an air cell whose below block is in
+        // the dirt tag (grass_block.canSurvive). Non-air cells are never
+        // overwritten, including nether grass itself.
+        assert!(nether_grass_spread_places("minecraft:air", Some(true)));
+        assert!(nether_grass_spread_places("minecraft:cave_air", Some(true)));
+        assert!(!nether_grass_spread_places("minecraft:air", Some(false)));
+        assert!(!nether_grass_spread_places("minecraft:air", None));
+        assert!(!nether_grass_spread_places(
+            "naturesaura:nether_grass",
+            Some(true)
+        ));
+        assert!(!nether_grass_spread_places(
+            "minecraft:grass_block",
+            Some(true)
+        ));
+        assert!(!nether_grass_spread_places("minecraft:stone", Some(true)));
+    }
+
+    #[test]
+    fn nether_grass_walk_continues_only_over_own_grass_without_full_collision() {
+        // The walk's continuation test (:76): below the walk cell is this
+        // block, and the walk cell is not a full collision cube.
+        assert!(nether_grass_walk_continues(
+            "naturesaura:nether_grass",
+            false
+        ));
+        assert!(!nether_grass_walk_continues(
+            "naturesaura:nether_grass",
+            true
+        ));
+        assert!(!nether_grass_walk_continues("minecraft:netherrack", false));
+        assert!(!nether_grass_walk_continues("minecraft:air", false));
+    }
+
+    #[test]
+    fn nether_grass_collision_is_full_only_for_the_exact_cube() {
+        // `isCollisionShapeFullBlock`: exactly one box, the cell's own cube.
+        let cell = [-4200, 121, 40];
+        let full = vec![[-4200.0, 121.0, 40.0, -4199.0, 122.0, 41.0]];
+        assert!(nether_grass_collision_is_full(&full, cell));
+        assert!(!nether_grass_collision_is_full(&[], cell));
+        let slab = [[-4200.0, 121.0, 40.0, -4199.0, 121.5, 41.0]];
+        assert!(!nether_grass_collision_is_full(&slab, cell));
+        let mut two = full.clone();
+        two.push(full[0]);
+        assert!(!nether_grass_collision_is_full(&two, cell));
     }
 }

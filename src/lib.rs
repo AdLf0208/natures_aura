@@ -55,7 +55,9 @@
 //! nether grass for exactly 500 aura from the fullest spot in radius 25,
 //! unless an active nether_grass powder inhibits that cell; the nether grass
 //! block's own random tick decays a covered cell (the block above it
-//! face-sturdy down) to netherrack; every 200 ticks the
+//! face-sturdy down) to netherrack, and bone meal on an open-topped nether
+//! grass is always valid and spreads grass blocks into the air above
+//! neighbouring nether grass; every 200 ticks the
 //! balance effect moves a fiftieth of any spot of at least 100,000 aura into the deepest indebted
 //! spot in its radius, in every dimension, conserving the area's aura; and
 //! the spread effect moves 72% of any spot of at least 500,000 whose
@@ -80,36 +82,40 @@ use mod_api::{
     BlockUpdateFlags, Command, CommandArgumentValue, CommandSource, Component, ComponentTypesEvent,
     Compound, EffectKey, EntityPart, EntityPartState, ExplosionInteraction, ExplosionSettings,
     Flow, GeneralEntityCategory, GeneralEntityTickEvent, GeneralSavePolicy, Heightmap, Hooks, Host,
-    HostSide, HostTransaction, Identifier, InteractionResult, ItemKey, ItemPart, ItemPlace,
-    ItemResource, ItemStack, LevelDimension, LevelRandomHost, LevelRef, LevelSide, LevelWriteHost,
-    ModBlockEntityView, ModContainer, RandomTickEvent, RegisterCommandsEvent, Registrar,
-    RegistrationContext, RunModCommandEvent, ServerHost, ServerTickEvent, ServerTickPhase,
-    ShouldApplyEffectTickThisTickEvent, SpawnReason, SupportType, Tag, Text, UseItemOnEvent,
-    UseOnEvent, UseWithoutItemEvent,
+    HostSide, HostTransaction, Identifier, InteractionResult, IsBonemealSuccessEvent,
+    IsValidBonemealTargetEvent, ItemKey, ItemPart, ItemPlace, ItemResource, ItemStack,
+    LevelDimension, LevelHost, LevelRandomHost, LevelRef, LevelSide, LevelWriteHost,
+    ModBlockEntityView, ModContainer, PerformBonemealEvent, RandomSource, RandomTickEvent,
+    RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ServerHost,
+    ServerTickEvent, ServerTickPhase, ShouldApplyEffectTickThisTickEvent, SpawnReason, SupportType,
+    Tag, Text, UseItemOnEvent, UseOnEvent, UseWithoutItemEvent,
 };
 use runtime::{
     ALTAR_CHECK_TICKS, ALTAR_MAX_AURA, ALTAR_RADIUS, ALTAR_RECIPES, ANCIENT_LEAVES_AURA,
     ANGER_RADIUS, ANIMAL_DRAIN_RADIUS, ANIMAL_MAX_ANIMALS, ANIMAL_RADIUS, Altar, AltarPart,
     BLOOM_GENERATED_AURA, BREATHLESS_DURATION, BREATHLESS_RADIUS, CACHE_RECHARGE_RADIUS, ChunkAura,
-    DEFAULT_AURA, EXPLOSION_RADIUS, FLOWER_GENERATOR_TICKS, FlowerConsumed, GENERATE_RADIUS,
-    GRASS_DIE_RADIUS, LEAVES_TAG, LEVEL_ADMINS, LOGS_TAG, MOSS_GENERATOR_AURA,
-    MOSS_GENERATOR_TICKS, NETHER_DECAY_RADIUS, NETHER_GRASS_DECAY_TARGET, NETHER_GRASS_GROW_COST,
-    NETHER_GRASS_GROW_DRAIN_RADIUS, NETHER_GRASS_GROW_RADIUS, NETHER_RACKS_TAG, NYLIUM_TAG,
-    OAK_GENERATOR_AURA, ORE_SPAWN_DRAIN_RADIUS, ORE_SPAWN_RADIUS, OakQueue, PLANT_BOOST_COST,
-    PLANT_BOOST_DRAIN_RADIUS, PLANT_BOOST_RADIUS, POWDER_EFFECTS, PowderEntry, PowderStore,
-    REPLENISH_RADIUS, SMALL_FLOWERS_TAG, SPREAD_AREA_RADIUS, SPREAD_MAX_INSTALLMENTS,
-    SPREAD_TARGET_RADIUS, altar_complete, altar_parts, altar_recipe, anger, anger_target_player,
-    animal, animal_due, balance_amount, balance_due, balance_radius, balance_search_radius,
-    breathless, breathless_due, breathless_should_tick, cache_pick, cache_recharge, cache_store,
-    can_generate, explosion, explosion_due, explosion_target, flower_diminished, flower_targets,
-    grass_die, grass_die_replacement, grass_die_targets, hatch_ready, is_neutral_mob,
-    is_sapling_block, may_inspect, moss_targets, nether_decay, nether_decay_replacement,
-    nether_decay_targets, nether_grass_decay_decays, nether_grass_grow, nether_grass_grow_converts,
-    nether_grass_grow_due, nether_grass_grow_targets, oak_generator_search, oak_replacement,
-    ore_branch, ore_drain, ore_pick, ore_roll, ore_spawn, ore_spawn_due, ore_targets, plant_boost,
-    plant_boost_exempt, plant_boost_targets, pos_as_long, pos_of_long, recipe_at, replenish_pick,
-    spread_choice, spread_fizzles, spread_gate, spread_installment, spread_offsets,
-    spread_origin_for, transfer_is_complete,
+    DEFAULT_AURA, DIRT_TAG, EXPLOSION_RADIUS, FLOWER_GENERATOR_TICKS, FlowerConsumed,
+    GENERATE_RADIUS, GRASS_DIE_RADIUS, LEAVES_TAG, LEVEL_ADMINS, LOGS_TAG, MOSS_GENERATOR_AURA,
+    MOSS_GENERATOR_TICKS, NETHER_DECAY_RADIUS, NETHER_GRASS_BONEMEAL_ATTEMPTS,
+    NETHER_GRASS_DECAY_TARGET, NETHER_GRASS_GROW_COST, NETHER_GRASS_GROW_DRAIN_RADIUS,
+    NETHER_GRASS_GROW_RADIUS, NETHER_RACKS_TAG, NYLIUM_TAG, OAK_GENERATOR_AURA,
+    ORE_SPAWN_DRAIN_RADIUS, ORE_SPAWN_RADIUS, OakQueue, PLANT_BOOST_COST, PLANT_BOOST_DRAIN_RADIUS,
+    PLANT_BOOST_RADIUS, POWDER_EFFECTS, PowderEntry, PowderStore, REPLENISH_RADIUS,
+    SMALL_FLOWERS_TAG, SPREAD_AREA_RADIUS, SPREAD_MAX_INSTALLMENTS, SPREAD_TARGET_RADIUS,
+    altar_complete, altar_parts, altar_recipe, anger, anger_target_player, animal, animal_due,
+    balance_amount, balance_due, balance_radius, balance_search_radius, breathless, breathless_due,
+    breathless_should_tick, cache_pick, cache_recharge, cache_store, can_generate, explosion,
+    explosion_due, explosion_target, flower_diminished, flower_targets, grass_die,
+    grass_die_replacement, grass_die_targets, hatch_ready, is_neutral_mob, is_sapling_block,
+    may_inspect, moss_targets, nether_decay, nether_decay_replacement, nether_decay_targets,
+    nether_grass_bonemeal_valid, nether_grass_collision_is_full, nether_grass_decay_decays,
+    nether_grass_grow, nether_grass_grow_converts, nether_grass_grow_due,
+    nether_grass_grow_targets, nether_grass_is_air, nether_grass_spread_places,
+    nether_grass_walk_continues, oak_generator_search, oak_replacement, ore_branch, ore_drain,
+    ore_pick, ore_roll, ore_spawn, ore_spawn_due, ore_targets, plant_boost, plant_boost_exempt,
+    plant_boost_targets, pos_as_long, pos_of_long, recipe_at, replenish_pick, spread_choice,
+    spread_fizzles, spread_gate, spread_installment, spread_offsets, spread_origin_for,
+    transfer_is_complete,
 };
 
 /// The aura bloom (`BlockAuraBloom("aura_bloom", …)`).
@@ -958,6 +964,19 @@ fn decay_queue() -> &'static Mutex<DecayQueue> {
     DECAY_QUEUE.get_or_init(|| Mutex::new(Vec::new()))
 }
 
+/// The bonemeal spread jobs the Part queued since the last server tick:
+/// (dimension id, block position). The walk needs the game host for its
+/// exact collision read and its level-random draws in one place, so — the
+/// decay shape above — `perform_bonemeal` queues and `server_tick`
+/// executes the walk. Volatile, like the decay queue.
+type BonemealQueue = Vec<(String, [i32; 3])>;
+
+static BONEMEAL_QUEUE: OnceLock<Mutex<BonemealQueue>> = OnceLock::new();
+
+fn bonemeal_queue() -> &'static Mutex<BonemealQueue> {
+    BONEMEAL_QUEUE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
 /// `BlockNetherGrass.randomTick`: the engine picks this block only because
 /// its declaration carries `random_ticks` (upstream's `.randomTicks()`; the
 /// netherrack template does not tick randomly). The Part queues the cell and
@@ -977,6 +996,46 @@ impl BlockPart for NetherGrassPart {
             .expect("nether grass decay queue lock poisoned")
             .push((event.dimension.key().id().to_owned(), [x, y, z]));
         Flow::Cancel
+    }
+
+    /// `BlockNetherGrass.isValidBonemealTarget`: the cell above is air. Both
+    /// sides answer from the same block read (the mysticalagradditions
+    /// precedent), so the client predicts the same use the server accepts;
+    /// an unknown above answer refuses inertly.
+    fn is_valid_bonemeal_target(
+        &self,
+        level: LevelSide<'_>,
+        event: &mut IsValidBonemealTargetEvent,
+    ) -> Option<bool> {
+        let level: &dyn LevelHost = match level {
+            LevelSide::Server(level) | LevelSide::Client(level) => level,
+        };
+        let BlockPos { x, y, z } = event.pos;
+        let above = level
+            .block_state([x, y + 1, z])
+            .and_then(|state| level.state_block(state))
+            .map(str::to_owned);
+        Some(above.as_deref().is_some_and(nether_grass_bonemeal_valid))
+    }
+
+    /// `BlockNetherGrass.isBonemealSuccess` is always true.
+    fn is_bonemeal_success(
+        &self,
+        _level: &mut dyn LevelRandomHost,
+        event: &mut IsBonemealSuccessEvent,
+    ) {
+        event.success = true;
+    }
+
+    /// `BlockNetherGrass.performBonemeal`: queue the spread walk for the
+    /// next server-tick drain (the decay shape above); the meal itself is
+    /// spent by the game from the valid/success answers.
+    fn perform_bonemeal(&self, _level: &mut dyn LevelWriteHost, event: &mut PerformBonemealEvent) {
+        let BlockPos { x, y, z } = event.pos;
+        bonemeal_queue()
+            .lock()
+            .expect("nether grass bonemeal queue lock poisoned")
+            .push((event.dimension.key().id().to_owned(), [x, y, z]));
     }
 }
 
@@ -1021,6 +1080,94 @@ fn drain_nether_grass_decay(host: &mut dyn ServerHost) {
             state,
             BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS,
         );
+    }
+}
+
+/// Drain the queued bonemeal spreads (`BlockNetherGrass.performBonemeal`):
+/// the upstream walk in structure — 128 attempts, attempt `i` walks `i / 16`
+/// steps (draws in Java order: x, then the y factor pair, then z) before its
+/// placement check; a grass-block cell draws the 1/10 vanilla sub-bonemeal;
+/// placement only in air over the dirt tag; the walk stops on a block below
+/// that is not this block or on a full collision cube. Draws come from a
+/// copy of the level's random, stored back afterwards, so the level stream
+/// moves as upstream's does. Recorded deviation: the walk runs at the next
+/// server-tick start after the use (the queue), not inside the perform call.
+fn drain_nether_grass_bonemeal(host: &mut dyn ServerHost) {
+    let queued = std::mem::take(
+        &mut *bonemeal_queue()
+            .lock()
+            .expect("nether grass bonemeal queue lock poisoned"),
+    );
+    for (dimension, pos) in queued {
+        let Some(level) = host.level(&dimension) else {
+            continue;
+        };
+        if block_id(host, level, pos).as_deref() != Some(NETHER_GRASS) {
+            continue;
+        }
+        let Some(grass) = host.block_state_id("minecraft:grass_block") else {
+            continue;
+        };
+        let Some(mut random) = level.random(host) else {
+            continue;
+        };
+        for i in 0..NETHER_GRASS_BONEMEAL_ATTEMPTS {
+            let mut cell = [pos[0], pos[1] + 1, pos[2]];
+            let mut j = 0;
+            loop {
+                if j >= i / 16 {
+                    let cell_id = block_id(host, level, cell).unwrap_or_default();
+                    if cell_id == "minecraft:grass_block"
+                        && random.next_int_bound(10).unwrap_or(0) == 0
+                    {
+                        let _ = level.bone_meal(host, cell);
+                    }
+                    if !nether_grass_is_air(&cell_id) {
+                        break;
+                    }
+                    let below_in_dirt = level
+                        .block(host, [cell[0], cell[1] - 1, cell[2]])
+                        .and_then(|key| host.block_in_tag(key, DIRT_TAG));
+                    if nether_grass_spread_places(&cell_id, below_in_dirt) {
+                        let _ = level.set_block(
+                            host,
+                            cell,
+                            grass,
+                            BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS,
+                        );
+                    }
+                    break;
+                }
+                cell = [
+                    cell[0] + random.next_int_bound(3).unwrap_or(0) - 1,
+                    cell[1]
+                        + (random.next_int_bound(3).unwrap_or(0) - 1)
+                            * random.next_int_bound(3).unwrap_or(0)
+                            / 2,
+                    cell[2] + random.next_int_bound(3).unwrap_or(0) - 1,
+                ];
+                let below =
+                    block_id(host, level, [cell[0], cell[1] - 1, cell[2]]).unwrap_or_default();
+                let full = level
+                    .collision_boxes(
+                        host,
+                        [
+                            f64::from(cell[0]),
+                            f64::from(cell[1]),
+                            f64::from(cell[2]),
+                            f64::from(cell[0] + 1),
+                            f64::from(cell[1] + 1),
+                            f64::from(cell[2] + 1),
+                        ],
+                    )
+                    .is_none_or(|boxes| nether_grass_collision_is_full(&boxes, cell));
+                if !nether_grass_walk_continues(&below, full) {
+                    break;
+                }
+                j += 1;
+            }
+        }
+        let _ = level.set_random(host, random);
     }
 }
 
@@ -2361,6 +2508,7 @@ impl Hooks for Mod {
         };
         let tick = self.tick.fetch_add(1, Ordering::Relaxed) + 1;
         drain_nether_grass_decay(host);
+        drain_nether_grass_bonemeal(host);
         if tick.is_multiple_of(EFFECT_TICKS) {
             effects_second(
                 host,

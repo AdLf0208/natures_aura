@@ -5652,26 +5652,202 @@ ported (its surface gates present; next slice).
 
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
+## Slice: the nether-grass bonemeal spread (0.2.27)
+
+**Version 0.2.27**. Pin **`7ec3f5b46c2cd06bff377e8080bffef3e7edff19`** /
+mixins `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`. Launcher legs on the
+released 0.2.110 primary (forwarded attempt logged exit 7 fresh;
+scoped-local released build exit 0 — no pin-built override needed this
+slice). Job `nbonemeal-na`. Slot status first: no orphan naturesaura
+lease existed (adopted: none); the 0.2.26 package was re-measured
+(152,862 B, sha256 `36d04070...`) before any edit.
+
+### Gate first — bonemeal EXPRESSIBLE (`nbonemeal-gate.log`)
+
+`BlockNetherGrass` at tag `41.10`, line-cited there: validity is
+above-is-air (:40-42, so the covered twin refuses and keeps the meal),
+success is always true (:45-47), and `performBonemeal` (:50-84) is the
+128-attempt walk (attempt `i` walks `i / 16` steps, draws in Java order)
+placing grass blocks only into air cells over the dirt tag, never
+converting a nether-grass block itself, with the 1/10 vanilla-grass
+sub-bonemeal on an existing grass cell. Attempt 0 is deterministic: it
+places directly above the bonemealed cell. Pin parts: the three
+`BlockPart` bonemeal methods (surface.json:60381/60277/60578; event
+fields dimension/pos/state/success), `LevelRef::bone_meal` for the
+sub-call, `LevelRef::collision_boxes` for the exact full-cube walk stop,
+and `LevelRef::random`/`set_random` for the walk's draws. Consumption
+(pin `growth.rs:39-84`, `using_item.rs:86-107`): valid+successful uses
+consume one meal in survival and none in creative; refusals keep it.
+No part is `blocked(<symbol>)`.
+
+### Red, then green
+
+Red (`nbonemeal-red.log`, forwarded exit 101): the four new pure rules
+did not exist against the 97-test baseline (AE decay pins intact).
+Green: **101 passed** (97 + 4: air-only validity incl. the covered
+refusal edges, placement only in air over the dirt tag with unknown
+inert, walk continuation, exact-cube collision), fmt and clippy in the
+same forwarded lease (`nbonemeal-lint4.log`; attempts 1-3 kept: fmt
+diffs applied by hand from the forwarded diff, a clippy map_or
+simplification, and one test borrow fix).
+
+### The change and its deviations
+
+- `src/runtime.rs`: `nether_grass_is_air`, `nether_grass_bonemeal_valid`,
+  `nether_grass_spread_places`, `nether_grass_walk_continues`,
+  `nether_grass_collision_is_full`, `NETHER_GRASS_BONEMEAL_ATTEMPTS`,
+  `DIRT_TAG`.
+- `src/lib.rs`: the three methods on the existing `NetherGrassPart`
+  (valid both sides from the block read, an unknown above refusing;
+  success always true; perform queues), and `drain_nether_grass_bonemeal`
+  at every running server-tick start executing the upstream walk:
+  draws from a level-random copy stored back afterwards, placements by
+  `set_block` with the dirt-tag and exact-collision reads, the grass
+  sub-bonemeal through `LevelRef::bone_meal`.
+- Deviations, recorded: the walk runs at the next server-tick start
+  after the use (the queue shape the decay slice proved), at most one
+  tick late, with its draws taken then from the level stream; unknown
+  tag/collision answers are inert (no placement, walk stops).
+- No content change: the block, its dirt-tag membership and its models
+  were carried since 0.2.24; `data_shape` re-run green on tree and
+  package. Harness phase AF; two pre-existing-phase harness fixes from
+  this slice's attempts below (values unchanged).
+
+### Attempts (kept, values never changed)
+
+- Default attempt 1 (`nbonemeal-e2e-default-attempt1.log`, `EXIT:1`):
+  phase V's final control read failed — the control wolf had targeted a
+  fourth entity (neither wolf nor player) after the player teleported
+  beside it in survival to read it. Fix: that read now stands 10 blocks
+  away, clears ambient entities on load, and reads within 5 ticks.
+- SELFTEST attempt 1 (`nbonemeal-e2e-selftest-attempt1.log`, `EXIT:1`):
+  phase V's baseline read found the inside wolf already carrying an
+  ambient target — same class on return load. Fix: ambient cleared on
+  return load before the baseline read, with a 5-tick window.
+- CONTROL attempt 1 (`nbonemeal-e2e-control-attempt1.log`, `EXIT:1`):
+  phase Z's radius-30 area read 1596000 against 1598000 — the second
+  egg hatched inside the spot/aura chat round-trips after the first
+  hatch. Fix: egg counts are captured and the remaining egg removed
+  before the spot/aura reads. Attempt 2 is the passing control below.
+
+### In-game proof (phase AF, phases A-AE green in the same run)
+
+Rig at spot 0 in a loaded Nether chunk, `random_tick_speed` 0
+throughout AF (decay cannot touch any cell), survival player with
+resistance. Verbatim essentials from the passing default run
+(`nbonemeal-e2e-default.log`, canonical `e2e-launcher.log`):
+
+```
+  held bone meal count: 16
+  held bone meal count: 16
+  held bone meal count: 15
+  after use 1: neighbour-above cell -4199,121,40 is minecraft:grass_block
+  bone meal: covered twin refused (held 16 kept, twin and its above-stone
+  unchanged, neighbours air); open source consumed exactly 1, grass_block
+  above the source after use 1 and above the neighbouring nether grass at
+  -4199,121,40 within 3 uses (20-tick settle per use), both nether grass
+  blocks themselves unchanged: BlockNetherGrass bonemeal spread as upstream
+```
+
+The covered twin (-4100,120,40, stone above) refused: held count stayed
+16, the twin and its stone unchanged, its neighbours' above cells air.
+One open use consumed exactly 1 (16 -> 15): grass_block above the source
+(-4200,121,40, the attempt-0 deterministic cell) and above the
+neighbouring nether grass (-4199,121,40) already after use 1 (window:
+at most 3 uses, 20-tick settle each; the grass blocks themselves stayed
+`naturesaura:nether_grass`, as upstream). AE's decay poll 1
+(`minecraft:netherrack`) is in the same run. SELFTEST
+(`nbonemeal-e2e-selftest.log`): `FAIL: the neighbour-above cell
+(selftest: must fail) is minecraft:grass_block, expected
+minecraft:air` + `EXIT:1`. CONTROL (`nbonemeal-e2e-control.log`):
+unmodded refusals, then A-AF pass, `PASS` + `EXIT:0`. No screenshot
+claimed: `--offscreen` legs assert parsed readbacks.
+
+### Ladder (forwarded first per exact step: `BUILD_LOCAL` unset)
+
+Local slots were saturated at each scoped-local choice (5/5 running,
+18 waiting at the first launcher choice); every compile step forwarded.
+The forwarded launcher attempt exited 7 fresh
+(`nbonemeal-launcher-forwarded.log`), licensing the scoped-local leg,
+which ran the **released** 0.2.110 launcher primary and exited 0
+(`nbonemeal-launcher-released-local.log`, tag
+`native-7ec3f5b-405081cce020`) — the pin-built override was not needed
+this slice. E2e legs are local by design (`--offscreen`, absolute
+paths).
+
+| Check | Result |
+|---|---|
+| `cargo test` (red) | exit 101 forwarded: bonemeal rules missing (`nbonemeal-red.log`) |
+| fmt + clippy + test (green, forwarded) | exit 0, **101 passed** (`nbonemeal-lint4.log`) |
+| `data_shape.py` tree and package | 14 files, exit 0 both (no content change this slice) |
+| Package twice (`rm -f Cargo.lock && cargo horizon-mod build` x2, forwarded) | `CMP_IDENTICAL`, exit 0 (`nbonemeal-build.log`) |
+| `cargo horizon-mod check` + `fits` (full pin, forwarded) | exit 0 both, `7ec3f5b made for` (`nbonemeal-check-fits-forwarded.log`) |
+| `verify-sdk-package.py` | 1/1, package matches the tree, reads the restored 101-test log |
+| Game build | forwarded exit 7; scoped-local **released** exit 0, tag above |
+| E2e default | phases A-AF, `PASS:` + `EXIT:0` (`nbonemeal-e2e-default.log`) |
+| Can fail | `SELFTEST=block-nethergrass-bonemeal` -> `FAIL` + `EXIT:1` (`nbonemeal-e2e-selftest.log`) |
+| Control | `CONTROL=1` -> unmodded refusals, then A-AF pass, `PASS:` + `EXIT:0` (`nbonemeal-e2e-control.log`) |
+
+Evidence trap handled (standing): canonical `sdk-test.log`/
+`sdk-clippy.log` restored from `nbonemeal-lint4.log` sections after the
+last forwarded cargo run. Canonical e2e logs copied to
+`naturesaura-e2e/` and into `evidence/naturesaura/repin-7ec3f5b/` after
+the last leg.
+
+### Coverage moved by this slice
+
+| Family | In 0.2.27 | Status | Proof |
+|---|---|---|---|
+| nether-grass bonemeal spread (`BlockNetherGrass` bonemeal methods) | valid/success Parts + queued server-tick walk (attempts, draws, dirt-tag placement, exact collision stop, grass sub-bonemeal) | **tested** | 4 unit tests; phase AF (covered refusal held 16 kept, nothing spreads; open use 16 -> 15, grass above source after use 1 and above the neighbouring nether grass at -4199,121,40; nether grass blocks unchanged); `SELFTEST=block-nethergrass-bonemeal` inverts it to `EXIT:1` |
+| covered/open distinction (above is air) | both-sides validity answer from the block read | **tested** | phase AF covered twin refused with the meal kept; runtime air-variant edges unit-pinned |
+| random-tick decay (0.2.26) | unchanged code path | **tested (unchanged)** | phase AE poll 1 (`minecraft:netherrack`) green in the same final runs; 101 unit tests |
+| grass-die bush branch | — | **blocked(no-faithful-bush-target-set)** | unchanged |
+| animal effect — breed branch | — | **blocked(no-set-in-love-handle)** | unchanged; not attempted |
+| retrieval by hitting the inhibitor | implemented in 0.2.20 | **blocked(no-player-attack-targeting-for-general-entities)** | unchanged; not retried |
+| everything else from slices 1-5 through 0.2.26 | unchanged code paths (plus harness sequencing fixes in V/Z, values unchanged) | **tested (unchanged)** | phases A-AE green in the same final default run |
+
+### Delivery (0.2.27)
+
+`ports/naturesaura/naturesaura.hmod`: **156,728 B**, SHA-256
+`2fd6b30a8280125b5df3b42e4d65bbebb9f7fc9f032ced0bb39d45f003fb20a3`,
+148 entries, no packed `Cargo.lock`. Changelog for the PR append: bone
+meal on the mod's nether grass now works as upstream — an open-topped
+cell (air above) always counts as a valid, always-successful target and
+spreads grass blocks into the air above neighbouring nether grass
+(the 128-attempt walk, placed only over the dirt tag, stopped by full
+collision cubes), while a covered cell (a block directly above)
+refuses the meal and keeps it. Proven in game in phase AF (survival
+held count 16 kept on the covered refusal, 16 -> 15 on the first open
+use, grass_block above the source and above the neighbouring nether
+grass at -4199,121,40 after that one use, both nether grass blocks
+unchanged), with a SELFTEST=block-nethergrass-bonemeal inversion. The
+random-tick decay from 0.2.26 is unchanged and green in the same run.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
 ## Next slice
 
-- **Family:** the nether-grass block's bonemeal spread
-  (`BlockNetherGrass`'s `BonemealableBlock` methods), the branch the
-  0.2.24 section records as not ported and this slice's gate measured
-  present (`ndecay-gate.log`: `is_valid_bonemeal_target` above-is-air,
-  `is_bonemeal_success` always true, `perform_bonemeal` the 128-attempt
-  grass-block spread walk). Gate first on the exact perform surface at
-  the then-current pin (the random draws the walk needs), then
-  implement beside the decay Part. The breed branch stays
+- **Family:** the decayed-leaves block's random tick
+  (`BlockDecayedLeaves`), recorded since the leaf-tag slice as not
+  ported ("upstream's `randomTick` turns it to air — a later slice";
+  the carried block's template is a non-ticking stone cube, so the
+  declaration's `random_ticks` flag question is part of the gate).
+  Gate first: re-read the exact upstream condition at tag `41.10`
+  (state properties, neighbour conditions, target replacement) and
+  the random-tick surfacing for this block at the then-current pin;
+  `blocked(<symbol>)` if absent. The ancient-leaves empty-container
+  random tick is the sibling candidate from the same carry comment —
+  pick the one whose condition gates green. The breed branch stays
   `blocked(no-set-in-love-handle)`; retrieval stays
   `blocked(no-player-attack-targeting-for-general-entities)`.
-- **Why it fits:** `deep`-tier logic at its smallest: the block, its
-  Part, and its `minecraft:dirt` tag membership (the grass block's
-  survive test) are all carried and proven; no new content or machine.
-- **In-game assertion:** bone meal used on an open-topped
-  `naturesaura:nether_grass` in a loaded Nether chunk (the meal parsed
-  consumed from the hand) spreads `minecraft:grass_block` onto a
-  neighbouring nether-grass cell within the bounded polls, while the
-  same meal on a covered twin (stone above, not a valid target) is
-  refused and spreads nothing; `SELFTEST=block-nethergrass-bonemeal`
-  inverts the spread assertion to `EXIT:1`; phases A-AE stay green in
-  the same run.
+- **Why it fits:** `deep`-tier logic at its smallest: both blocks are
+  carried since 0.2.4/0.2.8, the random-tick Part queue shape is
+  proven twice (decay, bonemeal), and no new content or machine is
+  needed.
+- **In-game assertion:** a decayed-leaves cell in the upstream decay
+  state versus a control cell outside it, in a loaded chunk at raised
+  `random_tick_speed`: the decay-state cell reads the upstream outcome
+  (`minecraft:air`) within the bounded polls while the control stays
+  `naturesaura:decayed_leaves`; `SELFTEST=block-decayedleaves-decay`
+  inverts the outcome assertion to `EXIT:1`; phases A-AF stay green
+  in the same run.
