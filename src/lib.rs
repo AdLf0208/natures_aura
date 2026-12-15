@@ -53,7 +53,9 @@
 //! positive spot whose radius-30 area reaches 1,500,000, the nether-grass
 //! growth effect turns an open-topped netherracks-tag block into the mod's
 //! nether grass for exactly 500 aura from the fullest spot in radius 25,
-//! unless an active nether_grass powder inhibits that cell; every 200 ticks the
+//! unless an active nether_grass powder inhibits that cell; the nether grass
+//! block's own random tick decays a covered cell (the block above it
+//! face-sturdy down) to netherrack; every 200 ticks the
 //! balance effect moves a fiftieth of any spot of at least 100,000 aura into the deepest indebted
 //! spot in its radius, in every dimension, conserving the area's aura; and
 //! the spread effect moves 72% of any spot of at least 500,000 whose
@@ -74,14 +76,14 @@ use std::sync::{Mutex, OnceLock};
 use mod_api::{
     self, ActiveEffect, ApplyEffectTickEvent, AttachmentCodec, AttachmentError, AttachmentType,
     AttackEntityEvent, BlockClick, BlockEntityEvent, BlockEntityPart, BlockEntityTickEvent,
-    BlockEntityTicksEvent, BlockFace, BlockGrowFeatureEvent, BlockKey, BlockPart, BlockUpdateFlags,
-    Command, CommandArgumentValue, CommandSource, Component, ComponentTypesEvent, Compound,
-    EffectKey, EntityPart, EntityPartState, ExplosionInteraction, ExplosionSettings, Flow,
-    GeneralEntityCategory, GeneralEntityTickEvent, GeneralSavePolicy, Heightmap, Hooks, Host,
+    BlockEntityTicksEvent, BlockFace, BlockGrowFeatureEvent, BlockKey, BlockPart, BlockPos,
+    BlockUpdateFlags, Command, CommandArgumentValue, CommandSource, Component, ComponentTypesEvent,
+    Compound, EffectKey, EntityPart, EntityPartState, ExplosionInteraction, ExplosionSettings,
+    Flow, GeneralEntityCategory, GeneralEntityTickEvent, GeneralSavePolicy, Heightmap, Hooks, Host,
     HostSide, HostTransaction, Identifier, InteractionResult, ItemKey, ItemPart, ItemPlace,
-    ItemResource, ItemStack, LevelDimension, LevelRandomHost, LevelRef, LevelSide,
-    ModBlockEntityView, ModContainer, RegisterCommandsEvent, Registrar, RegistrationContext,
-    RunModCommandEvent, ServerHost, ServerTickEvent, ServerTickPhase,
+    ItemResource, ItemStack, LevelDimension, LevelRandomHost, LevelRef, LevelSide, LevelWriteHost,
+    ModBlockEntityView, ModContainer, RandomTickEvent, RegisterCommandsEvent, Registrar,
+    RegistrationContext, RunModCommandEvent, ServerHost, ServerTickEvent, ServerTickPhase,
     ShouldApplyEffectTickThisTickEvent, SpawnReason, SupportType, Tag, Text, UseItemOnEvent,
     UseOnEvent, UseWithoutItemEvent,
 };
@@ -91,7 +93,7 @@ use runtime::{
     BLOOM_GENERATED_AURA, BREATHLESS_DURATION, BREATHLESS_RADIUS, CACHE_RECHARGE_RADIUS, ChunkAura,
     DEFAULT_AURA, EXPLOSION_RADIUS, FLOWER_GENERATOR_TICKS, FlowerConsumed, GENERATE_RADIUS,
     GRASS_DIE_RADIUS, LEAVES_TAG, LEVEL_ADMINS, LOGS_TAG, MOSS_GENERATOR_AURA,
-    MOSS_GENERATOR_TICKS, NETHER_DECAY_RADIUS, NETHER_GRASS_GROW_COST,
+    MOSS_GENERATOR_TICKS, NETHER_DECAY_RADIUS, NETHER_GRASS_DECAY_TARGET, NETHER_GRASS_GROW_COST,
     NETHER_GRASS_GROW_DRAIN_RADIUS, NETHER_GRASS_GROW_RADIUS, NETHER_RACKS_TAG, NYLIUM_TAG,
     OAK_GENERATOR_AURA, ORE_SPAWN_DRAIN_RADIUS, ORE_SPAWN_RADIUS, OakQueue, PLANT_BOOST_COST,
     PLANT_BOOST_DRAIN_RADIUS, PLANT_BOOST_RADIUS, POWDER_EFFECTS, PowderEntry, PowderStore,
@@ -102,12 +104,12 @@ use runtime::{
     can_generate, explosion, explosion_due, explosion_target, flower_diminished, flower_targets,
     grass_die, grass_die_replacement, grass_die_targets, hatch_ready, is_neutral_mob,
     is_sapling_block, may_inspect, moss_targets, nether_decay, nether_decay_replacement,
-    nether_decay_targets, nether_grass_grow, nether_grass_grow_converts, nether_grass_grow_due,
-    nether_grass_grow_targets, oak_generator_search, oak_replacement, ore_branch, ore_drain,
-    ore_pick, ore_roll, ore_spawn, ore_spawn_due, ore_targets, plant_boost, plant_boost_exempt,
-    plant_boost_targets, pos_as_long, pos_of_long, recipe_at, replenish_pick, spread_choice,
-    spread_fizzles, spread_gate, spread_installment, spread_offsets, spread_origin_for,
-    transfer_is_complete,
+    nether_decay_targets, nether_grass_decay_decays, nether_grass_grow, nether_grass_grow_converts,
+    nether_grass_grow_due, nether_grass_grow_targets, oak_generator_search, oak_replacement,
+    ore_branch, ore_drain, ore_pick, ore_roll, ore_spawn, ore_spawn_due, ore_targets, plant_boost,
+    plant_boost_exempt, plant_boost_targets, pos_as_long, pos_of_long, recipe_at, replenish_pick,
+    spread_choice, spread_fizzles, spread_gate, spread_installment, spread_offsets,
+    spread_origin_for, transfer_is_complete,
 };
 
 /// The aura bloom (`BlockAuraBloom("aura_bloom", …)`).
@@ -125,6 +127,10 @@ const OAK_GENERATOR: &str = "naturesaura:oak_generator";
 /// effect drains; its saved container key is also `aura`
 /// (`BasicAuraContainer.writeNBT`).
 const ANCIENT_LEAVES: &str = "naturesaura:ancient_leaves";
+/// The nether grass (`BlockNetherGrass`): its random tick decays a covered
+/// cell to netherrack (the Part below), and grass death's last arm and the
+/// growth effect convert to and from it.
+const NETHER_GRASS: &str = "naturesaura:nether_grass";
 /// The generator limit remover (`BlockGeneratorLimitRemover`, the Creational
 /// Catalyst): only its presence directly below a generator is gameplay.
 const LIMIT_REMOVER: &str = "naturesaura:generator_limit_remover";
@@ -262,6 +268,9 @@ static RECIPE_OUTPUTS: OnceLock<[ItemKey; RECIPE_COUNT]> = OnceLock::new();
 /// The breathless effect's key, requested once at registration: the tick
 /// hooks compare it per event instead of resolving the id each time.
 static BREATHLESS_KEY: OnceLock<EffectKey> = OnceLock::new();
+/// The nether grass block's key, requested once at registration: the decay
+/// Part compares it per random tick instead of resolving the id each time.
+static NETHER_GRASS_KEY: OnceLock<BlockKey> = OnceLock::new();
 /// The coin upstream draws from an unseeded `Random` in
 /// `shouldApplyEffectTickThisTick`; the port advances a splitmix64 counter
 /// instead (a recorded deviation: the period rule is exact, the coin
@@ -928,6 +937,91 @@ fn write_flower_consumed(nbt: &mut Compound, consumed: &FlowerConsumed) {
         list.push(Tag::Compound(saved));
     }
     nbt.insert(KEY_CONSUMED_RECENTLY.into(), Tag::List(list));
+}
+
+// ---------------------------------------------------------------------------
+// The nether grass block: its random-tick decay (`BlockNetherGrass`)
+// ---------------------------------------------------------------------------
+
+/// The decay candidates the random-tick Part queued since the last server
+/// tick: (dimension id, block position). The pin's face-sturdy query needs
+/// the game host, which a Part does not hold (`LevelWriteHost` exposes no
+/// sturdy read), so — the morered/createaddition precedent — the Part queues
+/// and `server_tick` resolves each candidate with the exact
+/// `LevelRef::block_face_sturdy` read the growth effect uses. Volatile, like
+/// the oak queue: an unloaded chunk's candidate is simply dropped.
+type DecayQueue = Vec<(String, [i32; 3])>;
+
+static DECAY_QUEUE: OnceLock<Mutex<DecayQueue>> = OnceLock::new();
+
+fn decay_queue() -> &'static Mutex<DecayQueue> {
+    DECAY_QUEUE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// `BlockNetherGrass.randomTick`: the engine picks this block only because
+/// its declaration carries `random_ticks` (upstream's `.randomTicks()`; the
+/// netherrack template does not tick randomly). The Part queues the cell and
+/// answers `Cancel` (handled): the template's own random tick is netherrack's
+/// no-op, and the conversion itself lands in the next server-tick drain.
+struct NetherGrassPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for NetherGrassPart {
+    fn random_tick(&self, _level: &mut dyn LevelWriteHost, event: &mut RandomTickEvent) -> Flow {
+        if NETHER_GRASS_KEY.get() != Some(&event.state.block()) {
+            return Flow::Continue;
+        }
+        let BlockPos { x, y, z } = event.pos;
+        decay_queue()
+            .lock()
+            .expect("nether grass decay queue lock poisoned")
+            .push((event.dimension.key().id().to_owned(), [x, y, z]));
+        Flow::Cancel
+    }
+}
+
+/// Drain the queued decay candidates (`BlockNetherGrass.randomTick`'s sturdy
+/// test and write): resolve the level by dimension id, require the cell to
+/// still hold the mod's nether grass, read the cell above face-sturdy down
+/// through `LevelRef::block_face_sturdy`, and convert only on `Some(true)`
+/// (the runtime rule; an unknown answer is inert). Recorded deviation: the
+/// read and write land at the next server-tick start after the engine's
+/// random pick (at most one tick), not inside the pick itself.
+fn drain_nether_grass_decay(host: &mut dyn ServerHost) {
+    let queued = std::mem::take(
+        &mut *decay_queue()
+            .lock()
+            .expect("nether grass decay queue lock poisoned"),
+    );
+    if queued.is_empty() {
+        return;
+    }
+    let Some(state) = host.block_state_id(NETHER_GRASS_DECAY_TARGET) else {
+        return;
+    };
+    for (dimension, pos) in queued {
+        let Some(level) = host.level(&dimension) else {
+            continue;
+        };
+        let Some(id) = block_id(host, level, pos) else {
+            continue;
+        };
+        let sturdy = level.block_face_sturdy(
+            host,
+            [pos[0], pos[1] + 1, pos[2]],
+            BlockFace::Down,
+            SupportType::Full,
+        );
+        if !nether_grass_decay_decays(&id, sturdy) {
+            continue;
+        }
+        let _ = level.set_block(
+            host,
+            pos,
+            state,
+            BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS,
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2266,6 +2360,7 @@ impl Hooks for Mod {
             return;
         };
         let tick = self.tick.fetch_add(1, Ordering::Relaxed) + 1;
+        drain_nether_grass_decay(host);
         if tick.is_multiple_of(EFFECT_TICKS) {
             effects_second(
                 host,
@@ -2461,6 +2556,10 @@ impl Hooks for Mod {
             },
         );
         r.block_part(altar, AltarClickPart);
+
+        let grass = r.block_key(NETHER_GRASS);
+        let _ = NETHER_GRASS_KEY.set(grass);
+        r.block_part(grass, NetherGrassPart);
 
         // The inhibitor carrier (`ModRegistry.java:293-296`): a plain 1x1
         // entity, tracking range 64, update interval 20, saving its rows.

@@ -1,0 +1,26 @@
+# The SDK package (2026-11-18): `src/runtime.rs` holds the pure rules and its 19
+# tests, `src/lib.rs` the one `impl Hooks`. `cargo horizon-mod` fetches the pinned
+# SDK into `.horizon/sdk/` on first use, which is what makes the crate compile; the
+# package itself is checked with `cargo horizon-mod check`/`fits` (see
+# VALIDATION.md and notes.md). The in-game e2e needs a launcher-built game and is
+# not part of CI.
+name: Nature's Aura (runtime)
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned Rust
+        run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
+      - name: Install the mod tool and fetch the pinned SDK
+        run: |
+          cargo install cargo-horizon-mod --locked
+          cargo horizon-mod build
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test

@@ -1356,6 +1356,25 @@ pub fn nether_grass_grow_targets(
 }
 
 // ---------------------------------------------------------------------------
+// Block behaviour: nether-grass random-tick decay (`BlockNetherGrass`)
+// ---------------------------------------------------------------------------
+
+/// What a covered nether grass decays to on its random tick
+/// (`Blocks.NETHERRACK.defaultBlockState()`).
+pub const NETHER_GRASS_DECAY_TARGET: &str = "minecraft:netherrack";
+
+/// Whether a randomly ticked block decays (`BlockNetherGrass.randomTick`):
+/// only the mod's own nether grass, and only when the cell above it is
+/// face-sturdy down. The sturdy answer is the glue's pin read
+/// (`LevelRef::block_face_sturdy` on the cell above, `Down`/`Full`); an
+/// unknown answer is inert, never a decay — upstream's boolean false there,
+/// and the growth slice's `None` precedent.
+#[must_use]
+pub fn nether_grass_decay_decays(block_id: &str, above_sturdy: Option<bool>) -> bool {
+    block_id == "naturesaura:nether_grass" && above_sturdy == Some(true)
+}
+
+// ---------------------------------------------------------------------------
 // Drain-spot passive effect: nether decay (`NetherDecayEffect`)
 // ---------------------------------------------------------------------------
 
@@ -4706,5 +4725,41 @@ mod tests {
             nether_grass_grow_targets(pos, &params, 40),
             nether_grass_grow_targets(pos, &params, 80)
         );
+    }
+
+    #[test]
+    fn nether_grass_decay_fires_only_covered() {
+        // `BlockNetherGrass.randomTick`: decay only when the cell above is
+        // face-sturdy down; an open cell (Some(false)) and every other block
+        // under a sturdy cell stay.
+        assert!(nether_grass_decay_decays(
+            "naturesaura:nether_grass",
+            Some(true)
+        ));
+        assert!(!nether_grass_decay_decays(
+            "naturesaura:nether_grass",
+            Some(false)
+        ));
+        assert!(!nether_grass_decay_decays(
+            "minecraft:netherrack",
+            Some(true)
+        ));
+        assert!(!nether_grass_decay_decays("minecraft:stone", Some(true)));
+        assert!(!nether_grass_decay_decays(
+            "minecraft:grass_block",
+            Some(true)
+        ));
+        assert!(!nether_grass_decay_decays(
+            "naturesaura:decayed_leaves",
+            Some(true)
+        ));
+    }
+
+    #[test]
+    fn nether_grass_decay_is_inert_on_an_unknown_sturdy_answer() {
+        // The pin's sturdy query answers None for an unloaded or unsupported
+        // cell; upstream's boolean false there is no decay either.
+        assert!(!nether_grass_decay_decays("naturesaura:nether_grass", None));
+        assert_eq!(NETHER_GRASS_DECAY_TARGET, "minecraft:netherrack");
     }
 }

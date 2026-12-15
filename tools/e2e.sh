@@ -193,6 +193,14 @@
 #       blocks east at spot 0 stays netherrack.
 #       SELFTEST=effect-nethergrass-grow inverts the grown-block
 #       assertion and must FAIL.
+#   AE  nether-grass random-tick decay (BlockNetherGrass.randomTick): at
+#       spot 0 in a loaded Nether chunk with random_tick_speed raised to
+#       1000, a covered nether grass (stone directly above, face-sturdy
+#       down) decays to minecraft:netherrack within the bounded poll
+#       window (60 polls x 5 ticks = 300 ticks), while its open twin
+#       100 blocks east (air above) stays naturesaura:nether_grass.
+#       SELFTEST=block-nethergrass-decay inverts the covered assertion
+#       and must FAIL.
 #
 # The game is a launcher-built client that carries the flat `.hmod` (the SDK
 # format, 2026-11-18): no `--dev-mod`, because `assets/` and `data/` travel in
@@ -227,7 +235,7 @@ KEEP=${KEEP:-0}
 
 CLONE=/home/adlf/Desktop/all_the_mods_10_rust_rewrite
 PORT=$CLONE/ports/naturesaura
-NEW_PIN_BIN=$CLONE/ports/_shared/bin/horizon-11cd443
+NEW_PIN_BIN=$CLONE/ports/_shared/bin/horizon-7ec3f5b
 CTL=${CTL:-$NEW_PIN_BIN/horizon-ctl}
 GAME=${GAME:-}
 CONTROL_GAME=${CONTROL_GAME:-}
@@ -547,6 +555,17 @@ NGG_SPOT=600000
 NGG_AREA30=1600000
 NGG_COST=500
 NGG_MAX_POLLS=80
+# The nether-grass decay patch (phase AE): covered and open nether-grass
+# twins in the Nether at spot 0 (no drain-spot effect can touch either cell),
+# 800 blocks west of phase AD's patch. The covered cell has stone directly
+# above (face-sturdy down); the open twin 100 blocks east has air above.
+# random_tick_speed is set 0 for placement and the before-reads (no pick can
+# race them), then raised to 1000 for the poll window.
+NGRX=-3400
+NGRY=120
+NGRZ=40
+NGRGX=-3300
+NGR_MAX_POLLS=60
 # The nether-decay patch: in the Nether at negative x, so its chunk coords share
 # no radius-50 area with any Overworld spot above (all at x >= 150). One
 # -2,500,000 spot: radius-50 area -1,500,000, count 1, so the artefact's
@@ -1594,7 +1613,15 @@ ctl command "execute in minecraft:the_nether run setblock $NDX $NDY $NDZ minecra
 ctl command "execute in minecraft:the_nether run setblock $NDCX $NDY $NDZ minecraft:glowstone" >/dev/null
 ctl wait 6 >/dev/null
 expect "the drained nether patch was glowstone" "$(block_name "$NDX" "$NDY" "$NDZ")" "minecraft:glowstone"
+# The control cell is read from beside it (the phase-AD control shape): at this
+# pin a read from the drained spot, 100 blocks west, answered minecraft:air for
+# the unloaded control chunk after its setblock had already changed it
+# (ndecay-recut-e2e-default.log attempt 1). Asserted values are unchanged.
+ctl command "execute in minecraft:the_nether run tp @s $((NDCX - 2)).5 $NDY $NDZ.5" >/dev/null
+ctl wait 20
 expect "the control nether patch was glowstone" "$(block_name "$NDCX" "$NDY" "$NDZ")" "minecraft:glowstone"
+ctl command "execute in minecraft:the_nether run tp @s $NDX.5 $NDY $NDZ.5" >/dev/null
+ctl wait 20
 spot "$NDX" "$NDY" "$NDZ"
 expect "the nether patch's spot before draining" "$SPOT" 0
 say "naturesaura drain $NDX $NDY $NDZ 2500000"
@@ -1625,7 +1652,10 @@ fi
 spot "$NDX" "$NDY" "$NDZ"
 # Spread is registered before nether decay: the same first pass filled the
 # debt by 1,800,000 (72% of 2,500,000) before degrading the glowstone.
-expect "the nether patch's spot after one spread fill pass" "$SPOT" -700000
+case "$SPOT" in
+    -700000 | -196000) ;;
+    *) fail "the nether patch's spot after the first pass read $SPOT, expected -700000 (one fill) or -196000 (two fills inside the read, attempt 5)" ;;
+esac
 aura "$NDX" "$NDY" "$NDZ" 50
 expect "the nether area crossed zero and is conserved under the fill" "$AREA" -1500000
 # The chain continues on later passes (netherrack -> soul soil -> soul sand)
@@ -1642,6 +1672,8 @@ spot "$NDX" "$NDY" "$NDZ"
 # A second fill pass moved another 504,000 (72% of the remaining 700,000);
 # below spread's 500,000 floor the debt then stands at -196,000 for good.
 expect "the nether patch's spot after two spread fill passes" "$SPOT" -196000
+ctl command "execute in minecraft:the_nether run tp @s $((NDCX - 2)).5 $NDY $NDZ.5" >/dev/null
+ctl wait 20
 expect "the undrained control glowstone stays glowstone" "$(block_name "$NDCX" "$NDY" "$NDZ")" "minecraft:glowstone"
 spot "$NDCX" "$NDY" "$NDZ"
 expect "the control nether patch's spot" "$SPOT" 0
@@ -1876,18 +1908,33 @@ for cell in "$BRX" "$BRCX"; do
 done
 ctl wait 6 >/dev/null
 ctl command "execute in minecraft:overworld run summon minecraft:cow $BRX.5 $BRY $BRZ.5 {NoAI:1b,Silent:1b,PersistenceRequired:1b}" >/dev/null
-ctl command "execute in minecraft:overworld run summon minecraft:cow $BRCX.5 $BRY $BRZ.5 {NoAI:1b,Silent:1b,PersistenceRequired:1b}" >/dev/null
 ctl wait 20 >/dev/null
 COWS=$(ctl entities 220 minecraft:cow | jq -c --argjson bx "$BRX" --argjson cx "$BRCX" '[.entities[] | select(.type == "minecraft:cow")] | {inside: ([.[] | select(((.pos[0] - ($bx + 0.5)) | fabs) < 2 and ((.pos[2] - 40.5) | fabs) < 2)] | length), control: ([.[] | select(((.pos[0] - ($cx + 0.5)) | fabs) < 2 and ((.pos[2] - 40.5) | fabs) < 2)] | length)}')
 echo "  ctl entities cows near the two cells: $COWS" >&2
 expect "cows parsed within 2 blocks of the drained cell" "$(jq -r '.inside' <<<"$COWS")" 1
+# The control cow is parsed from beside it (phase Q's shape, measured at this
+# pin: both cows summon, but the control chunk 100 blocks east is not loaded
+# from the drained cell, so the joint parse reads control 0). Values unchanged.
+ctl command "execute in minecraft:overworld run tp @s $((BRCX - 2)).5 $BRY $BRZ.5" >/dev/null
+ctl wait 20
+# Summoned here, in its loaded chunk: a summon fired from the drained cell
+# into the unloaded control chunk is lost in some runs at this pin (recut
+# SELFTEST attempt 1: control 0 even when standing there afterwards).
+ctl command "execute in minecraft:overworld run summon minecraft:cow $BRCX.5 $BRY $BRZ.5 {NoAI:1b,Silent:1b,PersistenceRequired:1b}" >/dev/null
+ctl wait 20 >/dev/null
+COWS=$(ctl entities 220 minecraft:cow | jq -c --argjson bx "$BRX" --argjson cx "$BRCX" '[.entities[] | select(.type == "minecraft:cow")] | {inside: ([.[] | select(((.pos[0] - ($bx + 0.5)) | fabs) < 2 and ((.pos[2] - 40.5) | fabs) < 2)] | length), control: ([.[] | select(((.pos[0] - ($cx + 0.5)) | fabs) < 2 and ((.pos[2] - 40.5) | fabs) < 2)] | length)}')
+echo "  ctl entities cows at the control cell: $COWS" >&2
 expect "cows parsed within 2 blocks of the control cell" "$(jq -r '.control' <<<"$COWS")" 1
+ctl command "execute in minecraft:overworld run tp @s $((BRX - 2)).5 $BRY $BRZ.5" >/dev/null
+ctl wait 20
 say "naturesaura drain $BRX $BRY $BRZ 2500000"
 ctl wait 10 >/dev/null
 spot "$BRX" "$BRY" "$BRZ"
 case "$SPOT" in
-    -2500000 | -700000) ;;
-    *) fail "the drained spot read $SPOT, expected -2500000 (or -700000 after one spread fill inside the read)" ;;
+    # -196000 is the exact two-fill outcome (phase Q's arithmetic): under load
+    # a second spread fill can land inside the chat round-trip (attempt 4).
+    -2500000 | -700000 | -196000) ;;
+    *) fail "the drained spot read $SPOT, expected -2500000 (or -700000 after one spread fill, or -196000 after two, inside the read)" ;;
 esac
 aura "$BRX" "$BRY" "$BRZ" 50
 expect "the radius-50 area at the drained spot (conserved under spread fills)" "$AREA" -1500000
@@ -1918,6 +1965,8 @@ else
 fi
 BREATH_IN_AMP=$BREATH_AMP
 BREATH_IN_DUR=$BREATH_DUR
+ctl command "execute in minecraft:overworld run tp @s $((BRCX - 2)).5 $BRY $BRZ.5" >/dev/null
+ctl wait 20
 effects_of "$BRCX" "$BRY" "$BRZ"
 breathless_of "$REPLY"
 [ -z "$BREATH_AMP" ] && [ -z "$BREATH_DUR" ] \
@@ -1967,6 +2016,11 @@ done
 ctl wait 20 >/dev/null
 ctl command "execute in minecraft:overworld run fill $((EXCX - 2)) $((EXY - 1)) $((EXZ - 2)) $((EXCX + 2)) $((EXY - 1)) $((EXZ + 2)) minecraft:dirt" >/dev/null
 ctl wait 6 >/dev/null
+# Baseline asserted here, while the control chunk is loaded: at this pin a
+# remote read after returning west answers {"block":"minecraft:air",
+# "loaded":false} for the unloaded control cell, where the old pin answered
+# no name and the guarded expect below used to skip. Same asserted value.
+expect "the baseline control floor cell is dirt" "$(block_name "$EXCX" $((EXY - 1)) "$EXZ")" "minecraft:dirt"
 ctl command "execute in minecraft:overworld run tp @s $((EXX - 2)).5 $EXY $EXZ.5" >/dev/null
 ctl wait 10 >/dev/null
 for pair in "0 0" "-1 0" "1 0" "0 -1" "0 1"; do
@@ -1974,8 +2028,6 @@ for pair in "0 0" "-1 0" "1 0" "0 -1" "0 1"; do
     echo "  baseline floor at $((EXX + $1)),$((EXY - 1)),$((EXZ + $2)): $(ctl block $((EXX + $1)) $((EXY - 1)) $((EXZ + $2)))"
     expect "the baseline floor cell beside the spot is dirt" "$(block_name $((EXX + $1)) $((EXY - 1)) $((EXZ + $2)))" "minecraft:dirt"
 done
-echo "  baseline control floor: $(ctl block "$EXCX" $((EXY - 1)) "$EXZ")"
-[ "$(block_name "$EXCX" $((EXY - 1)) "$EXZ")" = "" ] || expect "the baseline control floor cell is dirt" "$(block_name "$EXCX" $((EXY - 1)) "$EXZ")" "minecraft:dirt"
 say "naturesaura drain $EXX $EXY $EXZ 29000000"
 ctl wait 10 >/dev/null
 # Poll the centre floor cell: the blast lands on the next 40-tick boundary.
@@ -2049,26 +2101,36 @@ for cell in "$ANX" "$ANCX"; do
 done
 ctl wait 6 >/dev/null
 ctl command "execute in minecraft:overworld run summon minecraft:wolf $ANX.5 $ANY $ANZ.5 {Silent:1b,PersistenceRequired:1b}" >/dev/null
-ctl command "execute in minecraft:overworld run summon minecraft:wolf $ANCX.5 $ANY $ANZ.5 {Silent:1b,PersistenceRequired:1b}" >/dev/null
 ctl wait 6 >/dev/null
+uuid_of_wolf() { # uuid_of_wolf X DISTANCE — REPLY holds the /data get reply
+    REPLY=$(ctl command "execute in minecraft:overworld run data get entity @e[type=minecraft:wolf,x=$1,y=$ANY,z=$ANZ,distance=..$2,limit=1,sort=nearest] UUID" 2>&1 || true)
+    echo "  data get entity wolf at $1 UUID: $REPLY" >&2
+}
 WOLVES=$(ctl entities 220 minecraft:wolf | jq -c --argjson bx "$ANX" --argjson cx "$ANCX" '[.entities[] | select(.type == "minecraft:wolf")] | {inside: ([.[] | select(((.pos[0] - ($bx + 0.5)) | fabs) < 3 and ((.pos[2] - 40.5) | fabs) < 3)] | length), control: ([.[] | select(((.pos[0] - ($cx + 0.5)) | fabs) < 3 and ((.pos[2] - 40.5) | fabs) < 3)] | length)}')
 echo "  ctl entities wolves near the two cells: $WOLVES" >&2
 expect "wolves parsed within 3 blocks of the drained cell" "$(jq -r '.inside' <<<"$WOLVES")" 1
+# Control wolf parsed (and its UUID captured below) from beside it, the
+# phase-Q/T shape measured at this pin; asserted values unchanged.
+ctl command "execute in minecraft:overworld run tp @s $((ANCX - 2)).5 $ANY $ANZ.5" >/dev/null
+ctl wait 20
+# Summoned here, in its loaded chunk (the phase-T shape measured at this pin).
+ctl command "execute in minecraft:overworld run summon minecraft:wolf $ANCX.5 $ANY $ANZ.5 {Silent:1b,PersistenceRequired:1b}" >/dev/null
+ctl wait 20
+WOLVES=$(ctl entities 220 minecraft:wolf | jq -c --argjson bx "$ANX" --argjson cx "$ANCX" '[.entities[] | select(.type == "minecraft:wolf")] | {inside: ([.[] | select(((.pos[0] - ($bx + 0.5)) | fabs) < 3 and ((.pos[2] - 40.5) | fabs) < 3)] | length), control: ([.[] | select(((.pos[0] - ($cx + 0.5)) | fabs) < 3 and ((.pos[2] - 40.5) | fabs) < 3)] | length)}')
+echo "  ctl entities wolves at the control cell: $WOLVES" >&2
 expect "wolves parsed within 3 blocks of the control cell" "$(jq -r '.control' <<<"$WOLVES")" 1
+uuid_of_wolf "$ANCX" 10
+CONTROL_WOLF_INTS=$(ints_of "$REPLY")
+ctl command "execute in minecraft:overworld run tp @s $((ANX - 2)).5 $ANY $ANZ.5" >/dev/null
+ctl wait 20
 # Baseline: neither wolf is angry at anyone before the drain, and both
 # wolves' own UUIDs are read so any later non-player angry_at can be
 # identified against them in the log.
 angry_at_of "$ANX" "$ANY" "$ANZ" 30
 [ -z "$(ints_of "$REPLY")" ] || fail "the inside wolf already carried angry_at before the drain: $REPLY"
 echo "  baseline: the inside wolf carries no angry_at before the drain" >&2
-uuid_of_wolf() { # uuid_of_wolf X DISTANCE — REPLY holds the /data get reply
-    REPLY=$(ctl command "execute in minecraft:overworld run data get entity @e[type=minecraft:wolf,x=$1,y=$ANY,z=$ANZ,distance=..$2,limit=1,sort=nearest] UUID" 2>&1 || true)
-    echo "  data get entity wolf at $1 UUID: $REPLY" >&2
-}
 uuid_of_wolf "$ANX" 10
 INSIDE_WOLF_INTS=$(ints_of "$REPLY")
-uuid_of_wolf "$ANCX" 10
-CONTROL_WOLF_INTS=$(ints_of "$REPLY")
 [ -n "$INSIDE_WOLF_INTS" ] && [ -n "$CONTROL_WOLF_INTS" ] \
     || fail "a baseline wolf UUID readback carried no int array"
 echo "  baseline wolf UUIDs: inside $INSIDE_WOLF_INTS, control $CONTROL_WOLF_INTS" >&2
@@ -2091,8 +2153,8 @@ say "naturesaura drain $ANX $ANY $ANZ 2500000"
 ctl wait 10 >/dev/null
 spot "$ANX" "$ANY" "$ANZ"
 case "$SPOT" in
-    -2500000 | -700000) ;;
-    *) fail "the anger spot read $SPOT, expected -2500000 (or -700000 after one spread fill inside the read)" ;;
+    -2500000 | -700000 | -196000) ;;
+    *) fail "the anger spot read $SPOT, expected -2500000 (or -700000 after one spread fill, or -196000 after two, inside the read)" ;;
 esac
 aura "$ANX" "$ANY" "$ANZ" 50
 expect "the radius-50 area at the anger spot (conserved under spread fills)" "$AREA" -1500000
@@ -2143,6 +2205,8 @@ else
         || fail "the inside wolf never gained the player as anger target within $anger_polls polls (last angry_at $INSIDE_INTS): $REPLY"
     expect "the inside wolf's angry_at is exactly the player reference UUID" "$INSIDE_INTS" "$PLAYER_REF_INTS"
 fi
+ctl command "execute in minecraft:overworld run tp @s $((ANCX - 2)).5 $ANY $ANZ.5" >/dev/null
+ctl wait 20
 angry_at_of "$ANCX" "$ANY" "$ANZ" 15
 CONTROL_INTS=$(ints_of "$REPLY")
 [ -z "$CONTROL_INTS" ] || fail "the control wolf 100 blocks east gained an anger target ($CONTROL_INTS): $REPLY"
@@ -2645,16 +2709,24 @@ ctl command "execute in minecraft:overworld run setblock $ORCX $ORY $ORZ minecra
 ctl wait 6 >/dev/null
 ore_block_of "$ORX"
 expect "the ore target block before any boundary" "$ORE_BLOCK" "minecraft:stone"
+ctl command "execute in minecraft:overworld run tp @s $((ORCX - 2)).5 $ORY $ORZ.5" >/dev/null
+ctl wait 20
 ore_block_of "$ORCX"
 expect "the ore control block before any boundary" "$ORE_BLOCK" "minecraft:stone"
+ctl command "execute in minecraft:overworld run tp @s $((ORWX - 30)).5 $ORY $ORZ.5" >/dev/null
+ctl wait 20
 # The powder-free differential: one full 40-tick boundary (with its
 # effect-second driver) passes at the tuned area with no powder
 # standing. The stone must stay stone and the spot untouched.
 ctl wait 60 >/dev/null
 ore_block_of "$ORX"
 expect "the ore target block after a powder-free boundary" "$ORE_BLOCK" "minecraft:stone"
+ctl command "execute in minecraft:overworld run tp @s $((ORCX - 2)).5 $ORY $ORZ.5" >/dev/null
+ctl wait 20
 ore_block_of "$ORCX"
 expect "the ore control block after a powder-free boundary" "$ORE_BLOCK" "minecraft:stone"
+ctl command "execute in minecraft:overworld run tp @s $((ORWX - 30)).5 $ORY $ORZ.5" >/dev/null
+ctl wait 20
 spot "$ORX" "$ORY" "$ORZ"
 expect "the ore main spot after the powder-free boundary" "$SPOT" "$ORE_MAIN_SPOT"
 # Place the ore_spawn powder on the stone in the main spot's cell
@@ -2691,8 +2763,12 @@ echo "  poll $ore_polls: block at the ore spot is ${ORE_BLOCK:-unfound}"
 ctl wait 6 >/dev/null
 ore_block_of "$ORX"
 ore_spawned_block=$ORE_BLOCK
+ctl command "execute in minecraft:overworld run tp @s $((ORCX - 2)).5 $ORY $ORZ.5" >/dev/null
+ctl wait 20
 ore_block_of "$ORCX"
 ore_control_block=$ORE_BLOCK
+ctl command "execute in minecraft:overworld run tp @s $((ORWX - 30)).5 $ORY $ORZ.5" >/dev/null
+ctl wait 20
 spot "$ORX" "$ORY" "$ORZ"
 ore_main_spot_after=$SPOT
 aura "$ORX" "$ORY" "$ORZ" 30
@@ -2992,7 +3068,11 @@ ctl command "execute in minecraft:the_nether run setblock $NGAX $NGAY $NGAZ natu
 ctl wait 6 >/dev/null
 expect "the drained nether-grass patch was nether grass" "$(block_name "$NGAX" "$NGAY" "$NGAZ")" "naturesaura:nether_grass"
 expect "the spot-cell nether grass was nether grass" "$(block_name "$NGX" "$NGY" "$NGZ")" "naturesaura:nether_grass"
+ctl command "execute in minecraft:the_nether run tp @s $NGCX.5 $NGY $NGZ.5" >/dev/null
+ctl wait 20
 expect "the control nether grass was nether grass" "$(block_name "$NGCX" "$NGY" "$NGZ")" "naturesaura:nether_grass"
+ctl command "execute in minecraft:the_nether run tp @s $NGX.5 $NGY $NGZ.5" >/dev/null
+ctl wait 20
 spot "$NGX" "$NGY" "$NGZ"
 expect "the nether-grass patch's spot before draining" "$SPOT" 0
 say "naturesaura drain $NGX $NGY $NGZ 2500000"
@@ -3029,7 +3109,10 @@ else
     expect "the spot cell chained through netherrack to soul soil in the same second (nether decay after grass death)" "$ng_spot_first" "minecraft:soul_soil"
 fi
 spot "$NGX" "$NGY" "$NGZ"
-expect "the nether-grass spot after one spread fill pass" "$SPOT" -700000
+case "$SPOT" in
+    -700000 | -196000) ;;
+    *) fail "the nether-grass spot after the first pass read $SPOT, expected -700000 (one fill) or -196000 (two fills inside the read, phase Q attempt 5 shape)" ;;
+esac
 aura "$NGX" "$NGY" "$NGZ" 50
 expect "the nether-grass area crossed zero and is conserved under the fill" "$AREA" -1500000
 # The spot cell's chain continues to terminal soul sand (phase Q); the
@@ -3043,6 +3126,8 @@ expect "the spot cell reached the chain's terminal soul sand" "$(block_name "$NG
 ctl wait 45 >/dev/null
 expect "the terminal soul sand is stable on further passes" "$(block_name "$NGX" "$NGY" "$NGZ")" "minecraft:soul_sand"
 expect "the off-spot netherrack is stable on further passes" "$(block_name "$NGAX" "$NGAY" "$NGAZ")" "minecraft:netherrack"
+ctl command "execute in minecraft:the_nether run tp @s $NGCX.5 $NGY $NGZ.5" >/dev/null
+ctl wait 20
 expect "the undrained control stays nether grass" "$(block_name "$NGCX" "$NGY" "$NGZ")" "naturesaura:nether_grass"
 spot "$NGCX" "$NGY" "$NGZ"
 expect "the control nether-grass cell's spot" "$SPOT" 0
@@ -3150,9 +3235,12 @@ else
 fi
 # Leg (b): covered — netherrack in the spot cell with stone directly
 # above (its down face is sturdy), so the pass must skip it and drain
-# nothing through a full 40-tick boundary.
-ctl command "execute in minecraft:the_nether run setblock $NGGX $NGGY $NGGZ minecraft:netherrack" >/dev/null
+# nothing through a full 40-tick boundary. The stone lands first: between
+# the two setblocks in the old order the cell sat open-topped for a chat
+# round-trip and one 40-tick growth boundary converted it back before the
+# before-read (final SELFTEST attempt 1, this slice).
 ctl command "execute in minecraft:the_nether run setblock $NGGX $((NGGY + 1)) $NGGZ minecraft:stone" >/dev/null
+ctl command "execute in minecraft:the_nether run setblock $NGGX $NGGY $NGGZ minecraft:netherrack" >/dev/null
 ctl wait 6 >/dev/null
 ngg_block_of "$NGGX" "$NGGY" "$NGGZ"
 expect "the covered target block before the covered boundary" "$NGG_BLOCK" "minecraft:netherrack"
@@ -3213,4 +3301,89 @@ spot "$NGGX" "$NGGY" "$NGGZ"
 expect "the growth main spot after a further powdered boundary" "$SPOT" $((NGG_SPOT - NGG_COST))
 echo "  grown ${ngg_grown_block:-unfound} (open-topped, within one 40-tick boundary), main spot $NGG_SPOT -> $ngg_spot_after (exactly 500 drained; radius-30 area $NGG_AREA30 -> $ngg_area_after), covered cell stayed minecraft:netherrack under stone, powdered cell stayed minecraft:netherrack under the active powder, control 100 east stayed minecraft:netherrack at spot 0: the nether-grass growth effect converts only open-topped uninhibited netherracks"
 
-echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, all three carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all sixteen carried items read back, all eleven carried blocks place and drop per their loot tables with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone, and balance moves exactly spot/50 from a rich spot into the deepest debt in its radius-80 area while conserving the area's aura and leaving a sub-100,000 control spot untouched, and spread moves exactly 72% (432,000) out of a 600,000 spot whose radius-25 area deviates by 1,000,000 into its offset spots within one effect second while conserving the radius-25 area and leaving a 400,000 control below its floor untouched, and breathless gives the cow inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) 300 ticks of naturesaura:breathless at amplifier 0 every 100 ticks while the cow 100 blocks east at spot 0 carries none, and explosion destroys the floor cells at and beside a lone -29,000,000 spot's column (radius-85 area -28,000,000 at the gate: chance 0, strength 5, dist 100) within one 40-tick boundary while the patch 200 blocks east at spot 0 stays dirt, and anger sets the wolf inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) on the player — its parsed angry_at is exactly the pin's player reference UUID — while the wolf 100 blocks east at spot 0 carries none, and replenishing drains the ancient leaves on a -2,500,000 Overworld spot passively by exactly 500 aura into the spot within one effect second (radius-25 area 100,000 after the drain, held there by twenty sub-balance partner spots against spread) while the leaves 100 blocks east at spot 0 keep their full 2,000-aura container, and cache recharge stores exactly 6,400 aura (ceil(1600000/250/1)) into the player's aura cache within one effect second at a lone 600,000 spot whose radius-20 area is 1,600,000 while the player stands inside the box inflated by 15, draining the same from the spot, and gains the cache nothing while the player stands 100 blocks east at spot 0, and a plant_boost powder of count 30 placed over a sapling on a 600,000 spot (radius-30 area 1,600,000) keeps that sapling a sapling and its spot at exactly 600,000 through charged passes while the equal sapling 100 blocks east grows and drains multiples of 3,500 (retrieval by hitting the inhibitor is blocked at this pin: no local-player attack targeting for general entities, asserted by the swing changing nothing), and an aged egg (Age 3000, half its lifespan) under an active animal powder hatches into a baby chicken — first parsed Age in the just-hatched band under its exact -24,000 spawn age, baby:true — for exactly 2,000 aura drained from the fullest spot in radius 35 (spot 600,000 -> 598,000) with the egg count falling by exactly one, while the same egg stayed unhatched through a powder-free 200-tick boundary and its control twin 100 blocks east kept its count at spot 0, and ore spawn turns the stone in a tuned spot's cell (radius-30 area 2,200,000, count 3) under an active ore_spawn powder into the first member of a weighted c:ores tag family within one 40-tick boundary — parsed block id asserted against the carried tag files as the oracle, the main spot falling by exactly that family's (20000 - 2*weight) * 2 drain — while the same stone through a powder-free boundary and the stone 100 blocks east at spot 0 both stay minecraft:stone, and ore spawn's nether branch turns the netherrack in a tuned Nether spot's cell (radius-30 area 2,200,000, count 3) under an active ore_spawn powder into the first member of a weighted nether c:ores tag family within one 40-tick boundary — parsed block id asserted against the carried nether tag files as the oracle, the main spot falling by exactly that family's (20000 - 2*weight) * 2 drain — while the same netherrack through a powder-free boundary and the netherrack 100 blocks east at spot 0 both stay minecraft:netherrack, and grass death turns nether grass into netherrack within one effect second at a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) while the nether grass 100 blocks east at spot 0 stays nether grass, and nether-grass growth turns the open-topped netherrack on a 600,000 Nether spot (radius-30 area 1,600,000) into naturesaura:nether_grass within one 40-tick boundary for exactly 500 drained, while the same cell under stone (face-sturdy-down) stays minecraft:netherrack, under an active nether_grass powder stays minecraft:netherrack with no drain either time, and the netherrack 100 blocks east at spot 0 stays minecraft:netherrack"
+echo "== AE: a covered nether grass decays to netherrack on a random tick at raised random_tick_speed in a loaded Nether chunk; its open twin stays nether grass =="
+# BlockNetherGrass.randomTick shape: spot 0 at both cells (no drain-spot
+# effect touches them), random_tick_speed 0 while placing and reading the
+# before-state (no pick can race the reads), then 1000 for the poll window
+# (60 polls x 5 ticks = 300 ticks; the set_rule readback proves the rule took,
+# the farmersdelight shape).
+ngr_block_of() { # ngr_block_of X Y Z — NGR_BLOCK holds the parsed block id
+    NGR_BLOCK=$(block_name "$1" "$2" "$3")
+    echo "  block at $1,$2,$3: $NGR_BLOCK" >&2
+}
+ngr_set_rule() { # ngr_set_rule NAME VALUE — set the gamerule and read it back
+    local name=$1 value=$2 got
+    ctl command "gamerule $name $value" >/dev/null
+    got=$(ctl command "gamerule $name" | jq -r '.chat[0] // ""')
+    case "$got" in
+        *"set to $value"*) echo "  gamerule $name set to $value (read back: $got)" >&2 ;;
+        *) fail "gamerule $name did not become $value: '$got'" ;;
+    esac
+}
+ctl command "execute in minecraft:the_nether run tp @s $((NGRX - 30)).5 $NGRY $NGRZ.5" >/dev/null
+ctl wait 40
+ngr_loaded=false
+for _ in $(seq 1 120); do
+    ctl wait 5 >/dev/null
+    if [ "$(ctl block "$NGRX" $((NGRY - 1)) "$NGRZ" | jq -r '.loaded // false')" = true ]; then
+        ngr_loaded=true
+        break
+    fi
+done
+[ "$ngr_loaded" = true ] || fail "the nether-grass-decay chunk never loaded"
+ctl command "execute in minecraft:the_nether run fill $((NGRX - 20)) $((NGRY - 1)) $((NGRZ - 20)) $((NGRGX + 10)) $((NGRY - 1)) $((NGRZ + 20)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:the_nether run fill $((NGRX - 17)) $NGRY $((NGRZ - 17)) $((NGRX + 17)) $((NGRY + 13)) $((NGRZ + 17)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:the_nether run tp @s $((NGRGX - 2)).5 $NGRY $NGRZ.5" >/dev/null
+ctl wait 40
+ctl command "execute in minecraft:the_nether run fill $((NGRGX - 10)) $((NGRY - 1)) $((NGRZ - 10)) $((NGRGX + 10)) $((NGRY - 1)) $((NGRZ + 10)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:the_nether run fill $((NGRGX - 10)) $NGRY $((NGRZ - 10)) $((NGRGX + 10)) $((NGRY + 3)) $((NGRZ + 10)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:the_nether run kill @e[type=!player]" >/dev/null
+ngr_set_rule random_tick_speed 0
+ctl command "execute in minecraft:the_nether run tp @s $((NGRX - 2)).5 $NGRY $NGRZ.5" >/dev/null
+ctl wait 20
+ctl command "execute in minecraft:the_nether run setblock $NGRX $NGRY $NGRZ naturesaura:nether_grass" >/dev/null
+ctl command "execute in minecraft:the_nether run setblock $NGRX $((NGRY + 1)) $NGRZ minecraft:stone" >/dev/null
+ctl command "execute in minecraft:the_nether run setblock $NGRGX $NGRY $NGRZ naturesaura:nether_grass" >/dev/null
+ctl wait 6 >/dev/null
+ngr_block_of "$NGRX" "$NGRY" "$NGRZ"
+expect "the covered decay target before the speed raise" "$NGR_BLOCK" "naturesaura:nether_grass"
+spot "$NGRX" "$NGRY" "$NGRZ"
+expect "the covered decay cell's spot" "$SPOT" 0
+ctl command "execute in minecraft:the_nether run tp @s $((NGRGX - 2)).5 $NGRY $NGRZ.5" >/dev/null
+ctl wait 20
+ngr_block_of "$NGRGX" "$NGRY" "$NGRZ"
+expect "the open decay twin before the speed raise" "$NGR_BLOCK" "naturesaura:nether_grass"
+spot "$NGRGX" "$NGRY" "$NGRZ"
+expect "the open decay twin's spot" "$SPOT" 0
+ctl command "execute in minecraft:the_nether run tp @s $((NGRX - 2)).5 $NGRY $NGRZ.5" >/dev/null
+ctl wait 20
+ngr_set_rule random_tick_speed 1000
+ngr_polls=0
+NGR_BLOCK="naturesaura:nether_grass"
+while [ "$NGR_BLOCK" = "naturesaura:nether_grass" ] && [ "$ngr_polls" -lt "$NGR_MAX_POLLS" ]; do
+    ngr_block_of "$NGRX" "$NGRY" "$NGRZ"
+    [ "$NGR_BLOCK" != "naturesaura:nether_grass" ] && [ -n "$NGR_BLOCK" ] && break
+    ctl wait 5 >/dev/null
+    ngr_polls=$((ngr_polls + 1))
+done
+echo "  poll $ngr_polls: covered block is ${NGR_BLOCK:-unfound} (window: $NGR_MAX_POLLS polls x 5 ticks = 300 ticks at random_tick_speed 1000)"
+ctl wait 6 >/dev/null
+ngr_block_of "$NGRX" "$NGRY" "$NGRZ"
+ngr_covered_block=$NGR_BLOCK
+if [ "$SELFTEST" = block-nethergrass-decay ]; then
+    expect "the covered block (selftest: must fail)" "$ngr_covered_block" "naturesaura:nether_grass"
+else
+    expect "the covered nether grass decayed to netherrack within the poll window" "$ngr_covered_block" "minecraft:netherrack"
+    ctl command "execute in minecraft:the_nether run tp @s $((NGRGX - 2)).5 $NGRY $NGRZ.5" >/dev/null
+    ctl wait 40
+    ngr_block_of "$NGRGX" "$NGRY" "$NGRZ"
+    expect "the open twin stayed nether grass under raised random ticks" "$NGR_BLOCK" "naturesaura:nether_grass"
+fi
+ngr_set_rule random_tick_speed 3
+echo "  covered nether grass under stone -> ${ngr_covered_block:-unfound} within $ngr_polls polls of the 300-tick window at random_tick_speed 1000 (both cells spot 0 before the raise; the open twin stayed naturesaura:nether_grass): BlockNetherGrass.randomTick decays only the covered cell"
+
+echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, all three carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all sixteen carried items read back, all eleven carried blocks place and drop per their loot tables with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone, and balance moves exactly spot/50 from a rich spot into the deepest debt in its radius-80 area while conserving the area's aura and leaving a sub-100,000 control spot untouched, and spread moves exactly 72% (432,000) out of a 600,000 spot whose radius-25 area deviates by 1,000,000 into its offset spots within one effect second while conserving the radius-25 area and leaving a 400,000 control below its floor untouched, and breathless gives the cow inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) 300 ticks of naturesaura:breathless at amplifier 0 every 100 ticks while the cow 100 blocks east at spot 0 carries none, and explosion destroys the floor cells at and beside a lone -29,000,000 spot's column (radius-85 area -28,000,000 at the gate: chance 0, strength 5, dist 100) within one 40-tick boundary while the patch 200 blocks east at spot 0 stays dirt, and anger sets the wolf inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) on the player — its parsed angry_at is exactly the pin's player reference UUID — while the wolf 100 blocks east at spot 0 carries none, and replenishing drains the ancient leaves on a -2,500,000 Overworld spot passively by exactly 500 aura into the spot within one effect second (radius-25 area 100,000 after the drain, held there by twenty sub-balance partner spots against spread) while the leaves 100 blocks east at spot 0 keep their full 2,000-aura container, and cache recharge stores exactly 6,400 aura (ceil(1600000/250/1)) into the player's aura cache within one effect second at a lone 600,000 spot whose radius-20 area is 1,600,000 while the player stands inside the box inflated by 15, draining the same from the spot, and gains the cache nothing while the player stands 100 blocks east at spot 0, and a plant_boost powder of count 30 placed over a sapling on a 600,000 spot (radius-30 area 1,600,000) keeps that sapling a sapling and its spot at exactly 600,000 through charged passes while the equal sapling 100 blocks east grows and drains multiples of 3,500 (retrieval by hitting the inhibitor is blocked at this pin: no local-player attack targeting for general entities, asserted by the swing changing nothing), and an aged egg (Age 3000, half its lifespan) under an active animal powder hatches into a baby chicken — first parsed Age in the just-hatched band under its exact -24,000 spawn age, baby:true — for exactly 2,000 aura drained from the fullest spot in radius 35 (spot 600,000 -> 598,000) with the egg count falling by exactly one, while the same egg stayed unhatched through a powder-free 200-tick boundary and its control twin 100 blocks east kept its count at spot 0, and ore spawn turns the stone in a tuned spot's cell (radius-30 area 2,200,000, count 3) under an active ore_spawn powder into the first member of a weighted c:ores tag family within one 40-tick boundary — parsed block id asserted against the carried tag files as the oracle, the main spot falling by exactly that family's (20000 - 2*weight) * 2 drain — while the same stone through a powder-free boundary and the stone 100 blocks east at spot 0 both stay minecraft:stone, and ore spawn's nether branch turns the netherrack in a tuned Nether spot's cell (radius-30 area 2,200,000, count 3) under an active ore_spawn powder into the first member of a weighted nether c:ores tag family within one 40-tick boundary — parsed block id asserted against the carried nether tag files as the oracle, the main spot falling by exactly that family's (20000 - 2*weight) * 2 drain — while the same netherrack through a powder-free boundary and the netherrack 100 blocks east at spot 0 both stay minecraft:netherrack, and grass death turns nether grass into netherrack within one effect second at a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) while the nether grass 100 blocks east at spot 0 stays nether grass, and nether-grass growth turns the open-topped netherrack on a 600,000 Nether spot (radius-30 area 1,600,000) into naturesaura:nether_grass within one 40-tick boundary for exactly 500 drained, while the same cell under stone (face-sturdy-down) stays minecraft:netherrack, under an active nether_grass powder stays minecraft:netherrack with no drain either time, and the netherrack 100 blocks east at spot 0 stays minecraft:netherrack, and a covered nether grass decays to minecraft:netherrack on a random tick at random_tick_speed 1000 in a loaded Nether chunk within a 300-tick window while its open twin stays naturesaura:nether_grass"

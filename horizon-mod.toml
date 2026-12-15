@@ -13,7 +13,7 @@
 # until the maintainer approves publishing (ARCHITECTURE.md §8).
 id = "naturesaura"
 name = "Nature's Aura"
-version = "0.2.25"
+version = "0.2.26"
 description = """A port of Nature's Aura for Horizon: the chunk aura store (1,000,000 at the base plus
 its drain spots), the aura bloom that fills 150,000 aura once when it appears, and the nature's
 altar — its 9x4x9 multiblock, its 500,000-aura container, 300 aura a tick pulled from the area it
@@ -71,8 +71,9 @@ under the powder into a weighted member of the nether c:ores tags
 positive spot whose radius-30 area reaches 1,500,000 aura, the nether-grass
 growth effect turns an open-topped netherracks-tag block into nether grass
 for exactly 500 aura drained from the fullest spot in radius 25, unless an
-active nether_grass powder inhibits that cell. The other
-blocks and items, 31 catalyst recipes, the RF converter and the client aura overlay are not
+active nether_grass powder inhibits that cell. On a random tick, a covered
+nether grass (a face-sturdy block directly above it) decays to netherrack.
+The other blocks and items, 31 catalyst recipes, the RF converter and the client aura overlay are not
 ported yet."""
 authors = ["Ellpeck", "AdLf0208"]
 # The content API: exact and checked. This package ships carried content beside its code, so the
@@ -85,5 +86,5 @@ capabilities = ["registries"]
 
 [native]
 game = "26.3"
-horizon = "11cd4438f756aa5ed1fb90802dfde0cf7a9e38be"
+horizon = "7ec3f5b46c2cd06bff377e8080bffef3e7edff19"
 mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"

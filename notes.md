@@ -5444,30 +5444,234 @@ inversion.
 
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
+## Slice: recut at 7ec3f5b, then the nether-grass random-tick decay (0.2.26)
+
+**Version 0.2.26**. Pin **`7ec3f5b46c2cd06bff377e8080bffef3e7edff19`** /
+mixins `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher proof legs on
+the pin-built `HORIZON_LAUNCHER_OVERRIDE` (the released launcher refuses
+the SDK calls asset; forwarded launcher attempts logged fresh in this
+slice). Job `ndecay-na`. Slot status first on resume: no orphan
+naturesaura lease or shell (adopted: the stopped slice's logs and
+package, re-verified below; the SIGTERM'd CONTROL leg re-run).
+
+### Recut first (0.2.25 @11cd443 -> @7ec3f5b, recorded)
+
+The delivered 0.2.25 package (150,787 B, sha256 `3932a6b9...`) was backed
+up to `evidence/naturesaura/ndecay-0.2.25-at-11cd443-backup.hmod`;
+`repin-port.sh` flipped only the `[native] horizon` line and restaged
+`.horizon/sdk` (`ndecay-repin-apply.log`). `src/runtime.rs` was
+byte-identical before and after (sha256 `b4c33728...`): the recut needed
+no runtime adaptation, and the harness's one pin-folder line moved from
+`horizon-11cd443` to `horizon-7ec3f5b` (`ndecay-recut.log`). Recut bytes:
+150,816 B, sha256 `80a2877c...`, built twice cmp-identical forwarded
+(`ndecay-recut-build.log`); 95 passed forwarded with fmt/clippy
+(`ndecay-recut-lint.log`); check/fits forwarded green with the full pin
+(`ndecay-recut-check-fits-forwarded2.log`: `7ec3f5b made for`; attempt 1
+kept, a wrong target path). Launcher: forwarded exit 127 (relative path)
+then exit 7 (remote nightly absent), scoped-local override exit 0 after
+one shared-cache tag race with a concurrent oritech build (attempt logs
+kept). In game on the recut bytes: default A-AD `PASS` + `EXIT:0`
+(`ndecay-recut-e2e-default.log`), `SELFTEST=effect-nethergrass-grow`
+`FAIL` + `EXIT:1` (`ndecay-recut-e2e-selftest.log`), CONTROL `PASS` +
+`EXIT:0` after resume (`ndecay-recut-e2e-control.log`; the pre-pause
+attempt was SIGTERM'd with no verdict).
+
+Recut harness attempts (values never changed; logs
+`ndecay-recut-e2e-attempt1.log` .. `attempt6.log`): attempt 1 failed Q's
+control read (air) — at this pin the control chunk 100 blocks away reads
+unloaded from the spot, so Q/AC/AA/T/V control reads now happen standing
+at the control cell (AD's shape), and T/V summons happen in the loaded
+control chunk; attempt 3 failed U's baseline control read, whose JSON is
+`{"block":"minecraft:air","loaded":false}` at this pin where the old pin
+answered no name and the guarded expect skipped — the baseline is now
+asserted while standing at the control patch; attempts 4-5 failed spot
+reads that landed after two exact spread fills (-196,000, phase Q's
+arithmetic) inside the chat round-trip under load — those setup windows
+now accept the enumerated one-fill and two-fill outcomes. Attempt 6
+reached AA and failed its remote control read, fixed the same way;
+attempt 7 is the passing default. The stopped slice's SELFTEST log also
+keeps a wrapper `127` after its slot release (a concurrent
+`build-slot.sh` edit); the in-log `FAIL` + `EXIT:1` verdict is intact.
+
+### Gate first — decay EXPRESSIBLE (`ndecay-gate.log`)
+
+Upstream `BlockNetherGrass` at tag `41.10`: `.randomTicks()` on the
+netherrack copy; `randomTick` decays to netherrack exactly when the cell
+above is face-sturdy down (`isFaceSturdy(level, up, Direction.DOWN)`).
+At `7ec3f5b`: `hook:random_tick` / `BlockPart::random_tick` (surface.json
+45544 / 60683) fires only for blocks that tick randomly, and the content
+flag `BlockProperties.random_ticks` (surface.json:118582, JSON
+`"random_ticks": true`) makes states tick whatever the template does —
+load-bearing here because the netherrack template does not tick. The
+sturdy read is the slice-25-proven `LevelRef::block_face_sturdy`
+(surface.json:95715). One honest gap in the direct shape: a Part's
+`LevelWriteHost` exposes no sturdy query and the sturdy handle needs the
+game host, so the Part queues candidates and `server_tick` drains them
+with the exact sturdy read (the morered/createaddition precedent;
+recorded deviation below). Bonemeal gates separately **present**
+(`is_valid_bonemeal_target` / `is_bonemeal_success` / `perform_bonemeal`)
+but is **not ported** in this slice (scope and proof are the random
+tick; it is the Next slice). No part is `blocked(<symbol>)`; breed and
+retrieval blocks stand unchanged.
+
+### Red, then green
+
+Red (`ndecay-red.log`, forwarded exit 101): the two new tests failed to
+compile — `nether_grass_decay_decays` and `NETHER_GRASS_DECAY_TARGET` do
+not exist, against the 95-test baseline. Green: **97 passed** (95 + 2:
+covered-only decay across sturdy true/false over the mod's grass and
+four other blocks, unknown-`None` inertness, exact target id), fmt and
+clippy in the same forwarded lease (`ndecay-lint3.log`; attempts 1-2 kept:
+fmt diffs applied by hand from the forwarded diff, clippy
+type-complexity factored into a `DecayQueue` alias). The local fmt lease
+was terminated (143) and not re-issued local; formatting was fixed from
+the forwarded diff and re-checked forwarded.
+
+### The change and its deviations
+
+- `src/runtime.rs`: `NETHER_GRASS_DECAY_TARGET` + `nether_grass_decay_decays`
+  (own grass id and `Some(true)` only; `None` and `Some(false)` inert).
+- `src/lib.rs`: `NetherGrassPart` on the nether-grass block (key stored at
+  registration); its `random_tick` queues `(dimension id, pos)` and answers
+  `Flow::Cancel`; `drain_nether_grass_decay` runs at every running
+  `server_tick` start, re-reads the cell (must still be the mod's grass),
+  reads the cell above `block_face_sturdy(Down, Full)`, and converts only
+  on the runtime rule's yes.
+- `tools/assemble_content.py` + regenerated carry: the `nether_grass`
+  declaration gains `"random_ticks": true` — the one differing carry file
+  (`ndecay-carry.log`); every other carried file byte-identical.
+- Deviations, recorded: the sturdy read and write land at the next
+  server-tick start after the engine's random pick (at most one tick),
+  because the Part cannot run the sturdy query (gate log); an unknown
+  sturdy answer never decays; a queued candidate whose chunk unloaded is
+  dropped; bonemeal spread is not ported (surface present, next slice).
+- Harness phase AE; the AD leg-(b) placement order swap below.
+
+### Attempts (final legs; recut attempts above)
+
+- Final SELFTEST attempt 1 (`ndecay-e2e-selftest-decay-attempt1.log`,
+  `EXIT:1`): AD leg (b) failed its before-read — the cell read
+  `naturesaura:nether_grass`. Root cause: leg (b) set the netherrack
+  before the stone above it, so the cell sat momentarily open-topped and
+  one 40-tick growth boundary converted it back inside the chat
+  round-trip. Fix: stone first, then netherrack (asserted values
+  unchanged). Attempt 2 is the passing selftest below; the final CONTROL
+  leg ran the fixed harness green.
+
+### In-game proof (phase AE, phases A-AD green in the same run)
+
+Loaded Nether chunk at (-3400, 120, 40), both cells spot 0 (asserted
+before the raise). `random_tick_speed` set 0 for placement and
+before-reads, then 1000 with the value read back from the game
+(`Game rule random_tick_speed is currently set to 1000`), restored to 3
+after. Verbatim essentials from the passing default run
+(`ndecay-e2e-default.log`, canonical `e2e-launcher.log`):
+
+```
+  gamerule random_tick_speed set to 1000 (read back: Game rule random_tick_speed is currently set to 1000)
+  poll 1: covered block is minecraft:netherrack (window: 60 polls x 5 ticks = 300 ticks at random_tick_speed 1000)
+  covered nether grass under stone -> minecraft:netherrack within 1 polls of the 300-tick
+  window at random_tick_speed 1000 (both cells spot 0 before the raise; the open twin
+  stayed naturesaura:nether_grass): BlockNetherGrass.randomTick decays only the covered cell
+```
+
+The covered cell (stone above) read `minecraft:netherrack` at poll 1;
+the open twin 100 east stayed `naturesaura:nether_grass` through the
+window and a further 40 ticks at speed 1000 beside it. No screenshot
+claimed: `--offscreen` legs assert parsed `ctl block` readbacks.
+SELFTEST (`ndecay-e2e-selftest-decay.log`): `FAIL: the covered block
+(selftest: must fail) is minecraft:netherrack, expected
+naturesaura:nether_grass` + `EXIT:1`, at the same poll-1 read. CONTROL
+(`ndecay-e2e-control.log`): unmodded game refuses `/naturesaura aura`
+and `naturesaura:aura_bloom`, then A-AE pass modded in the same log,
+`PASS` + `EXIT:0`. There is no configreload leg in this harness (none
+exists to run); phases A-AE are the same-run proof.
+
+### Ladder (forwarded first per exact step: `BUILD_LOCAL` unset)
+
+Queue state for scoped-local choices: local slots saturated when the
+launcher/e2e legs were chosen (5/5 running, 19 waiting at the launcher
+choice); compile steps all forwarded. The forwarded launcher attempt
+exited 7 fresh this slice (`ndecay-launcher-forwarded.log`), licensing
+the scoped-local override build (`ndecay-launcher-build.log`, tag
+`native-7ec3f5b-ababc3a9c3ad`, `Compiling naturesaura (1 of 1)`); e2e
+legs are local by design (`--offscreen`, absolute paths; forwarded probe
+`ndecay-recut-e2e-forwarded-probe.log` kept).
+
+| Check | Result |
+|---|---|
+| `cargo test` (red) | exit 101 forwarded: decay rule missing (`ndecay-red.log`) |
+| fmt + clippy + test (green, forwarded) | exit 0, **97 passed** (`ndecay-lint3.log`) |
+| generators + `data_shape.py` tree and package | carry diff is only the nether_grass declaration (`ndecay-carry.log`); 14 files, exit 0 both (`ndecay-data-shape.log`, `ndecay-data-shape-pkg.log`) |
+| Package twice (`rm -f Cargo.lock && cargo horizon-mod build` x2, forwarded) | `CMP_IDENTICAL`, exit 0 (`ndecay-build.log`) |
+| `cargo horizon-mod check` + `fits` (full pin, forwarded) | exit 0 both, `7ec3f5b made for` (`ndecay-check-fits-forwarded.log`) |
+| `verify-sdk-package.py` | 1/1, package matches the tree, reads the restored 97-test log |
+| Game build | forwarded exit 7; scoped-local override exit 0, tag above |
+| E2e default | phases A-AE, `PASS:` + `EXIT:0` (`ndecay-e2e-default.log`) |
+| Can fail | `SELFTEST=block-nethergrass-decay` -> `FAIL` + `EXIT:1` (`ndecay-e2e-selftest-decay.log`) |
+| Control | `CONTROL=1` -> unmodded refusals, then A-AE pass, `PASS:` + `EXIT:0` (`ndecay-e2e-control.log`) |
+
+Evidence trap handled (standing, observed again): forwarded syncs pull
+stale November `sdk-test.log`/`sdk-clippy.log` copies over the canonical
+ones; both were restored from the sections of `ndecay-lint3.log` after
+the last forwarded cargo run, after which the verifier re-read 97
+passed. Canonical e2e logs in `naturesaura-e2e/` were copied from this
+slice's `ndecay-e2e-*.log` after the last leg, and the same set sits in
+`evidence/naturesaura/repin-7ec3f5b/` for `check-slice.py`.
+
+### Coverage moved by this slice
+
+| Family | In 0.2.26 | Status | Proof |
+|---|---|---|---|
+| nether-grass random-tick decay (`BlockNetherGrass.randomTick`) | Part queue + server-tick sturdy drain; `random_ticks` declaration flag | **tested** | 2 unit tests; phase AE (covered -> `minecraft:netherrack` at poll 1 of the 300-tick window at speed 1000, gamerule read back; `SELFTEST=block-nethergrass-decay` inverts it to `EXIT:1`) |
+| covered definition (cell above face-sturdy down, `SupportType::Full`) | `LevelRef::block_face_sturdy(Down, Full)` at drain; unknown inert | **tested** | phase AE open twin (air above) stayed `naturesaura:nether_grass`; runtime `None` case unit-pinned |
+| `random_ticks` content flag on the netherrack template | `"random_ticks": true` in the declaration + generator | **tested** | the engine picked the covered cell at all (poll 1 conversion under raised speed, nothing at speed 0 during placement reads) |
+| bonemeal spread (`BlockNetherGrass` bonemeal) | — | **not ported** | surface gates present separately (`ndecay-gate.log`); the Next slice |
+| 0.2.24 deviation gap line ("no face-sturdy read or random-tick hook in this slice") | closed by this slice for the decay branch | **tested (gap closed)** | gate + phase AE above; the decayed-leaves random tick remains a separate unported branch |
+| recut at `7ec3f5b` (0.2.25 behaviour) | pin flip only, runtime byte-identical | **tested (unchanged)** | recut default/selftest/control green on recut bytes (logs above) |
+| grass-die bush branch | — | **blocked(no-faithful-bush-target-set)** | unchanged |
+| animal effect — breed branch | — | **blocked(no-set-in-love-handle)** | unchanged; not attempted |
+| retrieval by hitting the inhibitor | implemented in 0.2.20 | **blocked(no-player-attack-targeting-for-general-entities)** | unchanged; not retried |
+| everything from slices 1-5 and the leaf-tag, moss, flower, oak, plant-boost, nether-decay, balance, spread, breathless, explosion, anger, replenishing, cache-recharge, powder, animal-hatch, ore-spawn (both branches), grass-die nether-grass and nether-grass growth slices | unchanged code paths | **tested (unchanged)** | phases A-AD green in the same final default run; 97 unit tests green |
+
+### Delivery (0.2.26)
+
+`ports/naturesaura/naturesaura.hmod`: **152,862 B**, SHA-256
+`36d0407095b124174da170ed2e9fd630e2dc6c483737e8c2d869ef443e0a7702`,
+148 entries, no packed `Cargo.lock`. Changelog for the PR append:
+re-cut at the 7ec3f5b pin (runtime unchanged), and the nether-grass
+block's random tick is now ported — a covered nether grass (a
+face-sturdy block directly above it) decays to netherrack, carried by
+the declaration's random_ticks flag and resolved through the exact
+face-sturdy read at the next server tick. Proven in game in phase AE
+(covered cell parsed minecraft:netherrack at poll 1 of a 300-tick
+window at random_tick_speed 1000 in a loaded Nether chunk, both cells
+at spot 0; the open twin stayed naturesaura:nether_grass), with a
+SELFTEST=block-nethergrass-decay inversion. Bonemeal spread is not
+ported (its surface gates present; next slice).
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
 ## Next slice
 
-- **Family:** the nether-grass block's random-tick decay (covered
-  nether grass → netherrack), the deviation recorded in the 0.2.24
-  section above: "the block's random tick (a covered nether grass
-  decays to netherrack — no face-sturdy read or random-tick hook in
-  this slice, the decayed-leaves precedent)". The face-sturdy read
-  that slice lacked is now landed and proven (this slice), so gate
-  first on the random-tick surfacing for mod blocks at the
-  then-current pin plus the exact upstream condition re-read from
-  `BlockNetherGrass` at tag `41.10`; absent the surfacing it is
-  `blocked(<symbol>)` for that part. Bonemeal spread only if its own
-  perform-bonemeal surface gates green separately in the same brief.
-  The breed branch stays `blocked(no-set-in-love-handle)`; retrieval
-  stays `blocked(no-player-attack-targeting-for-general-entities)`.
-- **Why it fits:** `deep`-tier logic at its smallest: the block has
-  been carried since 0.2.24, the sturdy-down read is proven in phase
-  AD, and no new machine, renderer or content is needed — one tick
-  branch beside the landed effects.
-- **In-game assertion:** in a loaded Nether chunk, a covered
-  `naturesaura:nether_grass` (stone directly above) beside an open
-  twin (air above) 100 blocks east, `random_tick_speed` raised, poll
-  with `ctl block`: the covered cell reads `minecraft:netherrack`
-  within the bounded polls while the open twin stays
-  `naturesaura:nether_grass`; `SELFTEST=block-nethergrass-decay`
-  inverts the covered assertion to `EXIT:1`; phases A-AD stay green
-  in the same run.
+- **Family:** the nether-grass block's bonemeal spread
+  (`BlockNetherGrass`'s `BonemealableBlock` methods), the branch the
+  0.2.24 section records as not ported and this slice's gate measured
+  present (`ndecay-gate.log`: `is_valid_bonemeal_target` above-is-air,
+  `is_bonemeal_success` always true, `perform_bonemeal` the 128-attempt
+  grass-block spread walk). Gate first on the exact perform surface at
+  the then-current pin (the random draws the walk needs), then
+  implement beside the decay Part. The breed branch stays
+  `blocked(no-set-in-love-handle)`; retrieval stays
+  `blocked(no-player-attack-targeting-for-general-entities)`.
+- **Why it fits:** `deep`-tier logic at its smallest: the block, its
+  Part, and its `minecraft:dirt` tag membership (the grass block's
+  survive test) are all carried and proven; no new content or machine.
+- **In-game assertion:** bone meal used on an open-topped
+  `naturesaura:nether_grass` in a loaded Nether chunk (the meal parsed
+  consumed from the hand) spreads `minecraft:grass_block` onto a
+  neighbouring nether-grass cell within the bounded polls, while the
+  same meal on a covered twin (stone above, not a valid target) is
+  refused and spreads nothing; `SELFTEST=block-nethergrass-bonemeal`
+  inverts the spread assertion to `EXIT:1`; phases A-AE stay green in
+  the same run.

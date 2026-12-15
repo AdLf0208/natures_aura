@@ -134,10 +134,12 @@ def item_definition(name: str) -> dict:
 #    `minecraft:netherrack` template is single-state, so the jar's `""`
 #    variant binds, and its numbers (hardness/resistance 0.4, netherrack
 #    sounds, requires the pickaxe the jar's tag lists) are the copy's. It is
-#    the source of grass death's last arm (`-> netherrack`). Its random tick
-#    (covered nether grass decays to netherrack), bonemeal spread and the
-#    separate nether-grass growth effect are not ported (recorded in
-#    `notes.md`, the decayed-leaves random-tick precedent).
+#    the source of grass death's last arm (`-> netherrack`). Its `.randomTicks()`
+#    is carried as the declaration's `random_ticks` property (the netherrack
+#    template does not tick randomly, so the flag is load-bearing): a covered
+#    nether grass decays to netherrack on its random tick (`src/lib.rs`).
+#    Its bonemeal spread is not ported (recorded in `notes.md`); the separate
+#    nether-grass growth effect landed in 0.2.25.
 #  - `decayed_leaves` is `BlockDecayedLeaves`: `Properties.of().strength(0.2F)
 #    .sound(SoundType.GRASS).noOcclusion().randomTicks()`, a plain `BlockImpl` with
 #    one state (the jar's blockstate is a single `""` variant). It is the outcome
@@ -254,6 +256,7 @@ BLOCK_DECLARATIONS = {
             "explosion_resistance": 0.4,
             "sounds": "minecraft:netherrack",
             "requires_tool": True,
+            "random_ticks": True,
         },
     },
 }
