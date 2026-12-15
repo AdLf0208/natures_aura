@@ -57,7 +57,8 @@
 //! block's own random tick decays a covered cell (the block above it
 //! face-sturdy down) to netherrack, and bone meal on an open-topped nether
 //! grass is always valid and spreads grass blocks into the air above
-//! neighbouring nether grass; every 200 ticks the
+//! neighbouring nether grass, and a decayed leaves block vanishes to air
+//! on a random tick; every 200 ticks the
 //! balance effect moves a fiftieth of any spot of at least 100,000 aura into the deepest indebted
 //! spot in its radius, in every dimension, conserving the area's aura; and
 //! the spread effect moves 72% of any spot of at least 500,000 whose
@@ -104,18 +105,18 @@ use runtime::{
     SMALL_FLOWERS_TAG, SPREAD_AREA_RADIUS, SPREAD_MAX_INSTALLMENTS, SPREAD_TARGET_RADIUS,
     altar_complete, altar_parts, altar_recipe, anger, anger_target_player, animal, animal_due,
     balance_amount, balance_due, balance_radius, balance_search_radius, breathless, breathless_due,
-    breathless_should_tick, cache_pick, cache_recharge, cache_store, can_generate, explosion,
-    explosion_due, explosion_target, flower_diminished, flower_targets, grass_die,
-    grass_die_replacement, grass_die_targets, hatch_ready, is_neutral_mob, is_sapling_block,
-    may_inspect, moss_targets, nether_decay, nether_decay_replacement, nether_decay_targets,
-    nether_grass_bonemeal_valid, nether_grass_collision_is_full, nether_grass_decay_decays,
-    nether_grass_grow, nether_grass_grow_converts, nether_grass_grow_due,
-    nether_grass_grow_targets, nether_grass_is_air, nether_grass_spread_places,
-    nether_grass_walk_continues, oak_generator_search, oak_replacement, ore_branch, ore_drain,
-    ore_pick, ore_roll, ore_spawn, ore_spawn_due, ore_targets, plant_boost, plant_boost_exempt,
-    plant_boost_targets, pos_as_long, pos_of_long, recipe_at, replenish_pick, spread_choice,
-    spread_fizzles, spread_gate, spread_installment, spread_offsets, spread_origin_for,
-    transfer_is_complete,
+    breathless_should_tick, cache_pick, cache_recharge, cache_store, can_generate,
+    decayed_leaves_decay_decays, explosion, explosion_due, explosion_target, flower_diminished,
+    flower_targets, grass_die, grass_die_replacement, grass_die_targets, hatch_ready,
+    is_neutral_mob, is_sapling_block, may_inspect, moss_targets, nether_decay,
+    nether_decay_replacement, nether_decay_targets, nether_grass_bonemeal_valid,
+    nether_grass_collision_is_full, nether_grass_decay_decays, nether_grass_grow,
+    nether_grass_grow_converts, nether_grass_grow_due, nether_grass_grow_targets,
+    nether_grass_is_air, nether_grass_spread_places, nether_grass_walk_continues,
+    oak_generator_search, oak_replacement, ore_branch, ore_drain, ore_pick, ore_roll, ore_spawn,
+    ore_spawn_due, ore_targets, plant_boost, plant_boost_exempt, plant_boost_targets, pos_as_long,
+    pos_of_long, recipe_at, replenish_pick, spread_choice, spread_fizzles, spread_gate,
+    spread_installment, spread_offsets, spread_origin_for, transfer_is_complete,
 };
 
 /// The aura bloom (`BlockAuraBloom("aura_bloom", …)`).
@@ -137,6 +138,8 @@ const ANCIENT_LEAVES: &str = "naturesaura:ancient_leaves";
 /// cell to netherrack (the Part below), and grass death's last arm and the
 /// growth effect convert to and from it.
 const NETHER_GRASS: &str = "naturesaura:nether_grass";
+/// The decayed leaves (`BlockDecayedLeaves`): its random tick turns it to air.
+const DECAYED_LEAVES: &str = "naturesaura:decayed_leaves";
 /// The generator limit remover (`BlockGeneratorLimitRemover`, the Creational
 /// Catalyst): only its presence directly below a generator is gameplay.
 const LIMIT_REMOVER: &str = "naturesaura:generator_limit_remover";
@@ -1036,6 +1039,38 @@ impl BlockPart for NetherGrassPart {
             .lock()
             .expect("nether grass bonemeal queue lock poisoned")
             .push((event.dimension.key().id().to_owned(), [x, y, z]));
+    }
+}
+
+/// `BlockDecayedLeaves.randomTick`: unconditional on the server. The engine
+/// picks this block only because its declaration carries `random_ticks`
+/// (upstream's `.randomTicks()`; the stone template does not tick), and no
+/// read is needed before the write, so — unlike the decay candidate above —
+/// the conversion happens directly inside the tick, at upstream's timing.
+struct DecayedLeavesPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for DecayedLeavesPart {
+    fn random_tick(&self, level: &mut dyn LevelWriteHost, event: &mut RandomTickEvent) -> Flow {
+        if !level
+            .state_block(event.state)
+            .is_some_and(decayed_leaves_decay_decays)
+        {
+            return Flow::Continue;
+        }
+        let Some(air) = level.block_state_id("minecraft:air") else {
+            return Flow::Continue;
+        };
+        let BlockPos { x, y, z } = event.pos;
+        if level.set_block(
+            [x, y, z],
+            air,
+            BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS,
+        ) {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
     }
 }
 
@@ -2708,6 +2743,8 @@ impl Hooks for Mod {
         let grass = r.block_key(NETHER_GRASS);
         let _ = NETHER_GRASS_KEY.set(grass);
         r.block_part(grass, NetherGrassPart);
+        let decayed = r.block_key(DECAYED_LEAVES);
+        r.block_part(decayed, DecayedLeavesPart);
 
         // The inhibitor carrier (`ModRegistry.java:293-296`): a plain 1x1
         // entity, tracking range 64, update interval 20, saving its rows.

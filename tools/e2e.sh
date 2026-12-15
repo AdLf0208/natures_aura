@@ -211,6 +211,14 @@
 #       refuses the meal: count kept, nothing spreads.
 #       SELFTEST=block-nethergrass-bonemeal inverts the spread assertion
 #       and must FAIL.
+#   AG  decayed-leaves random tick (BlockDecayedLeaves.randomTick): at
+#       random_tick_speed 0 a loaded decayed leaves stays; at 1000 the
+#       decay-state cell becomes minecraft:air within the bounded poll
+#       window (60 polls x 5 ticks = 300 ticks), while its twin 1600
+#       blocks east (long unloaded during the window, read after
+#       restoring speed 0) stays naturesaura:decayed_leaves.
+#       SELFTEST=block-decayedleaves-decay inverts the decay assertion
+#       and must FAIL.
 #
 # The game is a launcher-built client that carries the flat `.hmod` (the SDK
 # format, 2026-11-18): no `--dev-mod`, because `assets/` and `data/` travel in
@@ -586,6 +594,18 @@ NBZ=40
 NBCX=-4100
 NB_MEAL_START=16
 NB_MAX_USES=3
+# The decayed-leaves patch (phase AG): a decay cell and its control twin
+# 1600 blocks east in the Overworld at spot 0, 800 blocks west of phase AF.
+# The block has no non-decay state (upstream decays unconditionally), so
+# the differential is tick-gating: both cells stay loaded at speed 0 (the
+# decay cell through a 620-tick loaded wait, past any chunk unload delay),
+# the decay cell is raised to 1000 while the control chunk is long
+# unloaded, and the control is read loaded only after restoring speed 0.
+DLX=-5000
+DLY=120
+DLZ=40
+DLCX=-3400
+DL_MAX_POLLS=60
 # The nether-decay patch: in the Nether at negative x, so its chunk coords share
 # no radius-50 area with any Overworld spot above (all at x >= 150). One
 # -2,500,000 spot: radius-50 area -1,500,000, count 1, so the artefact's
@@ -2133,7 +2153,12 @@ expect "wolves parsed within 3 blocks of the drained cell" "$(jq -r '.inside' <<
 # phase-Q/T shape measured at this pin; asserted values unchanged.
 ctl command "execute in minecraft:overworld run tp @s $((ANCX - 2)).5 $ANY $ANZ.5" >/dev/null
 ctl wait 20
-# Summoned here, in its loaded chunk (the phase-T shape measured at this pin).
+# Summoned here, in its loaded chunk (the phase-T shape measured at this pin)
+# — and only after clearing the ambient entities that loaded with the chunk:
+# a wolf summoned into loaded terrain targets one within ticks and carries
+# that angry_at to the final read (measured twice at this pin).
+ctl command "execute in minecraft:overworld run kill @e[type=!player,type=!minecraft:wolf,x=$ANCX,y=$ANY,z=$ANZ,distance=..40]" >/dev/null
+ctl wait 5 >/dev/null
 ctl command "execute in minecraft:overworld run summon minecraft:wolf $ANCX.5 $ANY $ANZ.5 {Silent:1b,PersistenceRequired:1b}" >/dev/null
 ctl wait 20
 WOLVES=$(ctl entities 220 minecraft:wolf | jq -c --argjson bx "$ANX" --argjson cx "$ANCX" '[.entities[] | select(.type == "minecraft:wolf")] | {inside: ([.[] | select(((.pos[0] - ($bx + 0.5)) | fabs) < 3 and ((.pos[2] - 40.5) | fabs) < 3)] | length), control: ([.[] | select(((.pos[0] - ($cx + 0.5)) | fabs) < 3 and ((.pos[2] - 40.5) | fabs) < 3)] | length)}')
@@ -2662,7 +2687,7 @@ while [ -z "$CHICKEN_AGE" ] && [ "$animal_polls" -lt "$ANIMAL_MAX_POLLS" ]; do
     animal_polls=$((animal_polls + 1))
 done
 echo "  poll $animal_polls: chicken Age ${CHICKEN_AGE:-unfound}"
-BABIES=$(ctl entities 12 minecraft:chicken 2>/dev/null | jq '[.entities[]? | select(.type == "minecraft:chicken" and .baby == true)] | length' 2>/dev/null || echo 0)
+BABIES=$(ctl entities 60 minecraft:chicken 2>/dev/null | jq '[.entities[]? | select(.type == "minecraft:chicken" and .baby == true)] | length' 2>/dev/null || echo 0)
 echo "  ctl entities baby chickens near the player: $BABIES"
 # Capture the egg counts and take the remaining egg out BEFORE the spot/aura
 # chat reads: under load those round-trips can span a 200-tick boundary and
@@ -3533,4 +3558,88 @@ ctl command "gamemode creative @s" >/dev/null
 ngr_set_rule random_tick_speed 3
 echo "  bone meal: covered twin refused (held $NB_MEAL_START kept, twin and its above-stone unchanged, neighbours air); open source consumed exactly $nb_uses, grass_block above the source after use 1 and above the neighbouring nether grass at $((NBX + 1)),$((NBY + 1)),$NBZ within $NB_MAX_USES uses (20-tick settle per use), both nether grass blocks themselves unchanged: BlockNetherGrass bonemeal spread as upstream"
 
-echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, all three carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all sixteen carried items read back, all eleven carried blocks place and drop per their loot tables with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone, and balance moves exactly spot/50 from a rich spot into the deepest debt in its radius-80 area while conserving the area's aura and leaving a sub-100,000 control spot untouched, and spread moves exactly 72% (432,000) out of a 600,000 spot whose radius-25 area deviates by 1,000,000 into its offset spots within one effect second while conserving the radius-25 area and leaving a 400,000 control below its floor untouched, and breathless gives the cow inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) 300 ticks of naturesaura:breathless at amplifier 0 every 100 ticks while the cow 100 blocks east at spot 0 carries none, and explosion destroys the floor cells at and beside a lone -29,000,000 spot's column (radius-85 area -28,000,000 at the gate: chance 0, strength 5, dist 100) within one 40-tick boundary while the patch 200 blocks east at spot 0 stays dirt, and anger sets the wolf inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) on the player — its parsed angry_at is exactly the pin's player reference UUID — while the wolf 100 blocks east at spot 0 carries none, and replenishing drains the ancient leaves on a -2,500,000 Overworld spot passively by exactly 500 aura into the spot within one effect second (radius-25 area 100,000 after the drain, held there by twenty sub-balance partner spots against spread) while the leaves 100 blocks east at spot 0 keep their full 2,000-aura container, and cache recharge stores exactly 6,400 aura (ceil(1600000/250/1)) into the player's aura cache within one effect second at a lone 600,000 spot whose radius-20 area is 1,600,000 while the player stands inside the box inflated by 15, draining the same from the spot, and gains the cache nothing while the player stands 100 blocks east at spot 0, and a plant_boost powder of count 30 placed over a sapling on a 600,000 spot (radius-30 area 1,600,000) keeps that sapling a sapling and its spot at exactly 600,000 through charged passes while the equal sapling 100 blocks east grows and drains multiples of 3,500 (retrieval by hitting the inhibitor is blocked at this pin: no local-player attack targeting for general entities, asserted by the swing changing nothing), and an aged egg (Age 3000, half its lifespan) under an active animal powder hatches into a baby chicken — first parsed Age in the just-hatched band under its exact -24,000 spawn age, baby:true — for exactly 2,000 aura drained from the fullest spot in radius 35 (spot 600,000 -> 598,000) with the egg count falling by exactly one, while the same egg stayed unhatched through a powder-free 200-tick boundary and its control twin 100 blocks east kept its count at spot 0, and ore spawn turns the stone in a tuned spot's cell (radius-30 area 2,200,000, count 3) under an active ore_spawn powder into the first member of a weighted c:ores tag family within one 40-tick boundary — parsed block id asserted against the carried tag files as the oracle, the main spot falling by exactly that family's (20000 - 2*weight) * 2 drain — while the same stone through a powder-free boundary and the stone 100 blocks east at spot 0 both stay minecraft:stone, and ore spawn's nether branch turns the netherrack in a tuned Nether spot's cell (radius-30 area 2,200,000, count 3) under an active ore_spawn powder into the first member of a weighted nether c:ores tag family within one 40-tick boundary — parsed block id asserted against the carried nether tag files as the oracle, the main spot falling by exactly that family's (20000 - 2*weight) * 2 drain — while the same netherrack through a powder-free boundary and the netherrack 100 blocks east at spot 0 both stay minecraft:netherrack, and grass death turns nether grass into netherrack within one effect second at a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) while the nether grass 100 blocks east at spot 0 stays nether grass, and nether-grass growth turns the open-topped netherrack on a 600,000 Nether spot (radius-30 area 1,600,000) into naturesaura:nether_grass within one 40-tick boundary for exactly 500 drained, while the same cell under stone (face-sturdy-down) stays minecraft:netherrack, under an active nether_grass powder stays minecraft:netherrack with no drain either time, and the netherrack 100 blocks east at spot 0 stays minecraft:netherrack, and a covered nether grass decays to minecraft:netherrack on a random tick at random_tick_speed 1000 in a loaded Nether chunk within a 300-tick window while its open twin stays naturesaura:nether_grass, and bone meal on an open nether grass is consumed exactly and spreads grass blocks above it and its neighbour within bounded uses while a covered twin refuses the meal and spreads nothing"
+echo "== AG: a decayed leaves vanishes to air on a random tick at raised random_tick_speed; its twin stays =="
+# BlockDecayedLeaves.randomTick shape: unconditional on the server, so the
+# differential is the tick supply itself (see the constants block): speed 0
+# loaded stays (asserted), speed 1000 loaded decays within the window, the
+# unloaded twin receives no ticks and is read back unchanged afterwards.
+dl_block_of() { # dl_block_of X Y Z — DL_BLOCK holds the parsed block id
+    DL_BLOCK=$(block_name "$1" "$2" "$3")
+    echo "  block at $1,$2,$3: $DL_BLOCK" >&2
+}
+ngr_set_rule random_tick_speed 0
+ctl command "execute in minecraft:overworld run tp @s $((DLX - 30)).5 $DLY $DLZ.5" >/dev/null
+ctl wait 40
+dl_loaded=false
+for _ in $(seq 1 120); do
+    ctl wait 5 >/dev/null
+    if [ "$(ctl block "$DLX" $((DLY - 1)) "$DLZ" | jq -r '.loaded // false')" = true ]; then
+        dl_loaded=true
+        break
+    fi
+done
+[ "$dl_loaded" = true ] || fail "the decayed-leaves chunk never loaded"
+ctl command "execute in minecraft:overworld run fill $((DLX - 20)) $((DLY - 1)) $((DLZ - 20)) $((DLX + 20)) $((DLY - 1)) $((DLZ + 20)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run fill $((DLX - 17)) $DLY $((DLZ - 17)) $((DLX + 17)) $((DLY + 13)) $((DLZ + 17)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+# Placed while its chunk is loaded: a setblock fired from the control patch
+# 1600 blocks east lands in an unloaded chunk and silently never places
+# (attempt 2: the decay cell read air at speed 0 before any raise).
+ctl command "execute in minecraft:overworld run setblock $DLX $DLY $DLZ naturesaura:decayed_leaves" >/dev/null
+ctl wait 6 >/dev/null
+dl_block_of "$DLX" "$DLY" "$DLZ"
+expect "the decay cell placed while loaded" "$DL_BLOCK" "naturesaura:decayed_leaves"
+ctl command "execute in minecraft:overworld run tp @s $((DLCX - 2)).5 $DLY $DLZ.5" >/dev/null
+ctl wait 40
+ctl command "execute in minecraft:overworld run fill $((DLCX - 10)) $((DLY - 1)) $((DLZ - 10)) $((DLCX + 10)) $((DLY - 1)) $((DLZ + 10)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run fill $((DLCX - 10)) $DLY $((DLZ - 10)) $((DLCX + 10)) $((DLY + 3)) $((DLZ + 10)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run kill @e[type=!player]" >/dev/null
+ctl command "execute in minecraft:overworld run setblock $DLCX $DLY $DLZ naturesaura:decayed_leaves" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run tp @s $((DLX - 2)).5 $DLY $DLZ.5" >/dev/null
+ctl wait 20
+dl_block_of "$DLX" "$DLY" "$DLZ"
+expect "the decay cell at random_tick_speed 0 before the raise" "$DL_BLOCK" "naturesaura:decayed_leaves"
+spot "$DLX" "$DLY" "$DLZ"
+expect "the decay cell's spot" "$SPOT" 0
+ctl command "execute in minecraft:overworld run tp @s $((DLCX - 2)).5 $DLY $DLZ.5" >/dev/null
+ctl wait 20
+dl_block_of "$DLCX" "$DLY" "$DLZ"
+expect "the control twin at random_tick_speed 0 before the raise" "$DL_BLOCK" "naturesaura:decayed_leaves"
+ctl command "execute in minecraft:overworld run tp @s $((DLX - 2)).5 $DLY $DLZ.5" >/dev/null
+ctl wait 20
+# 620 loaded ticks at speed 0: past any chunk unload delay, so the control
+# chunk is long unloaded during the raise (attempt 1: at 100 blocks the
+# twin was still ticking and decayed too), and the decay cell's survival
+# loaded at speed 0 is asserted again after the wait.
+ctl wait 620 >/dev/null
+dl_block_of "$DLX" "$DLY" "$DLZ"
+expect "the decay cell still decayed after 620 loaded ticks at speed 0" "$DL_BLOCK" "naturesaura:decayed_leaves"
+ngr_set_rule random_tick_speed 1000
+dl_polls=0
+DL_BLOCK="naturesaura:decayed_leaves"
+while [ "$DL_BLOCK" = "naturesaura:decayed_leaves" ] && [ "$dl_polls" -lt "$DL_MAX_POLLS" ]; do
+    dl_block_of "$DLX" "$DLY" "$DLZ"
+    [ "$DL_BLOCK" != "naturesaura:decayed_leaves" ] && [ -n "$DL_BLOCK" ] && break
+    ctl wait 5 >/dev/null
+    dl_polls=$((dl_polls + 1))
+done
+echo "  poll $dl_polls: decay cell is ${DL_BLOCK:-unfound} (window: $DL_MAX_POLLS polls x 5 ticks = 300 ticks at random_tick_speed 1000)"
+ngr_set_rule random_tick_speed 0
+dl_decay_block=$DL_BLOCK
+if [ "$SELFTEST" = block-decayedleaves-decay ]; then
+    expect "the decay cell (selftest: must fail)" "$dl_decay_block" "naturesaura:decayed_leaves"
+else
+    expect "the decay cell became air within the poll window" "$dl_decay_block" "minecraft:air"
+    ctl command "execute in minecraft:overworld run tp @s $((DLCX - 2)).5 $DLY $DLZ.5" >/dev/null
+    ctl wait 20
+    dl_block_of "$DLCX" "$DLY" "$DLZ"
+    expect "the control twin stayed decayed leaves" "$DL_BLOCK" "naturesaura:decayed_leaves"
+fi
+ngr_set_rule random_tick_speed 3
+echo "  decayed leaves at $DLX,$DLY,$DLZ -> ${dl_decay_block:-unfound} within $dl_polls polls of the 300-tick window at random_tick_speed 1000 (stayed loaded at speed 0 before the raise, spot 0; twin at $DLCX,$DLY,$DLZ read back unchanged after restoring speed 0): BlockDecayedLeaves.randomTick as upstream"
+
+echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, all three carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all sixteen carried items read back, all eleven carried blocks place and drop per their loot tables with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone, and balance moves exactly spot/50 from a rich spot into the deepest debt in its radius-80 area while conserving the area's aura and leaving a sub-100,000 control spot untouched, and spread moves exactly 72% (432,000) out of a 600,000 spot whose radius-25 area deviates by 1,000,000 into its offset spots within one effect second while conserving the radius-25 area and leaving a 400,000 control below its floor untouched, and breathless gives the cow inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) 300 ticks of naturesaura:breathless at amplifier 0 every 100 ticks while the cow 100 blocks east at spot 0 carries none, and explosion destroys the floor cells at and beside a lone -29,000,000 spot's column (radius-85 area -28,000,000 at the gate: chance 0, strength 5, dist 100) within one 40-tick boundary while the patch 200 blocks east at spot 0 stays dirt, and anger sets the wolf inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) on the player — its parsed angry_at is exactly the pin's player reference UUID — while the wolf 100 blocks east at spot 0 carries none, and replenishing drains the ancient leaves on a -2,500,000 Overworld spot passively by exactly 500 aura into the spot within one effect second (radius-25 area 100,000 after the drain, held there by twenty sub-balance partner spots against spread) while the leaves 100 blocks east at spot 0 keep their full 2,000-aura container, and cache recharge stores exactly 6,400 aura (ceil(1600000/250/1)) into the player's aura cache within one effect second at a lone 600,000 spot whose radius-20 area is 1,600,000 while the player stands inside the box inflated by 15, draining the same from the spot, and gains the cache nothing while the player stands 100 blocks east at spot 0, and a plant_boost powder of count 30 placed over a sapling on a 600,000 spot (radius-30 area 1,600,000) keeps that sapling a sapling and its spot at exactly 600,000 through charged passes while the equal sapling 100 blocks east grows and drains multiples of 3,500 (retrieval by hitting the inhibitor is blocked at this pin: no local-player attack targeting for general entities, asserted by the swing changing nothing), and an aged egg (Age 3000, half its lifespan) under an active animal powder hatches into a baby chicken — first parsed Age in the just-hatched band under its exact -24,000 spawn age, baby:true — for exactly 2,000 aura drained from the fullest spot in radius 35 (spot 600,000 -> 598,000) with the egg count falling by exactly one, while the same egg stayed unhatched through a powder-free 200-tick boundary and its control twin 100 blocks east kept its count at spot 0, and ore spawn turns the stone in a tuned spot's cell (radius-30 area 2,200,000, count 3) under an active ore_spawn powder into the first member of a weighted c:ores tag family within one 40-tick boundary — parsed block id asserted against the carried tag files as the oracle, the main spot falling by exactly that family's (20000 - 2*weight) * 2 drain — while the same stone through a powder-free boundary and the stone 100 blocks east at spot 0 both stay minecraft:stone, and ore spawn's nether branch turns the netherrack in a tuned Nether spot's cell (radius-30 area 2,200,000, count 3) under an active ore_spawn powder into the first member of a weighted nether c:ores tag family within one 40-tick boundary — parsed block id asserted against the carried nether tag files as the oracle, the main spot falling by exactly that family's (20000 - 2*weight) * 2 drain — while the same netherrack through a powder-free boundary and the netherrack 100 blocks east at spot 0 both stay minecraft:netherrack, and grass death turns nether grass into netherrack within one effect second at a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) while the nether grass 100 blocks east at spot 0 stays nether grass, and nether-grass growth turns the open-topped netherrack on a 600,000 Nether spot (radius-30 area 1,600,000) into naturesaura:nether_grass within one 40-tick boundary for exactly 500 drained, while the same cell under stone (face-sturdy-down) stays minecraft:netherrack, under an active nether_grass powder stays minecraft:netherrack with no drain either time, and the netherrack 100 blocks east at spot 0 stays minecraft:netherrack, and a covered nether grass decays to minecraft:netherrack on a random tick at random_tick_speed 1000 in a loaded Nether chunk within a 300-tick window while its open twin stays naturesaura:nether_grass, and bone meal on an open nether grass is consumed exactly and spreads grass blocks above it and its neighbour within bounded uses while a covered twin refuses the meal and spreads nothing, and a decayed leaves vanishes to minecraft:air on a random tick at random_tick_speed 1000 within a 300-tick window while its twin stays naturesaura:decayed_leaves"

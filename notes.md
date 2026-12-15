@@ -5825,29 +5825,184 @@ random-tick decay from 0.2.26 is unchanged and green in the same run.
 
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
+## Slice: the decayed-leaves random tick (0.2.28)
+
+**Version 0.2.28**. Pin **`7ec3f5b46c2cd06bff377e8080bffef3e7edff19`** /
+mixins `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`. Launcher legs on the
+released 0.2.110 primary (forwarded attempt logged exit 7 fresh;
+scoped-local released build exit 0, tag `native-7ec3f5b-282923490033`;
+pin-built override unused). Job `ndecayed-na`. Slot status first: no
+orphan naturesaura lease (adopted: none); the 0.2.27 package was
+re-measured before any edit (156,728 B, sha256 `2fd6b30a...`).
+
+### Gate first, both candidates (`ndecayed-gate.log`)
+
+Decayed leaves (`BlockDecayedLeaves.java` :15/:20-24): `.randomTicks()`,
+and `randomTick` sets air on the server **unconditionally** — no state
+property, neighbour condition or roll. Ancient leaves
+(`BlockAncientLeaves.java` :71-82): `super.randomTick` (vanilla leaves
+decay) plus, container empty (`:77`), set decayed leaves (`:78`) — its
+container read is our BE `aura` compound, reachable at a server-tick
+drain, but the rig must first empty a 2,000 container through the
+replenishing effect and the super-tick overlaps the oak-leaves
+template's own tick. **Pick: decayed leaves** — direct Part write at
+upstream timing (no read needed, no queue), deterministic poll-1
+conversion; ancient leaves recorded expressible-but-deferred, the
+next candidate. Pin route re-cited: `hook:random_tick` /
+`BlockPart::random_tick` (surface.json 45544/60683, proven in slices
+0.2.25-0.2.27), the `random_ticks` content flag (load-bearing on the
+stone template), `LevelWriteHost::set_block` (world/types.rs:1807).
+
+### Red, then green
+
+Red (`ndecayed-red.log`, forwarded exit 101): `decayed_leaves_decay_decays`
+missing against the 101-test baseline. Green: **102 passed**, fmt and
+clippy in the same forwarded lease (`ndecayed-lint3.log`; attempts 1-2
+kept: fmt import rewrap applied by hand, one nested-registrar borrow
+split into two statements).
+
+### The change
+
+- `src/runtime.rs`: `decayed_leaves_decay_decays` (own id only).
+- `src/lib.rs`: `DecayedLeavesPart` — its `random_tick` checks the
+  runtime rule on the state's block id and writes `minecraft:air`
+  directly (no queue: nothing needs a host-only read), answering
+  `Cancel` on a write; attached at registration to the carried block.
+- `tools/assemble_content.py` + regenerated carry: the declaration
+  gains `"random_ticks": true` — the one differing carry file
+  (`ndecayed-carry.log`).
+- Deviations: none on timing or condition. The control twin's
+  tick-free window is harness geometry (below), not a product
+  deviation: upstream also only ticks loaded chunks.
+
+### Attempts (kept, values never changed)
+
+- Default attempt 1 (`ndecayed-e2e-default-attempt1.log`): the control
+  twin 100 blocks east decayed too — its chunk was still ticking when
+  raised. Fix: twin moved 1600 blocks east and a 620-tick loaded
+  speed-0 wait before the raise (past any unload delay).
+- Default attempt 2 (`ndecayed-e2e-default-attempt2.log`): the decay
+  cell read air at speed 0 before the raise — it had been setblocked
+  from the control patch into an unloaded chunk and never placed.
+  Fix: each cell is placed while standing at it, with a placed-read
+  asserted there. Attempt 3 is the passing default.
+- SELFTEST attempt 1 (`ndecayed-e2e-selftest-attempt1.log`): phase W's
+  area read a second replenish pass (101000 vs 100500) — the W
+  comment's documented load flake; rerun unchanged passed V but
+  attempt 2 (`...-attempt2.log`) failed V's final control read (wolf
+  targeted a fourth entity on load). Fixes: ambient cleared on load
+  before V's baseline and final reads, and before the control wolf's
+  summon in its loaded chunk. Attempt 3 is the passing selftest.
+- CONTROL attempts 1-3 (`ndecayed-e2e-control-attempt{1,2,3}.log`): an
+  unidentified ctl failure in AF use 2, AC's spot-cell chain capture
+  racing a mid-pass read, and Z's baby-chicken radius read finding 0.
+  Fixes: none for the first two (rerun unchanged per precedent); Z's
+  corroboration radius widened 12 -> 60 (assertion unchanged).
+  Attempt 4 is the passing control.
+
+### In-game proof (phase AG, phases A-AF green in the same run)
+
+Loaded Overworld chunk at (-5000, 120, 40), spot 0 (asserted). Both
+cells read `naturesaura:decayed_leaves` loaded at `random_tick_speed`
+0 (read back), and the decay cell again after 620 loaded ticks at
+speed 0. Raised to 1000 (read back), restored to 0 the moment the
+decay read landed. Verbatim essentials from the passing default run
+(`ndecayed-e2e-default.log`, canonical `e2e-launcher.log`):
+
+```
+  poll 1: decay cell is minecraft:air (window: 60 polls x 5 ticks = 300 ticks at random_tick_speed 1000)
+```
+
+The twin at (-3400,120,40), long unloaded during the window, read
+`naturesaura:decayed_leaves` afterwards at speed 0. SELFTEST
+(`ndecayed-e2e-selftest.log`): `FAIL: the decay cell (selftest: must
+fail) is minecraft:air, expected naturesaura:decayed_leaves` +
+`EXIT:1` at poll 0. CONTROL (`ndecayed-e2e-control.log`): unmodded
+refusals, then A-AG pass, `PASS` + `EXIT:0` (AG poll 1 air again; AF
+held 16 -> 16 -> 15 in the same run). No screenshot claimed.
+
+### Ladder (forwarded first per exact step)
+
+Local slots saturated at each scoped-local choice (5/5, 16 waiting at
+the first check); every compile step forwarded. Launcher: forwarded
+released exit 7 fresh (`ndecayed-launcher-forwarded.log`), licensing
+the scoped-local leg, which ran the released 0.2.110 primary exit 0
+(`ndecayed-launcher-released-local.log`). Artefacts cleaned after the
+legs (2026-12-15 rule): local export cache
+`~/.cache/horizon-e2e/7ec3f5b/naturesaura` deleted (275M, idle-checked
+via `build-slot.sh status`); the built native version dir was already
+absent (concurrent launcher cache cleanup); remote held no
+naturesaura export/native build from this slice (forwarded exited 7
+pre-build).
+
+| Check | Result |
+|---|---|
+| `cargo test` (red) | exit 101 forwarded: decay rule missing (`ndecayed-red.log`) |
+| fmt + clippy + test (green, forwarded) | exit 0, **102 passed** (`ndecayed-lint3.log`) |
+| generators + `data_shape.py` tree and package | carry diff is only the decayed_leaves declaration; 14 files, exit 0 both |
+| Package twice (forwarded) | `CMP_IDENTICAL`, exit 0 (`ndecayed-build.log`) |
+| `cargo horizon-mod check` + `fits` (full pin, forwarded) | exit 0 both, `7ec3f5b made for` |
+| `verify-sdk-package.py` | 1/1, package matches the tree, reads the restored 102-test log |
+| Game build | forwarded exit 7; scoped-local released exit 0, tag above |
+| E2e default | phases A-AG, `PASS:` + `EXIT:0` (`ndecayed-e2e-default.log`) |
+| Can fail | `SELFTEST=block-decayedleaves-decay` -> `FAIL` + `EXIT:1` (`ndecayed-e2e-selftest.log`) |
+| Control | `CONTROL=1` -> unmodded refusals, then A-AG pass, `PASS:` + `EXIT:0` (`ndecayed-e2e-control.log`) |
+
+Evidence trap handled (standing): canonical `sdk-test.log`/
+`sdk-clippy.log` restored from `ndecayed-lint3.log` sections after the
+last forwarded cargo run; canonical e2e logs copied to
+`naturesaura-e2e/` and into `evidence/naturesaura/repin-7ec3f5b/`.
+
+### Coverage moved by this slice
+
+| Family | In 0.2.28 | Status | Proof |
+|---|---|---|---|
+| decayed-leaves random tick (`BlockDecayedLeaves.randomTick`) | Part direct air write + `random_ticks` declaration flag | **tested** | 1 unit test (own id only); phase AG (loaded at speed 0 through 620 ticks stays; poll 1 air at speed 1000 in the 300-tick window, coords quoted; twin stays decayed_leaves); `SELFTEST=block-decayedleaves-decay` inverts it to `EXIT:1` |
+| ancient-leaves empty-container tick (`BlockAncientLeaves.randomTick` container branch) | — | **expressible, deferred** | gate verdict in `ndecayed-gate.log` (BE aura read at drain + replenishing rig); the Next slice |
+| bonemeal spread + nether-grass decay (0.2.26/0.2.27) | unchanged code paths | **tested (unchanged)** | phases AE (poll 1) and AF (held 16->16 refused, 16->15 open, neighbour grass) green in the same final runs; 102 unit tests |
+| grass-die bush branch | — | **blocked(no-faithful-bush-target-set)** | unchanged |
+| animal effect — breed branch | — | **blocked(no-set-in-love-handle)** | unchanged; not attempted |
+| retrieval by hitting the inhibitor | implemented in 0.2.20 | **blocked(no-player-attack-targeting-for-general-entities)** | unchanged; not retried |
+| everything else from slices 1-5 through 0.2.27 | unchanged code paths (plus harness sequencing fixes in V/Z/AG, values unchanged) | **tested (unchanged)** | phases A-AF green in the same final default run |
+
+### Delivery (0.2.28)
+
+`ports/naturesaura/naturesaura.hmod`: **157,328 B**, SHA-256
+`3d3f5939ecf2311445185b5e1120f087e610c3bb95bc3e757fbc4b93e13c41ec`,
+148 entries, no packed `Cargo.lock`. Changelog for the PR append: a
+decayed leaves block now vanishes to air on a random tick, exactly as
+upstream (unconditional on the server), carried by the declaration's
+random_ticks flag. Proven in game in phase AG (loaded at speed 0
+through 620 ticks it stays; at random_tick_speed 1000 the cell at
+-5000,120,40 read minecraft:air at poll 1 of a 300-tick window while
+its twin 1600 blocks east stayed naturesaura:decayed_leaves), with a
+SELFTEST=block-decayedleaves-decay inversion. The ancient-leaves
+empty-container tick gates green but is deferred to the next slice.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
 ## Next slice
 
-- **Family:** the decayed-leaves block's random tick
-  (`BlockDecayedLeaves`), recorded since the leaf-tag slice as not
-  ported ("upstream's `randomTick` turns it to air — a later slice";
-  the carried block's template is a non-ticking stone cube, so the
-  declaration's `random_ticks` flag question is part of the gate).
-  Gate first: re-read the exact upstream condition at tag `41.10`
-  (state properties, neighbour conditions, target replacement) and
-  the random-tick surfacing for this block at the then-current pin;
-  `blocked(<symbol>)` if absent. The ancient-leaves empty-container
-  random tick is the sibling candidate from the same carry comment —
-  pick the one whose condition gates green. The breed branch stays
-  `blocked(no-set-in-love-handle)`; retrieval stays
-  `blocked(no-player-attack-targeting-for-general-entities)`.
-- **Why it fits:** `deep`-tier logic at its smallest: both blocks are
-  carried since 0.2.4/0.2.8, the random-tick Part queue shape is
-  proven twice (decay, bonemeal), and no new content or machine is
-  needed.
-- **In-game assertion:** a decayed-leaves cell in the upstream decay
-  state versus a control cell outside it, in a loaded chunk at raised
-  `random_tick_speed`: the decay-state cell reads the upstream outcome
-  (`minecraft:air`) within the bounded polls while the control stays
-  `naturesaura:decayed_leaves`; `SELFTEST=block-decayedleaves-decay`
-  inverts the outcome assertion to `EXIT:1`; phases A-AF stay green
-  in the same run.
+- **Family:** the ancient-leaves empty-container random tick
+  (`BlockAncientLeaves.randomTick`'s container branch, gated
+  expressible-but-deferred in `ndecayed-gate.log`): when the block
+  entity's aura container holds no aura, the block becomes decayed
+  leaves. Gate first on the exact container read at the then-current
+  pin (BE compound aura key at a server-tick drain, the decay queue
+  shape) and on the template super-tick overlap (the oak-leaves
+  template's own distance decay already runs as upstream's `super`
+  call — audit what the pin already does before adding the branch).
+  The breed branch stays `blocked(no-set-in-love-handle)`; retrieval
+  stays `blocked(no-player-attack-targeting-for-general-entities)`.
+- **Why it fits:** `deep`-tier logic at its smallest: the block, its
+  BE container (initial 2000, replenishing drains 500/pass) and the
+  decayed-leaves target are all carried and proven; the rig reuses
+  phase W's replenishing tune.
+- **In-game assertion:** an ancient-leaves cell whose container is
+  drained to 0 through the replenishing effect (container read back
+  parsed 0) becomes `naturesaura:decayed_leaves` on its next random
+  tick at raised `random_tick_speed` within bounded polls, while a
+  full-container twin at the same speed stays
+  `naturesaura:ancient_leaves` with its container still parsed full;
+  `SELFTEST=block-ancientleaves-empty` inverts the outcome assertion
+  to `EXIT:1`; phases A-AG stay green in the same run.

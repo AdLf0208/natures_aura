@@ -145,7 +145,9 @@ def item_definition(name: str) -> dict:
 #    one state (the jar's blockstate is a single `""` variant). It is the outcome
 #    of the leaf branch of `GrassDieEffect`. The template is a single-state full
 #    cube so the jar's variant matches; `occludes: false` carries `noOcclusion`.
-#    Upstream's `randomTick` turns it to air — a later slice, not this one.
+#    Its `.randomTicks()` is carried as the declaration's `random_ticks`
+#    property (the stone template does not tick): every random tick on the
+#    server turns it to air (`src/lib.rs`).
 BLOCK_DECLARATIONS = {
     "aura_bloom": {
         "template": "minecraft:poppy",
@@ -196,6 +198,7 @@ BLOCK_DECLARATIONS = {
             "sounds": "minecraft:grass_block",
             "occludes": False,
             "requires_tool": False,
+            "random_ticks": True,
         },
     },
     "moss_generator": {

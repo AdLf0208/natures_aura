@@ -1432,6 +1432,18 @@ pub const NETHER_GRASS_BONEMEAL_ATTEMPTS: i32 = 128;
 pub const DIRT_TAG: &str = "minecraft:dirt";
 
 // ---------------------------------------------------------------------------
+// Block behaviour: decayed-leaves random tick (`BlockDecayedLeaves`)
+// ---------------------------------------------------------------------------
+
+/// Whether a randomly ticked block decays to air (`BlockDecayedLeaves.
+/// randomTick`): unconditional on the server — the block's own id is the
+/// whole rule, with no state, neighbour or roll condition.
+#[must_use]
+pub fn decayed_leaves_decay_decays(block_id: &str) -> bool {
+    block_id == "naturesaura:decayed_leaves"
+}
+
+// ---------------------------------------------------------------------------
 // Drain-spot passive effect: nether decay (`NetherDecayEffect`)
 // ---------------------------------------------------------------------------
 
@@ -4866,6 +4878,17 @@ mod tests {
         ));
         assert!(!nether_grass_walk_continues("minecraft:netherrack", false));
         assert!(!nether_grass_walk_continues("minecraft:air", false));
+    }
+
+    #[test]
+    fn decayed_leaves_decay_fires_only_on_own_block() {
+        // `BlockDecayedLeaves.randomTick`: unconditional on the server — the
+        // block's own id is the whole rule; every other block stays.
+        assert!(decayed_leaves_decay_decays("naturesaura:decayed_leaves"));
+        assert!(!decayed_leaves_decay_decays("minecraft:oak_leaves"));
+        assert!(!decayed_leaves_decay_decays("naturesaura:ancient_leaves"));
+        assert!(!decayed_leaves_decay_decays("minecraft:stone"));
+        assert!(!decayed_leaves_decay_decays("minecraft:air"));
     }
 
     #[test]
