@@ -37,7 +37,7 @@
 # `gh-slice.sh mirror` verifies its sha256 and deploys it to
 # ports/<mod>/<mod>.hmod). Never publish from a workflow; never main.
 name: test-pipeline
-run-name: test-pipeline ${{ github.event.inputs.selftest_name || '1' }} ${{ github.event.inputs.runner_label || 'ubuntu-24.04' }}
+run-name: test-pipeline ${{ github.event.inputs.selftest_name || 'altar-breath' }} ${{ github.event.inputs.runner_label || 'ubuntu-24.04' }}
 "on":
   push:
     branches: [test/github-actions-naturesaura] # ADAPT: test/github-actions-naturesaura
@@ -64,7 +64,7 @@ env:
   # Override per dispatch (survives `gh-slice.sh prepare`, which re-writes this
   # file from the template): gh workflow run test-pipeline.yml \
   #   --ref test/github-actions-naturesaura -f selftest_name=block-ancientleaves-empty
-  SELFTEST_NAME: "${{ github.event.inputs.selftest_name || '1' }}"
+  SELFTEST_NAME: "${{ github.event.inputs.selftest_name || 'altar-breath' }}"
   BUILD_PACKAGE_IF_MISSING: "false" # ADAPT: "true" only if tools/e2e.sh hard-requires a root <mod>.hmod (botanypots lesson: published repos carry none)
   LAUNCHER_VERSION: "0.2.110"
   LAUNCHER_TARBALL_SHA: 1d5b42bde5f8bf3618e179ef718f50a1eeea61144519d13cf8ce0e063750d0ab
