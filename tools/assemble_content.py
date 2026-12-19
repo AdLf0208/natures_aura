@@ -46,8 +46,31 @@ BLOCKS = [
     "generator_limit_remover",
     "ancient_leaves",
     "nether_grass",
+    "crushing_catalyst",
+    "conversion_catalyst",
+    "infused_iron_block",
+    "tainted_gold_block",
 ]
-ITEMS = ["infused_iron", "tainted_gold", "gold_fiber", "aura_cache", "effect_powder"]
+ITEMS = [
+    "infused_iron",
+    "tainted_gold",
+    "gold_fiber",
+    "aura_cache",
+    "effect_powder",
+    # The recharge companion: `ItemPickaxe("infused_iron_pickaxe", ModItemTier.INFUSED, 1, -2.8F)`,
+    # the target the aura cache's shift-recharge repairs (`ItemAuraCache.inventoryTick`).
+    "infused_iron_pickaxe",
+    # `ModBlocks.GOLD_POWDER` as an item: the altar's `gold_powder` recipe
+    # output, so its registration key resolves.
+    "gold_powder",
+    # The altar's `gold_powder` row input (`gold_leaf`): with it carried, the
+    # last carried-but-unreachable altar row runs in game.
+    "gold_leaf",
+    # The altar's `breath` row input (`ItemAuraBottle extends ItemImpl`): the
+    # stack carries `naturesaura:aura_bottle_data` `{aura_type: …}` and the row
+    # names the end type. Its dispenser/fill behaviours are not ported.
+    "aura_bottle",
+]
 
 # Carried byte-for-byte from the jar: blockstates, block and item models, the
 # four textures families, the lang file, the `altar_*` block tags.
@@ -68,6 +91,9 @@ CARRIED = [
     # vanilla netherrack, its side is the looped texture below).
     f"assets/{MOD}/textures/block/nether_grass_top.png",
     *(f"assets/{MOD}/textures/item/{name}.png" for name in ITEMS),
+    # The aura bottle's model draws a second, tinted layer over the bottle
+    # (`layer1`: the aura type's colour, a client-only feature here not ported).
+    f"assets/{MOD}/textures/item/aura_bottle_overlay.png",
     # The breathless effect's icon (`PotionBreathless`'s sprite, 18x18).
     f"assets/{MOD}/textures/mob_effect/breathless.png",
     f"assets/{MOD}/lang/en_us.json",
@@ -250,6 +276,11 @@ BLOCK_DECLARATIONS = {
             "sounds": "minecraft:grass_block",
             "occludes": False,
             "requires_tool": False,
+            # The oak-leaves template ticks as a vanilla leaf, but the mod
+            # block's random-tick Part route (the empty-container branch in
+            # src/lib.rs) needs the declaration flag to be picked at all —
+            # hosted attempt 36: without it the queue never filled.
+            "random_ticks": True,
         },
     },
     "nether_grass": {
@@ -262,18 +293,73 @@ BLOCK_DECLARATIONS = {
             "random_ticks": True,
         },
     },
+    # The altar's two catalyst blocks (`ModRegistry.java:101-102`):
+    # `new BlockImpl("..._catalyst", Block.Properties.of().sound(SoundType.STONE)
+    # .strength(2.5F))` - a plain full cube, no correct tool for drops (the
+    # jar's pickaxe tag only speeds the mining). The jar's blockstate is one
+    # `""` variant over a `cube_all` model, so the stone template binds.
+    "crushing_catalyst": {
+        "template": "minecraft:stone",
+        "properties": {
+            "hardness": 2.5,
+            "explosion_resistance": 2.5,
+            "sounds": "minecraft:stone",
+            "requires_tool": False,
+        },
+    },
+    "conversion_catalyst": {
+        "template": "minecraft:stone",
+        "properties": {
+            "hardness": 2.5,
+            "explosion_resistance": 2.5,
+            "sounds": "minecraft:stone",
+            "requires_tool": False,
+        },
+    },
+    # The altar's two block outputs (`ModRegistry.java:108,144`):
+    # `new BlockImpl("..._block", Block.Properties.of().sound(SoundType.METAL)
+    # .strength(3F))` - a plain full cube with metal sounds. The iron block
+    # template is the metal-sounding full cube; the numbers are upstream's,
+    # and no correct tool is set (the jar's pickaxe tag only speeds mining).
+    "infused_iron_block": {
+        "template": "minecraft:iron_block",
+        "properties": {
+            "hardness": 3.0,
+            "explosion_resistance": 3.0,
+            "sounds": "minecraft:iron_block",
+            "requires_tool": False,
+        },
+    },
+    "tainted_gold_block": {
+        "template": "minecraft:iron_block",
+        "properties": {
+            "hardness": 3.0,
+            "explosion_resistance": 3.0,
+            "sounds": "minecraft:iron_block",
+            "requires_tool": False,
+        },
+    },
 }
 
 # The plain materials (`ModItems`: `new ItemBase("infused_iron")` …), plus
 # `aura_cache` (`ItemAuraCache extends ItemImpl` with `stacksTo(1)`: its stored
 # aura rides on the stack as the `naturesaura:aura_data` component the
-# cache-recharge effect writes in `src/lib.rs`, so the declaration caps the
-# stack at one exactly as upstream's properties do. The item's own
-# shift-to-recharge inventory tick and trinket renderer are not ported; the
-# trove (`aura_trove`, the same class at 1,200,000 max) is not carried).
+# cache-recharge effect and the altar fill write in `src/lib.rs`, so the
+# declaration caps the stack at one exactly as upstream's properties do; its
+# shift-to-recharge inventory tick is the `AuraCachePart` in `src/lib.rs`, and
+# its trinket renderer is not ported; the trove (`aura_trove`, the same class
+# at 1,200,000 max) is not carried), and
+# `infused_iron_pickaxe` (`ItemPickaxe` on `ModItemTier.INFUSED`: 250 uses,
+# speed 6, attack 2, -2.8 speed modifier - the same numbers as the vanilla iron
+# pickaxe the declaration templates, so the stat line is exact).
 ITEM_DECLARATIONS = {
-    name: {"template": "minecraft:iron_ingot"} for name in ITEMS if name != "aura_cache"
-} | {"aura_cache": {"template": "minecraft:iron_ingot", "max_stack_size": 1}}
+    name: {"template": "minecraft:iron_ingot"}
+    for name in ITEMS
+    if name not in ("aura_cache", "infused_iron_pickaxe")
+} | {
+    "aura_cache": {"template": "minecraft:iron_ingot", "max_stack_size": 1},
+    "infused_iron_pickaxe": {"template": "minecraft:iron_pickaxe"},
+}
 
 # The breathless mob effect (`PotionBreathless extends MobEffect` via
 # `PotionImpl("breathless", HARMFUL, 0)`): the content declaration carries its
@@ -305,6 +391,12 @@ MINEABLE_PICKAXE = {
         f"{MOD}:moss_generator",
         f"{MOD}:generator_limit_remover",
         f"{MOD}:nether_grass",
+        # Both catalysts are in the jar's pickaxe tag (ModRegistry.java:101-102).
+        f"{MOD}:crushing_catalyst",
+        f"{MOD}:conversion_catalyst",
+        # Both altar block outputs are in it too (ModRegistry.java:108,144).
+        f"{MOD}:infused_iron_block",
+        f"{MOD}:tainted_gold_block",
     ]
 }
 # The jar's dirt tag (`nether_grass` is its only value): the block counts as

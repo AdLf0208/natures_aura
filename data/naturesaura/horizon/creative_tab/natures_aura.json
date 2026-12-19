@@ -12,11 +12,19 @@
     "naturesaura:generator_limit_remover",
     "naturesaura:ancient_leaves",
     "naturesaura:nether_grass",
+    "naturesaura:crushing_catalyst",
+    "naturesaura:conversion_catalyst",
+    "naturesaura:infused_iron_block",
+    "naturesaura:tainted_gold_block",
     "naturesaura:infused_iron",
     "naturesaura:tainted_gold",
     "naturesaura:gold_fiber",
     "naturesaura:aura_cache",
-    "naturesaura:effect_powder"
+    "naturesaura:effect_powder",
+    "naturesaura:infused_iron_pickaxe",
+    "naturesaura:gold_powder",
+    "naturesaura:gold_leaf",
+    "naturesaura:aura_bottle"
   ],
   "title": "item_group.naturesaura.tab"
 }

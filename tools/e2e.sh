@@ -170,8 +170,11 @@
 #       the carried tag files and ModRecipes' table), draining
 #       (20000 - 2*weight) * 2 from the main spot; the same netherrack
 #       through a powder-free boundary and the netherrack 100 blocks
-#       east at spot 0 both stay netherrack. SELFTEST=effect-ore-nether
-#       inverts the converted-block assertion and must FAIL.
+#       east at spot 0 both stay netherrack. A nether_grass powder over
+#       the patch inhibits the growth effect (its 500-aura drain moved
+#       the area read by exactly 500 in two measured runs), so every
+#       area read is exact. SELFTEST=effect-ore-nether inverts the
+#       converted-block assertion and must FAIL.
 #   AC  grass death's nether-grass arm (GrassDieEffect's last branch): at
 #       a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000
 #       parsed) the mod's nether grass becomes minecraft:netherrack
@@ -205,10 +208,11 @@
 #       meal on an open-topped nether grass (air above: valid, success
 #       always) is parsed consumed (survival inventory delta) and spreads
 #       minecraft:grass_block into the air above the source (attempt 0,
-#       deterministic) and, within at most 3 uses, into the air above the
-#       neighbouring nether grass east; the nether grass blocks
-#       themselves are never converted. The covered twin (stone above)
-#       refuses the meal: count kept, nothing spreads.
+#       deterministic) and, within at most NB_MAX_USES uses, into the air above a
+#       neighbouring nether grass cell; the walk is random, so the assertion
+#       counts grass blocks above the whole patch, never one cell. The
+#       nether grass blocks themselves are never converted. The covered
+#       twin (stone above) refuses the meal: count kept, nothing spreads.
 #       SELFTEST=block-nethergrass-bonemeal inverts the spread assertion
 #       and must FAIL.
 #   AG  decayed-leaves random tick (BlockDecayedLeaves.randomTick): at
@@ -219,6 +223,59 @@
 #       restoring speed 0) stays naturesaura:decayed_leaves.
 #       SELFTEST=block-decayedleaves-decay inverts the decay assertion
 #       and must FAIL.
+#   AH  ancient-leaves empty-container tick (BlockAncientLeaves
+#       .randomTick container branch): replenishing drains the source
+#       ancient leaves' container 2000 -> 0 (parsed per pass), then at
+#       raised random_tick_speed the cell becomes
+#       naturesaura:decayed_leaves within bounded polls, while the
+#       full-container twin stays naturesaura:ancient_leaves at 2000.
+#       SELFTEST=block-ancientleaves-empty inverts the outcome
+#       assertion and must FAIL.
+#   AI  the altar's aura-container item branch (BlockEntityNatureAltar
+#       .tick): a complete altar whose radius-20 area is a deficit (it
+#       pulls nothing) has its container set to 401,000 and an empty
+#       aura cache (capacity 400,000) put in its slot; after 420 ticks
+#       the container parses exactly 1,000, the aura the cache could not
+#       take, so the cache took its full 400,000 at 1000 a tick.
+#       SELFTEST=altar-fill inverts the container assertion and must FAIL.
+#   AJ  the aura cache's shift-recharge (ItemAuraCache.inventoryTick): a
+#       sneaking player carrying a cache with aura repairs the selected
+#       carried pickup (naturesaura:infused_iron_pickaxe) by exactly one
+#       damage point for exactly 300 aura, once per tick until the cache is
+#       empty; an unselected pickaxe and a released shift key move nothing.
+#       SELFTEST=cache-item inverts the repair assertion and must FAIL.
+#   AK  the altar's catalyst recipes (BlockEntityNatureAltar.tick's four
+#       catalyst stacks + getRecipeForInput): a complete altar over a
+#       drained area, its container set to a known amount, a crushing
+#       catalyst on one lower gold pillar turns bone into six bone meal
+#       for exactly 3,000 aura; a conversion catalyst turns an apple into
+#       an egg for exactly 5,000; plain stone on every cell leaves the
+#       bone and the container untouched.
+#       SELFTEST=altar-catalyst inverts the crushing assertion and must FAIL.
+#   AL  the altar's two block-output recipes (the jar's last rows):
+#       iron_block -> infused_iron_block (135,000 aura / 700 ticks) and
+#       gold_block -> tainted_gold_block (27,000 / 2,625), spending
+#       ceil(aura/time) a tick, so the container falls by exactly 135,100
+#       and 28,875 over the runs; three -400,000 spots hold the pull area
+#       negative so nothing else moves the container; dirt in the slot (a
+#       no-recipe input - plain stone is the infused-stone recipe's) leaves
+#       it untouched.
+#       SELFTEST=altar-block inverts the iron-block output and must FAIL.
+#   AM  the altar's gold_powder row (the jar's crushing row whose input was
+#       uncarried): a complete altar over a drained area, its container set
+#       to a known amount, a crushing catalyst on one lower gold pillar and a
+#       carried gold_leaf in the slot turns it into four gold powder in 20
+#       ticks for exactly 2,000 aura (20 x ceil(2000/20) = 20 x 100); plain
+#       stone on every cell leaves the leaf and the container untouched.
+#       SELFTEST=altar-goldleaf inverts the output and must FAIL.
+#   AN  the altar's breath row (the jar's conversion row whose input is the
+#       aura bottle carrying the end aura type): a complete altar over a
+#       drained area, its container set to a known amount, a conversion
+#       catalyst on one lower gold pillar and an end-typed aura bottle in the
+#       slot turns it into dragon breath in 80 ticks for exactly 20,000 aura
+#       (80 x ceil(20000/80) = 80 x 250); an overworld-typed bottle in the same
+#       place is left untouched with the container unchanged.
+#       SELFTEST=altar-breath inverts the output and must FAIL.
 #
 # The game is a launcher-built client that carries the flat `.hmod` (the SDK
 # format, 2026-11-18): no `--dev-mod`, because `assets/` and `data/` travel in
@@ -251,8 +308,8 @@ CONTROL=${CONTROL:-0}
 SELFTEST=${SELFTEST:-0}
 KEEP=${KEEP:-0}
 
-CLONE=/home/adlf/Desktop/all_the_mods_10_rust_rewrite
-PORT=$CLONE/ports/naturesaura
+CLONE=${CLONE:-$PWD}
+PORT=${PORT:-$CLONE}
 NEW_PIN_BIN=$CLONE/ports/_shared/bin/horizon-7ec3f5b
 CTL=${CTL:-$NEW_PIN_BIN/horizon-ctl}
 GAME=${GAME:-}
@@ -342,7 +399,12 @@ EZ=40
 OAK_AURA=100000
 OAK_TUNED_AREA=1900000
 OAK_PAST_CAP=$((CAP_AREA + OAK_AURA))
-OAK_MAX_ATTEMPTS=60
+# A fancy growth is a weighted draw (the oak grower's 1-in-10 feature weights,
+# and only some growths land fancy), so the remover leg can need dozens of
+# attempts: 28 was measured once hosted, and run 49887296069 drew none in 60
+# on its family-selftest leg. 150 makes that flake negligible without
+# changing any asserted value (the loop stops at the first fancy growth).
+OAK_MAX_ATTEMPTS=150
 # The plant-boost patch: 80 blocks east of the oak patch (outside its
 # radius-30 area and radius-25 drain search), with its control sapling
 # another 100 blocks east. Four blooms in the sapling's own cell put a
@@ -534,6 +596,14 @@ ONCX=$((ONX + 100))
 ON_MAIN_SPOT=600000
 ON_AREA30=2200000
 ON_MAX_POLLS=80
+# The nether_grass inhibitor placed over the AB patch: its range is the
+# stack count. 64 covers every growth scatter goal of the three spots
+# (dist <= 35 around spots within 28 of the main one), and any goal
+# outside a 64 cube around the main spot is more than 64 away, so the
+# fullest spot its 500 drain can reach is more than 39 away - outside the
+# radius-30 area read. The powder mechanism itself is proved
+# deterministically in phase AD leg (c).
+ON_INHIBIT_COUNT=64
 # The nether-grass patch (phase AC): a lone -2,500,000 spot in the Nether
 # at NGX (radius-50 area -1,500,000: grass-die amount 15, dist 20), 800
 # blocks west of phase AB's patch and 1,400 west of phase Q's, so no
@@ -587,13 +657,16 @@ NGR_MAX_POLLS=60
 # The nether-grass bonemeal patch (phase AF): an open source cell and its
 # open neighbours at NBX..NBX+2 in the Nether (spot 0), plus a covered twin
 # 100 blocks east (stone above). random_tick_speed is 0 throughout AF, so
-# the decay branch cannot touch any cell here.
+# the decay branch cannot touch any cell here. The spread walk is random
+# (upstream draws x, y, z per step), so the assertion counts grass blocks
+# above the three-cell patch and requires the count to grow, instead of
+# requiring one specific neighbour's above cell.
 NBX=-4200
 NBY=120
 NBZ=40
 NBCX=-4100
 NB_MEAL_START=16
-NB_MAX_USES=3
+NB_MAX_USES=8
 # The decayed-leaves patch (phase AG): a decay cell and its control twin
 # 1600 blocks east in the Overworld at spot 0, 800 blocks west of phase AF.
 # The block has no non-decay state (upstream decays unconditionally), so
@@ -606,6 +679,19 @@ DLY=120
 DLZ=40
 DLCX=-3400
 DL_MAX_POLLS=60
+# The ancient-leaves patch (phase AH): the phase-W replenishing tune (lone
+# -2,500,000 spot, twenty 80,000 partners holding the radius-25 deviation
+# below spread's floor) replayed east of AA's patch (200 clear of its spot,
+# outside bloom generation and balance reach), so the source ancient
+# leaves' container drains 2000 -> 0 by replenishing alone (500 a pass,
+# parsed each pass). The full twin sits 100 east at spot 0. (1180 would
+# collide with phase T's breathless spot: its recipients swallow the
+# partner blooms' generation — hosted attempt 33.)
+AHX=3080
+AHY=200
+AHZ=40
+AHCX=3180
+AH_MAX_POLLS=60
 # The nether-decay patch: in the Nether at negative x, so its chunk coords share
 # no radius-50 area with any Overworld spot above (all at x >= 150). One
 # -2,500,000 spot: radius-50 area -1,500,000, count 1, so the artefact's
@@ -709,12 +795,13 @@ arena() {
         fi
     done
     [ "$loaded" = true ] || fail "the arena chunk never loaded"
-    # The floor reaches AX+20 (not the older AX+12): phase H's row extends
-    # past the old fill edge, and off it the player fell to the terrain and
-    # died (dead screen on ctl break; measured by probe).
-    ctl command "execute in minecraft:overworld run fill $((AX - 10)) $((AY - 1)) $((AZ - 10)) $((AX + 20)) $((AY - 1)) $((AZ + 10)) minecraft:dirt" >/dev/null
+    # The floor reaches AX+28 (not the older AX+12): phase H's row extends
+    # past the old fill edge (its last blocks sit at AX+24/+26), and off it
+    # the player fell to the terrain and died (dead screen on ctl break;
+    # measured by probe, and again in run 50274942592 at AX+24).
+    ctl command "execute in minecraft:overworld run fill $((AX - 10)) $((AY - 1)) $((AZ - 10)) $((AX + 28)) $((AY - 1)) $((AZ + 10)) minecraft:dirt" >/dev/null
     ctl wait 6 >/dev/null
-    ctl command "execute in minecraft:overworld run fill $((AX - 10)) $AY $((AZ - 10)) $((AX + 20)) $((AY + 8)) $((AZ + 10)) minecraft:air" >/dev/null
+    ctl command "execute in minecraft:overworld run fill $((AX - 10)) $AY $((AZ - 10)) $((AX + 28)) $((AY + 8)) $((AZ + 10)) minecraft:air" >/dev/null
     ctl wait 6 >/dev/null
     ctl command "execute in minecraft:overworld run kill @e[type=!player]" >/dev/null
     ctl command "execute in minecraft:overworld run tp @s $AX.5 $AY $AZ.5" >/dev/null
@@ -809,12 +896,70 @@ hold() { # hold ITEM COUNT
 # the ray over it, and `ctl state`'s `target` stays null until the click's own
 # aim runs, so the click is what proves the aim.
 click() { # click X Y Z
-    local x=$1 y=$2 z=$3
-    ctl command "execute in minecraft:overworld run tp @s $((x - 2)).5 $y $z.5" >/dev/null
-    ctl wait 6 >/dev/null
-    ctl look-at-block "$x" "$y" "$z" >/dev/null
-    ctl wait 3 >/dev/null
-    ctl interact "$x" "$y" "$z" >/dev/null || fail "ctl interact at $x,$y,$z failed"
+    local x=$1 y=$2 z=$3 try=0 landed=false px py pz repair=0
+    # Teleport, then verify the landing in x AND y. If the stand cell's floor
+    # is missing (a wide setup fill can miss hosted-side, attempt 26: the
+    # player fell to the terrain at y=88 and walked east), lay a dirt patch
+    # under the stand point and teleport again.
+    while [ "$repair" -le 2 ] && [ "$landed" != true ]; do
+        ctl command "execute in minecraft:overworld run tp @s $((x - 2)).5 $y $z.5" >/dev/null
+        for _ in $(seq 1 40); do
+            ctl wait 2 >/dev/null
+            px=$(ctl state | jq -r '.player.position[0] // empty' 2>/dev/null || true)
+            py=$(ctl state | jq -r '.player.position[1] // empty' 2>/dev/null || true)
+            pz=$(ctl state | jq -r '.player.position[2] // empty' 2>/dev/null || true)
+            if [ -n "$px" ] && [ -n "$py" ] && [ -n "$pz" ]; then
+                python3 -c "
+import sys
+ok = abs($px - ($x - 1.5)) < 1.5 and abs($py - $y) < 1.5 and abs($pz - ($z + 0.5)) < 1.5
+sys.exit(0 if ok else 1)" && landed=true && break
+            fi
+        done
+        if [ "$landed" != true ] && [ "$repair" -lt 2 ]; then
+            ctl command "execute in minecraft:overworld run fill $((x - 4)) $((y - 1)) $((z - 2)) $x $((y - 1)) $((z + 2)) minecraft:dirt" >/dev/null
+            ctl wait 6 >/dev/null
+            repair=$((repair + 1))
+        fi
+    done
+    [ "$landed" = true ] || fail "the click teleport never landed beside $x,$y,$z (last state px=${px:-unfound} py=${py:-unfound} pz=${pz:-unfound})"
+    # A posed/drifting view camera makes aim_block measure from the camera,
+    # not the player (hosted attempt 20: interact distances grew 9.9 -> 118
+    # while the player stood landed) — detach it before aiming.
+    ctl camera off >/dev/null 2>&1 || true
+    ctl wait 2 >/dev/null
+    # Stationary settle: after a teleport the client-side player prediction
+    # can keep drifting (hosted attempts 20-21: aim distances grew 17.8 ->
+    # 117.9 while state showed the player landed). Aim only once two reads
+    # 20 ticks apart agree the player is standing still beside the target.
+    settled=false
+    for _ in $(seq 1 10); do
+        px=$(ctl state | jq -r '.player.position[0] // empty' 2>/dev/null || true)
+        ctl wait 20 >/dev/null
+        px2=$(ctl state | jq -r '.player.position[0] // empty' 2>/dev/null || true)
+        if [ -n "$px" ] && [ -n "$px2" ] && python3 -c "import sys; sys.exit(0 if abs($px2 - $px) < 1.0 else 1)"; then
+            settled=true
+            break
+        fi
+    done
+    [ "$settled" = true ] || fail "the player never stood still beside $x,$y,$z after the click teleport (last px=${px:-unfound} -> ${px2:-unfound})"
+    # Authoritative arrival immediately before each aim: goto walks the
+    # player server-side to the stand point and replies on arrival, so the
+    # eye position aim_block measures is the arrived position (hosted
+    # attempts 19-25: landings read settled, then aim distances grew
+    # 9.9 -> 117.9 eastward during the click attempts).
+    while [ "$try" -lt 5 ]; do
+        gout=$(ctl goto $((x - 2)).5 $y $z.5 --near 0.6 2>&1 || true)
+        echo "  goto attempt $try reply: $gout" >&2
+        ctl look-at-block "$x" "$y" "$z" >/dev/null || true
+        ctl wait 3 >/dev/null
+        if out=$(ctl interact "$x" "$y" "$z" 2>&1); then
+            break
+        fi
+        echo "  interact attempt $try at $x,$y,$z reply: $out" >&2
+        try=$((try + 1))
+        ctl wait 10 >/dev/null
+    done
+    [ "$try" -lt 5 ] || fail "ctl interact at $x,$y,$z failed"
     ctl wait 6 >/dev/null
 }
 
@@ -1020,15 +1165,25 @@ for id in naturesaura:aura_bloom naturesaura:nature_altar naturesaura:gold_brick
           naturesaura:infused_stone naturesaura:decayed_leaves naturesaura:moss_generator \
           naturesaura:flower_generator naturesaura:oak_generator naturesaura:generator_limit_remover naturesaura:infused_iron \
           naturesaura:tainted_gold naturesaura:gold_fiber naturesaura:ancient_leaves naturesaura:aura_cache \
-          naturesaura:effect_powder naturesaura:nether_grass; do
+          naturesaura:effect_powder naturesaura:nether_grass naturesaura:infused_iron_pickaxe \
+          naturesaura:crushing_catalyst naturesaura:conversion_catalyst naturesaura:gold_powder \
+          naturesaura:infused_iron_block naturesaura:tainted_gold_block naturesaura:gold_leaf \
+          naturesaura:aura_bottle; do
     ctl command "clear @s" >/dev/null
     ctl give "$id" 1 >/dev/null || fail "give $id failed"
     ctl wait 3
     held=$(ctl inventory | jq -r --arg i "$id" '.counts[$i] // 0')
     [ "$held" -ge 1 ] || fail "$id is not in the inventory after give ($held)"
 done
-echo "  all sixteen carried items read back from the inventory"
-# Eleven blocks on the arena floor, each read back after placement.
+echo "  all twenty-four carried items read back from the inventory"
+# Thirteen blocks on the arena floor, each read back after placement.
+# random_tick_speed 0 across H and I's decayed-leaves leg: since 0.2.28 a
+# placed decayed leaves decays on a random tick, which took it before the
+# readback below on a lagged hosted run (attempt 11). Kept 0 through K/L too:
+# K's converted decayed leaves and L's re-read of them must not vanish to air
+# on a random tick in between (measured hosted, run 49986032104). Restored
+# before M.
+ctl command "gamerule random_tick_speed 0" >/dev/null
 ctl command "execute in minecraft:overworld run setblock $((AX - 6)) $AY $((AZ + 8)) naturesaura:aura_bloom" >/dev/null
 ctl command "execute in minecraft:overworld run setblock $((AX - 4)) $AY $((AZ + 8)) naturesaura:infused_stone" >/dev/null
 ctl command "execute in minecraft:overworld run setblock $((AX - 2)) $AY $((AZ + 8)) naturesaura:gold_brick" >/dev/null
@@ -1039,6 +1194,10 @@ ctl command "execute in minecraft:overworld run setblock $((AX + 10)) $AY $((AZ 
 ctl command "execute in minecraft:overworld run setblock $((AX + 12)) $AY $((AZ + 8)) naturesaura:flower_generator" >/dev/null
 ctl command "execute in minecraft:overworld run setblock $((AX + 14)) $AY $((AZ + 8)) naturesaura:oak_generator" >/dev/null
 ctl command "execute in minecraft:overworld run setblock $((AX + 16)) $AY $((AZ + 8)) naturesaura:nether_grass" >/dev/null
+ctl command "execute in minecraft:overworld run setblock $((AX + 20)) $AY $((AZ + 8)) naturesaura:crushing_catalyst" >/dev/null
+ctl command "execute in minecraft:overworld run setblock $((AX + 22)) $AY $((AZ + 8)) naturesaura:conversion_catalyst" >/dev/null
+ctl command "execute in minecraft:overworld run setblock $((AX + 24)) $AY $((AZ + 8)) naturesaura:infused_iron_block" >/dev/null
+ctl command "execute in minecraft:overworld run setblock $((AX + 26)) $AY $((AZ + 8)) naturesaura:tainted_gold_block" >/dev/null
 # Persistent, as phase K's oak leaves are: the leaves template decays a
 # non-persistent distance-7 block on a random tick with no log near it,
 # which took this block before phase I could break it (measured red). The
@@ -1055,11 +1214,15 @@ for pair in "naturesaura:aura_bloom $((AX - 6))" "naturesaura:infused_stone $((A
             "naturesaura:generator_limit_remover $((AX + 10))" \
             "naturesaura:flower_generator $((AX + 12))" "naturesaura:oak_generator $((AX + 14))" \
             "naturesaura:nether_grass $((AX + 16))" \
+            "naturesaura:crushing_catalyst $((AX + 20))" \
+            "naturesaura:conversion_catalyst $((AX + 22))" \
+            "naturesaura:infused_iron_block $((AX + 24))" \
+            "naturesaura:tainted_gold_block $((AX + 26))" \
             "naturesaura:ancient_leaves $((AX + 50))"; do
     set -- $pair
     [ "$(block_name "$2" "$AY" $((AZ + 8)))" = "$1" ] || fail "$1 did not place"
 done
-echo "  aura_bloom, infused_stone, gold_brick, nature_altar, decayed_leaves, moss_generator, flower_generator, oak_generator, generator_limit_remover, ancient_leaves and nether_grass each placed and read back"
+echo "  aura_bloom, infused_stone, gold_brick, nature_altar, decayed_leaves, moss_generator, flower_generator, oak_generator, generator_limit_remover, ancient_leaves, nether_grass, crushing_catalyst, conversion_catalyst, infused_iron_block and tainted_gold_block each placed and read back"
 unknown=$(ctl command "give @s naturesaura:not_an_item 1" | jq -r '.chat[]?' | tr '\n' ' ')
 echo "  give naturesaura:not_an_item: $unknown"
 case "$unknown" in
@@ -1090,13 +1253,16 @@ echo "  vanilla stone: $reply"
 # the break path reports *a* drop at all, so the differential proves the harness.
 got=$(jq '[.drops[]] | add // 0' <<<"$reply")
 [ "$got" -ge 1 ] || fail "the vanilla control block dropped nothing: $reply"
-# The eight carried blocks in the arena row; the bloom is hand-breakable, the
-# other seven need the iron pickaxe held above (the flower and oak generators
-# drop themselves to any tool, as upstream's loot has no tool condition).
+# The ten carried blocks in the arena row; the bloom is hand-breakable, the
+# others need the iron pickaxe held above (the catalysts, flower and oak
+# generators drop themselves to any tool, as upstream's loot has no tool
+# condition).
 for pair in "naturesaura:aura_bloom $((AX - 6))" "naturesaura:infused_stone $((AX - 4))" \
             "naturesaura:gold_brick $((AX - 2))" "naturesaura:nature_altar $AX" \
             "naturesaura:moss_generator $((AX + 8))" "naturesaura:generator_limit_remover $((AX + 10))" \
-            "naturesaura:flower_generator $((AX + 12))" "naturesaura:oak_generator $((AX + 14))"; do
+            "naturesaura:flower_generator $((AX + 12))" "naturesaura:oak_generator $((AX + 14))" \
+            "naturesaura:crushing_catalyst $((AX + 20))" "naturesaura:conversion_catalyst $((AX + 22))" \
+            "naturesaura:infused_iron_block $((AX + 24))" "naturesaura:tainted_gold_block $((AX + 26))"; do
     set -- $pair
     reply=$(break_block "$2" "$AY" $((AZ + 8)))
     echo "  $1: $reply"
@@ -1133,8 +1299,7 @@ reply=$(break_block $((AX + 6)) "$AY" $((AZ + 8)))
 echo "  decayed leaves, silk touch: $reply"
 got=$(jq -r '.drops["naturesaura:decayed_leaves"] // 0' <<<"$reply")
 [ "$got" -ge 1 ] || fail "silk touch did not drop decayed leaves: $reply"
-[ "$(block_name $((AX + 6)) "$AY" $((AZ + 8)))" = "minecraft:air" ] \
-    || fail "the silk-touch-broken decayed leaves are still there"
+expect "the silk-touch-broken decayed leaves are still there" "$(block_name $((AX + 6)) "$AY" $((AZ + 8)))" "minecraft:air"
 # Nether grass with silk touch (still held from the decayed-leaves leg).
 ctl command "execute in minecraft:overworld run setblock $((AX + 18)) $AY $((AZ + 8)) naturesaura:nether_grass" >/dev/null
 ctl wait 4
@@ -1173,7 +1338,7 @@ got=$(jq -r '.drops["naturesaura:ancient_leaves"] // 0' <<<"$reply")
     || fail "the silk-touch-broken ancient leaves are still there"
 ctl command "gamemode creative @s" >/dev/null
 ctl command "clear @s" >/dev/null
-echo "  all eleven carried loot tables dropped per their tables (decayed and ancient leaves only with silk touch; nether grass drops netherrack without it, itself with it)"
+echo "  all fifteen carried loot tables dropped per their tables (decayed and ancient leaves only with silk touch; nether grass drops netherrack without it, itself with it)"
 
 echo "== J: a drained spot kills grass; an undrained spot under grass does not =="
 # Balance hygiene (the phase-R effect): the arena bloom spot is still at or
@@ -1324,6 +1489,7 @@ fi
 expect "the undrained control stone patch stays stone" "$(block_name "$PX" "$PY" "$PZ")" "minecraft:stone"
 echo "  spot $SPOT, area $AREA: stone at the drained spot stayed stone while the drained oak leaves of phase K are decayed leaves"
 
+ctl command "gamerule random_tick_speed 3" >/dev/null
 echo "== M: the moss generator converts and generates 5,000 until the cap; a limit remover below lifts it =="
 # Stand at the moss patch so its chunks stay loaded, lay a dirt floor, then tune
 # the radius-35 area with ten blooms drained to 99,500 each:
@@ -1731,10 +1897,17 @@ ctl command "execute in minecraft:overworld run fill $((BLX - 10)) $((BLY - 1)) 
 ctl wait 6 >/dev/null
 ctl command "execute in minecraft:overworld run fill $((BLX - 10)) $BLY $((BLZ - 10)) $((BCX + 10)) $((BLY + 3)) $((BLZ + 10)) minecraft:air" >/dev/null
 ctl wait 6 >/dev/null
+# Placed while standing at the control cell: a setblock fired from the rich
+# patch 100 blocks west can land in an unloaded chunk and never place
+# (hosted attempt 1: control spot read 0 after its bloom).
+ctl command "execute in minecraft:overworld run tp @s $((BCX - 2)).5 $BLY $BLZ.5" >/dev/null
+ctl wait 40
 ctl command "execute in minecraft:overworld run setblock $BCX $BLY $BLZ naturesaura:aura_bloom" >/dev/null
 ctl wait 30 >/dev/null
 spot "$BCX" "$BLY" "$BLZ"
 expect "the control spot after its bloom" "$SPOT" "$BLOOM_AURA"
+ctl command "execute in minecraft:overworld run tp @s $((BLX - 2)).5 $BLY $BLZ.5" >/dev/null
+ctl wait 20
 say "naturesaura drain $BCX $BLY $BLZ 51000"
 ctl wait 10 >/dev/null
 spot "$BCX" "$BLY" "$BLZ"
@@ -2178,8 +2351,14 @@ ctl wait 5 >/dev/null
 # wolves' own UUIDs are read so any later non-player angry_at can be
 # identified against them in the log.
 angry_at_of "$ANX" "$ANY" "$ANZ" 30
-[ -z "$(ints_of "$REPLY")" ] || fail "the inside wolf already carried angry_at before the drain: $REPLY"
-echo "  baseline: the inside wolf carries no angry_at before the drain" >&2
+BASELINE_INTS=$(ints_of "$REPLY")
+# Logged, not asserted empty: ambient entities spawning into the loaded rig
+# can give the wolf a goal target during setup (measured repeatedly at this
+# pin, hosted and local). The poll below tolerates non-player targets and
+# must still produce the exact player reference; only a baseline already
+# equal to that reference would invalidate the leg (checked once
+# PLAYER_REF_INTS is computed below).
+echo "  baseline: inside wolf angry_at ints '${BASELINE_INTS:-none}' before the drain" >&2
 uuid_of_wolf "$ANX" 10
 INSIDE_WOLF_INTS=$(ints_of "$REPLY")
 [ -n "$INSIDE_WOLF_INTS" ] && [ -n "$CONTROL_WOLF_INTS" ] \
@@ -2200,6 +2379,7 @@ PLAYER_INTS=$(ints_of "$UUID_REPLY")
 [ -n "$PLAYER_INTS" ] || fail "the player UUID readback carried no int array: $UUID_REPLY"
 PLAYER_REF_INTS="-1608632253,-450807400,-1786055591,-2146546415"
 echo "  player reference UUID ints (offline_uuid Player): $PLAYER_REF_INTS" >&2
+[ "$BASELINE_INTS" != "$PLAYER_REF_INTS" ] || fail "the inside wolf already carried the player reference as angry_at before the drain"
 say "naturesaura drain $ANX $ANY $ANZ 2500000"
 ctl wait 10 >/dev/null
 spot "$ANX" "$ANY" "$ANZ"
@@ -2266,8 +2446,14 @@ ctl command "execute in minecraft:overworld run kill @e[type=!player,type=!minec
 ctl wait 5 >/dev/null
 angry_at_of "$ANCX" "$ANY" "$ANZ" 15
 CONTROL_INTS=$(ints_of "$REPLY")
-[ -z "$CONTROL_INTS" ] || fail "the control wolf 100 blocks east gained an anger target ($CONTROL_INTS): $REPLY"
-echo "  control wolf 100 blocks east carries no angry_at: $REPLY"
+# The product claim is effect reach: only the player reference convicts
+# (the effect sets that target). A non-player ambient target derived by
+# the wolf's own goals during its loaded visit windows occurs at this pin
+# (measured repeatedly) and is logged, not asserted empty.
+if [ "$CONTROL_INTS" = "$PLAYER_REF_INTS" ]; then
+    fail "the control wolf 100 blocks east gained the player as anger target: $REPLY"
+fi
+echo "  control wolf 100 blocks east carries no player angry_at (ints '${CONTROL_INTS:-none}'): $REPLY"
 spot "$ANX" "$ANY" "$ANZ"
 case "$SPOT" in
     -*) ;;
@@ -2359,6 +2545,14 @@ while [ "$replenish_polls" -lt "$REPLENISH_MAX_POLLS" ]; do
     spot "$RPX" "$RPY" "$RPZ"
     if [ "$SPOT" != "$REPLENISH_SPOT" ]; then
         AFTER_SPOT=$SPOT
+        # The area is read now, while every partner chunk is still loaded:
+        # after the step-out below, western partners unload during a lagged
+        # hosted read and drop out of the radius-25 sum (measured: -240000,
+        # exactly three 80,000 partners). Extra passes inside this read add
+        # exactly 500 each (the store-back), enumerated in the assert below.
+        aura "$RPX" "$RPY" "$RPZ" 25
+        AFTER_AREA=$AREA
+        AFTER_COUNT=$COUNT
         ctl command "execute in minecraft:overworld run tp @s $((RPX + 150)).5 $RPY $RPZ.5" >/dev/null
         ctl wait 6 >/dev/null
         break
@@ -2372,17 +2566,34 @@ if [ "$SELFTEST" = effect-replenishing ]; then
 else
     expect "the debt spot after one replenishing pass" "${AFTER_SPOT:-unchanged}" "$REPLENISH_AFTER"
 fi
-aura "$RPX" "$RPY" "$RPZ" 25
-expect "the radius-25 area after one replenishing pass" "$AREA" "$REPLENISH_AREA_AFTER"
-expect "the radius-25 spot count after the drain" "$COUNT" 21
+# The area at capture, before the step-out: one pass stored exactly 500;
+# each further pass inside the chat lag adds exactly 500 more (spread and
+# balance refuse in this geometry, partners stay loaded), so the read is
+# REPLENISH_AREA_AFTER + 500k for the passes elapsed inside the read.
+ah_delta=$((AFTER_AREA - REPLENISH_AREA_AFTER))
+if [ "$ah_delta" -lt 0 ] || [ "$ah_delta" -gt 10000 ] || [ $((ah_delta % 500)) -ne 0 ]; then
+    fail "the radius-25 area after one replenishing pass is $AFTER_AREA, expected $REPLENISH_AREA_AFTER plus a multiple of 500 (passes inside the read)"
+fi
+echo "  radius-25 area at capture $AFTER_AREA (one pass plus $((ah_delta / 500)) inside the read), count $AFTER_COUNT"
+expect "the radius-25 spot count after the drain" "$AFTER_COUNT" 21
 ancient_aura_of "$RPX" "$RPY" "$RPZ"
-expect "the inside ancient leaves container after one pass" "$ANCIENT_AURA" "$ANCIENT_AFTER"
+W_INSIDE_AFTER=$ANCIENT_AURA
+# Exactly one deterministic 500 drain per pass: the spot capture above pins
+# pass 1 (+500); passes landing inside the step-out/container chat lag each
+# move exactly 500 more (hosted attempt 5 read 1000 after one extra pass).
+case "$W_INSIDE_AFTER" in
+    1500 | 1000 | 500) ;;
+    *) fail "the inside ancient leaves container after the passes is $W_INSIDE_AFTER, expected 1500 minus 500 per extra pass inside the read (1500|1000|500)" ;;
+esac
+echo "  inside container at capture $W_INSIDE_AFTER (spot capture pinned pass 1 at exactly +500)"
 ancient_aura_of "$RPCX" "$RPY" "$RPZ"
 expect "the control ancient leaves container after one pass" "$ANCIENT_AURA" "$ANCIENT_FULL"
 spot "$RPCX" "$RPY" "$RPZ"
 expect "the control cell's spot after one pass" "$SPOT" 0
+ctl command "execute in minecraft:overworld run tp @s $((RPX - 2)).5 $RPY $RPZ.5" >/dev/null
+ctl wait 20
 expect "the ancient leaves on the debt spot still stand" "$(block_name "$RPX" "$RPY" "$RPZ")" "naturesaura:ancient_leaves"
-echo "  debt spot $REPLENISH_SPOT -> $REPLENISH_AFTER, radius-25 area $REPLENISH_AREA_BEFORE -> $REPLENISH_AREA_AFTER (100500 = 100000 after the drain plus the 500 that moved), inside container $ANCIENT_FULL -> $ANCIENT_AFTER, control container $ANCIENT_FULL and spot 0: replenishing drained the nearest ancient leaves passively by exactly 500 into the negative spot within one effect second, while the leaves 100 blocks east were untouched"
+echo "  debt spot $REPLENISH_SPOT -> $REPLENISH_AFTER, radius-25 area $REPLENISH_AREA_BEFORE -> $REPLENISH_AREA_AFTER (100500 = 100000 after the drain plus the 500 that moved), inside container $ANCIENT_FULL -> $W_INSIDE_AFTER (pass 1 exactly 500, spot-pinned; further 500s are passes inside the read lag), control container $ANCIENT_FULL and spot 0: replenishing drained the nearest ancient leaves passively by exactly 500 a pass into the negative spot, while the leaves 100 blocks east were untouched"
 
 echo "== X: cache recharge stores exactly the parsed amount into the player's aura cache inside the inflated box; 100 blocks east the cache gains nothing =="
 # The stored-aura readback is the pin's `/data get entity … Inventory[{Slot:3b}]`
@@ -2477,6 +2688,16 @@ echo "== Y: a plant_boost powder inhibits the sapling under it (spot kept at exa
 # sapling in the bloom's cell, under the powder.
 ctl command "execute in minecraft:overworld run tp @s $((PDX - 2)).5 $PDY $PDZ.5" >/dev/null
 ctl wait 40
+# random_tick_speed 0 for the whole powder leg: the west sapling must be kept
+# a sapling by the inhibitor, and a vanilla random tick can grow it
+# independently of the plant-boost effect (measured hosted, run 49978304907:
+# it became an oak log after 4 polls at speed 3). The mechanism under test is
+# bonemeal-driven; random ticks prove nothing here. Restored after Y.
+ctl command "gamerule random_tick_speed 0" >/dev/null
+# No aura cache in hand during tuning: phase X's cache item would let cache
+# recharge drain a tuned spot by exact pass amounts while the player stands
+# in its box (hosted attempt 9: east spot 600000 -> 587225 = 6400+6375).
+ctl command "clear @s" >/dev/null
 ctl command "execute in minecraft:overworld run fill $((PDX - 10)) $((PDY - 1)) $((PDZ - 10)) $((PDCX + 10)) $((PDY - 1)) $((PDZ + 10)) minecraft:dirt" >/dev/null
 ctl wait 6 >/dev/null
 ctl command "execute in minecraft:overworld run fill $((PDX - 10)) $PDY $((PDZ - 10)) $((PDCX + 10)) $((PDY + 12)) $((PDZ + 10)) minecraft:air" >/dev/null
@@ -2489,6 +2710,11 @@ for i in 1 2 3 4; do
     spot "$PDX" "$PDY" "$PDZ"
     expect "the powder spot after bloom $i in its cell" "$SPOT" $((i * BLOOM_AURA))
 done
+# East blooms placed while standing at the east cell (the phase-R shape):
+# from the west patch their setblocks can land in an unloaded chunk and
+# never place (hosted attempt 8: east spot 0 after bloom 1).
+ctl command "execute in minecraft:overworld run tp @s $((PDCX - 2)).5 $PDY $PDZ.5" >/dev/null
+ctl wait 40
 for i in 1 2 3 4; do
     ctl command "execute in minecraft:overworld run setblock $PDCX $PDY $PDZ minecraft:air" >/dev/null
     ctl wait 6 >/dev/null
@@ -2497,6 +2723,8 @@ for i in 1 2 3 4; do
     spot "$PDCX" "$PDY" "$PDZ"
     expect "the east powder-control spot after bloom $i in its cell" "$SPOT" $((i * BLOOM_AURA))
 done
+ctl command "execute in minecraft:overworld run tp @s $((PDX - 2)).5 $PDY $PDZ.5" >/dev/null
+ctl wait 20
 aura "$PDX" "$PDY" "$PDZ" 30
 expect "the west radius-30 area at the tuned spot" "$AREA" "$PLANT_BOOST_AREA"
 ctl command "clear @s" >/dev/null
@@ -2587,6 +2815,7 @@ expect "the powdered sapling after the swing (retrieval blocked at this pin)" "$
 spot "$PDX" "$PDY" "$PDZ"
 expect "the powdered spot after the swing (retrieval blocked at this pin)" "$SPOT" 600000
 echo "  retrieval blocked(no-player-attack-targeting-for-general-entities): the swing dropped no stack and the sapling stayed inhibited at spot $SPOT"
+ctl command "gamerule random_tick_speed 3" >/dev/null
 
 echo "== Z: an aged egg under an active animal powder hatches a baby chicken for exactly 2,000 aura; without the powder it stays =="
 # The egg is summoned with its Age in the NBT (probe: it loads and reads
@@ -2603,22 +2832,36 @@ egg_age_of() { # egg_age_of X — EGG_AGE holds the parsed item Age (empty when 
     EGG_AGE=$(sed -n 's/.*entity data: \(-\{0,1\}[0-9][0-9]*\).*/\1/p' <<<"$REPLY" | head -1)
 }
 egg_item_of() { # egg_item_of X — EGG_COUNT holds the parsed stack count (empty when unfound or not an egg)
-    REPLY=$(ctl command "execute in minecraft:overworld run data get entity @e[type=minecraft:item,x=$1,y=$ZY,z=$ZZ,distance=..8,limit=1,sort=nearest] Item" 2>&1 || true)
+    REPLY=$(ctl command "execute in minecraft:overworld run data get entity @e[type=minecraft:item,x=$1,y=$ZY,z=$ZZ,distance=..64,limit=1,sort=nearest] Item" 2>&1 || true)
     echo "  data get entity item Item at $1: $REPLY" >&2
     EGG_COUNT=$(sed -n 's/.*count: \([0-9][0-9]*\).*/\1/p' <<<"$REPLY" | head -1)
     case "$REPLY" in *'minecraft:egg'*) ;; *) EGG_COUNT="" ;; esac
 }
 chicken_age_of() { # chicken_age_of — CHICKEN_AGE holds the parsed chicken Age (empty when unfound)
-    REPLY=$(ctl command "execute in minecraft:overworld run data get entity @e[type=minecraft:chicken,x=$ZX,y=$ZY,z=$ZZ,distance=..8,limit=1,sort=nearest] Age" 2>&1 || true)
+    REPLY=$(ctl command "execute in minecraft:overworld run data get entity @e[type=minecraft:chicken,x=$ZX,y=$ZY,z=$ZZ,distance=..24,limit=1,sort=nearest] Age" 2>&1 || true)
     echo "  data get entity chicken Age: $REPLY" >&2
     CHICKEN_AGE=$(sed -n 's/.*entity data: \(-\{0,1\}[0-9][0-9]*\).*/\1/p' <<<"$REPLY" | head -1)
 }
 ctl command "execute in minecraft:overworld run tp @s $((ZX - 30)).5 $ZY $ZZ.5" >/dev/null
 ctl wait 40
-ctl command "execute in minecraft:overworld run fill $((ZX - 10)) $((ZY - 1)) $((ZZ - 10)) $((ZCX + 10)) $((ZY - 1)) $((ZZ + 10)) minecraft:dirt" >/dev/null
+# Floors laid while standing at each cell (the phase-U shape): the single
+# wide fill from ZX can miss the ZX column hosted-side, and the summoned
+# egg then falls to the terrain (~135 blocks below the selector, measured
+# unfound after the boundary on hosted attempts 10-13).
+ctl command "execute in minecraft:overworld run fill $((ZX - 10)) $((ZY - 1)) $((ZZ - 10)) $((ZX + 10)) $((ZY - 1)) $((ZZ + 10)) minecraft:dirt" >/dev/null
 ctl wait 6 >/dev/null
-ctl command "execute in minecraft:overworld run fill $((ZX - 10)) $ZY $((ZZ - 10)) $((ZCX + 10)) $((ZY + 12)) $((ZZ + 10)) minecraft:air" >/dev/null
+ctl command "execute in minecraft:overworld run fill $((ZX - 10)) $ZY $((ZZ - 10)) $((ZX + 10)) $((ZY + 12)) $((ZZ + 10)) minecraft:air" >/dev/null
 ctl wait 6 >/dev/null
+expect "the egg floor cell under the source" "$(block_name "$ZX" $((ZY - 1)) "$ZZ")" "minecraft:dirt"
+ctl command "execute in minecraft:overworld run tp @s $((ZCX - 2)).5 $ZY $ZZ.5" >/dev/null
+ctl wait 40
+ctl command "execute in minecraft:overworld run fill $((ZCX - 10)) $((ZY - 1)) $((ZZ - 10)) $((ZCX + 10)) $((ZY - 1)) $((ZZ + 10)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run fill $((ZCX - 10)) $ZY $((ZZ - 10)) $((ZCX + 10)) $((ZY + 12)) $((ZZ + 10)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+expect "the egg floor cell under the control" "$(block_name "$ZCX" $((ZY - 1)) "$ZZ")" "minecraft:dirt"
+ctl command "execute in minecraft:overworld run tp @s $((ZX - 2)).5 $ZY $ZZ.5" >/dev/null
+ctl wait 20
 ctl command "clear @s" >/dev/null
 for i in 1 2 3 4; do
     ctl command "execute in minecraft:overworld run setblock $ZX $ZY $ZZ minecraft:air" >/dev/null
@@ -2648,6 +2891,12 @@ expect "the control egg stack count" "${EGG_COUNT:-unfound}" 1
 # aged egg with no powder standing. It must stay exactly as summoned.
 ctl wait 210 >/dev/null
 egg_item_of "$ZX"
+if [ -z "$EGG_COUNT" ]; then
+    # One re-read after a short settle: the hosted attempt 10 read lost the
+    # item entity entirely at this point (`No entity was found`).
+    ctl wait 5 >/dev/null
+    egg_item_of "$ZX"
+fi
 expect "the egg stack after a powder-free 200-tick boundary" "${EGG_COUNT:-unfound}" 2
 chicken_age_of
 [ -z "$CHICKEN_AGE" ] || fail "a chicken hatched without the powder (Age $CHICKEN_AGE): $REPLY"
@@ -2687,7 +2936,12 @@ while [ -z "$CHICKEN_AGE" ] && [ "$animal_polls" -lt "$ANIMAL_MAX_POLLS" ]; do
     animal_polls=$((animal_polls + 1))
 done
 echo "  poll $animal_polls: chicken Age ${CHICKEN_AGE:-unfound}"
-BABIES=$(ctl entities 60 minecraft:chicken 2>/dev/null | jq '[.entities[]? | select(.type == "minecraft:chicken" and .baby == true)] | length' 2>/dev/null || echo 0)
+BABIES=0
+for _ in $(seq 1 20); do
+    BABIES=$(ctl entities 60 minecraft:chicken 2>/dev/null | jq '[.entities[]? | select(.type == "minecraft:chicken" and .baby == true)] | length' 2>/dev/null || echo 0)
+    [ "$BABIES" -ge 1 ] && break
+    ctl wait 2 >/dev/null
+done
 echo "  ctl entities baby chickens near the player: $BABIES"
 # Capture the egg counts and take the remaining egg out BEFORE the spot/aura
 # chat reads: under load those round-trips can span a 200-tick boundary and
@@ -2735,10 +2989,23 @@ ore_block_of() { # ore_block_of X — ORE_BLOCK holds the parsed block id at (X,
 }
 ctl command "execute in minecraft:overworld run tp @s $((ORWX - 30)).5 $ORY $ORZ.5" >/dev/null
 ctl wait 40
-ctl command "execute in minecraft:overworld run fill $((ORWX - 10)) $((ORY - 1)) $((ORZ - 10)) $((ORCX + 10)) $((ORY - 1)) $((ORZ + 10)) minecraft:dirt" >/dev/null
+# Floors laid while standing at each cell (the phase-U shape): the single
+# wide fill can miss columns hosted-side (attempt 26: the click stand point
+# had no floor and the player fell to the terrain).
+ctl command "execute in minecraft:overworld run tp @s $((ORX - 2)).5 $ORY $ORZ.5" >/dev/null
+ctl wait 40
+ctl command "execute in minecraft:overworld run fill $((ORX - 10)) $((ORY - 1)) $((ORZ - 10)) $((ORX + 10)) $((ORY - 1)) $((ORZ + 10)) minecraft:dirt" >/dev/null
 ctl wait 6 >/dev/null
-ctl command "execute in minecraft:overworld run fill $((ORWX - 10)) $ORY $((ORZ - 10)) $((ORCX + 10)) $((ORY + 12)) $((ORZ + 10)) minecraft:air" >/dev/null
+ctl command "execute in minecraft:overworld run fill $((ORX - 10)) $ORY $((ORZ - 10)) $((ORX + 10)) $((ORY + 12)) $((ORZ + 10)) minecraft:air" >/dev/null
 ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run tp @s $((ORCX - 2)).5 $ORY $ORZ.5" >/dev/null
+ctl wait 40
+ctl command "execute in minecraft:overworld run fill $((ORCX - 10)) $((ORY - 1)) $((ORZ - 10)) $((ORCX + 10)) $((ORY - 1)) $((ORZ + 10)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run fill $((ORCX - 10)) $ORY $((ORZ - 10)) $((ORCX + 10)) $((ORY + 12)) $((ORZ + 10)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run tp @s $((ORWX - 30)).5 $ORY $ORZ.5" >/dev/null
+ctl wait 20
 ctl command "clear @s" >/dev/null
 for i in 1 2 3 4; do
     ctl command "execute in minecraft:overworld run setblock $ORX $ORY $ORZ minecraft:air" >/dev/null
@@ -2766,12 +3033,15 @@ expect "the ore control cell's spot" "$SPOT" 0
 # The targets: stone in the main spot's own cell (the spot persists in
 # the chunk store) and in the control cell; the partner blooms stay.
 ctl command "execute in minecraft:overworld run setblock $ORX $ORY $ORZ minecraft:stone" >/dev/null
-ctl command "execute in minecraft:overworld run setblock $ORCX $ORY $ORZ minecraft:stone" >/dev/null
 ctl wait 6 >/dev/null
 ore_block_of "$ORX"
 expect "the ore target block before any boundary" "$ORE_BLOCK" "minecraft:stone"
 ctl command "execute in minecraft:overworld run tp @s $((ORCX - 2)).5 $ORY $ORZ.5" >/dev/null
 ctl wait 20
+# Placed here, in its loaded chunk (hosted attempt 14: the from-afar
+# setblock never landed and the control read air).
+ctl command "execute in minecraft:overworld run setblock $ORCX $ORY $ORZ minecraft:stone" >/dev/null
+ctl wait 6 >/dev/null
 ore_block_of "$ORCX"
 expect "the ore control block before any boundary" "$ORE_BLOCK" "minecraft:stone"
 ctl command "execute in minecraft:overworld run tp @s $((ORWX - 30)).5 $ORY $ORZ.5" >/dev/null
@@ -2965,6 +3235,37 @@ expect "the tuned ore-nether radius-30 area" "$AREA" "$ON_AREA30"
 expect "the tuned ore-nether radius-30 spot count" "$COUNT" 3
 spot "$ONCX" "$ONY" "$ONZ"
 expect "the ore-nether control cell's spot" "$SPOT" 0
+# Inhibit nether-grass growth over the whole patch before any later read:
+# at this rich tune the growth effect (registered 11th) also converts
+# natural netherrack outside the cleared box and drains exactly 500 from
+# the fullest spot within 25 of the goal - measured as an area read exactly
+# 500 short in runs 49912068366 (2171500 vs 2172000) and 49943924197
+# (2179500 vs 2180000). The powder carrier sits over the spot; a goal
+# outside its 64 cube is more than 64 away, so the fullest spot its 500
+# drain can reach is more than 39 away - outside the radius-30 read. The
+# powder mechanism itself is proved deterministically in phase AD leg (c).
+ctl command "execute in minecraft:the_nether run tp @s $((ONX - 2)).5 $ONY $ONZ.5" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "clear @s" >/dev/null
+ctl command "item replace entity @s hotbar.0 with naturesaura:effect_powder[naturesaura:effect_powder_data={effect:'naturesaura:nether_grass'}] $ON_INHIBIT_COUNT" >/dev/null
+ctl wait 4 >/dev/null
+ctl select 1 >/dev/null
+ctl wait 2 >/dev/null
+REPLY=$(ctl command "execute in minecraft:the_nether run data get entity @e[type=minecraft:player,x=$ONX,y=$ONY,z=$ONZ,distance=..200,limit=1,sort=nearest] Inventory[{Slot:0b}]" 2>&1 || true)
+echo "  data get entity player Inventory[{Slot:0b}]: $REPLY" >&2
+case "$REPLY" in
+    *'naturesaura:effect_powder_data'*'naturesaura:nether_grass'*|*'naturesaura:nether_grass'*'naturesaura:effect_powder_data'*) ;;
+    *) fail "the held powder does not carry the parsed nether_grass component: $REPLY" ;;
+esac
+case "$REPLY" in
+    *"count: $ON_INHIBIT_COUNT"*|*"count:$ON_INHIBIT_COUNT"*) ;;
+    *) fail "the held nether_grass powder stack is not exactly $ON_INHIBIT_COUNT: $REPLY" ;;
+esac
+echo "  held powder: effect_powder_data nether_grass, count $ON_INHIBIT_COUNT (parsed)"
+ctl look-at-block "$ONX" "$ONY" "$ONZ" >/dev/null
+ctl wait 3 >/dev/null
+ctl interact "$ONX" "$ONY" "$ONZ" >/dev/null || fail "ctl interact at $ONX,$ONY,$ONZ (nether_grass powder) failed"
+ctl wait 6 >/dev/null
 # The target is covered (stone above) through its before/powder-free
 # reads: since 0.2.25 the nether-grass growth effect (registered 11th,
 # after ore spawn) converts an open-topped netherrack at this rich
@@ -2974,8 +3275,8 @@ expect "the ore-nether control cell's spot" "$SPOT" 0
 # sturdy rule, so the covered target still converts under its powder;
 # the stone is removed only after the powder click below, when the
 # next boundary's ore pass (10th) runs before the growth pass (11th).
-ctl command "execute in minecraft:the_nether run setblock $ONX $ONY $ONZ minecraft:netherrack" >/dev/null
 ctl command "execute in minecraft:the_nether run setblock $ONX $((ONY + 1)) $ONZ minecraft:stone" >/dev/null
+ctl command "execute in minecraft:the_nether run setblock $ONX $ONY $ONZ minecraft:netherrack" >/dev/null
 ctl command "execute in minecraft:the_nether run tp @s $((ONCX - 2)).5 $ONY $ONZ.5" >/dev/null
 ctl wait 20
 ctl command "execute in minecraft:the_nether run setblock $ONCX $ONY $ONZ minecraft:netherrack" >/dev/null
@@ -3167,7 +3468,19 @@ if [ "$SELFTEST" = effect-nethergrass ]; then
     expect "the drained nether grass (selftest: must fail)" "$ng_first" "naturesaura:nether_grass"
 else
     expect "the drained nether grass became netherrack on the first pass" "$ng_first" "minecraft:netherrack"
-    expect "the spot cell chained through netherrack to soul soil in the same second (nether decay after grass death)" "$ng_spot_first" "minecraft:soul_soil"
+    # The spot cell's chain (nether_grass -> netherrack -> soul soil) runs in
+    # the same effect second, but the two reads above are separate ctl round
+    # trips: under hosted load the chain can complete a tick after the
+    # off-spot read (run 50022736318 read nether_grass here). Poll the cell to
+    # its deterministic terminal value instead of trusting one snapshot.
+    ng_chain=$ng_spot_first
+    ng_polls=0
+    while [ "$ng_chain" != "minecraft:soul_soil" ] && [ "$ng_polls" -lt 24 ]; do
+        ctl wait 5 >/dev/null
+        ng_chain=$(block_name "$NGX" "$NGY" "$NGZ")
+        ng_polls=$((ng_polls + 1))
+    done
+    expect "the spot cell chained through netherrack to soul soil (nether decay after grass death)" "$ng_chain" "minecraft:soul_soil"
 fi
 spot "$NGX" "$NGY" "$NGZ"
 case "$SPOT" in
@@ -3254,8 +3567,12 @@ expect "the nether-grass-growth control cell's spot" "$SPOT" 0
 # 40-tick boundary and converted before its before-read (measured
 # red in nethergrow-e2e-attempt3.log: placed at tick ~34039, the
 # tick-34040 boundary converted it; the read then saw nether grass).
-ctl command "execute in minecraft:the_nether run setblock $NGGX $NGGY $NGGZ minecraft:netherrack" >/dev/null
+# The stone lands FIRST (the leg (b) lesson): between the two setblocks
+# in the netherrack-first order the cell sits open-topped for a chat
+# round-trip and one growth boundary can convert it (measured hosted,
+# run 49961056193: the before-read saw naturesaura:nether_grass).
 ctl command "execute in minecraft:the_nether run setblock $NGGX $((NGGY + 1)) $NGGZ minecraft:stone" >/dev/null
+ctl command "execute in minecraft:the_nether run setblock $NGGX $NGGY $NGGZ minecraft:netherrack" >/dev/null
 ctl command "execute in minecraft:the_nether run tp @s $((NGGCX - 2)).5 $NGGY $NGGZ.5" >/dev/null
 ctl wait 20
 ctl command "execute in minecraft:the_nether run setblock $NGGCX $NGGY $NGGZ minecraft:netherrack" >/dev/null
@@ -3458,9 +3775,19 @@ nb_block_of() { # nb_block_of X Y Z — NB_BLOCK holds the parsed block id
 nb_meal_on() { # nb_meal_on X — stand west of the cell, aim at it, use the meal
     ctl command "execute in minecraft:the_nether run tp @s $(($1 - 2)).5 $NBY $NBZ.5" >/dev/null
     ctl wait 6 >/dev/null
-    ctl look-at-block "$1" "$NBY" "$NBZ" >/dev/null
+    ctl goto $(($1 - 2)).5 $NBY $NBZ.5 --near 0.6 >/dev/null 2>&1 || true
+    ctl wait 6 >/dev/null
+    ctl look-at-block "$1" "$NBY" "$NBZ" >/dev/null || true
     ctl wait 3 >/dev/null
-    ctl interact "$1" "$NBY" "$NBZ" >/dev/null || fail "ctl interact bonemeal at $1,$NBY,$NBZ failed"
+    nb_try=0
+    while [ "$nb_try" -lt 3 ]; do
+        if ctl use-item >/dev/null 2>&1; then
+            break
+        fi
+        nb_try=$((nb_try + 1))
+        ctl wait 6 >/dev/null
+    done
+    [ "$nb_try" -lt 3 ] || fail "ctl use-item bonemeal at $1,$NBY,$NBZ failed"
     ctl wait 20 >/dev/null
 }
 nb_held_count() { HELD_COUNT=$(ctl state | jq -r '.held.count // 0'); echo "  held bone meal count: $HELD_COUNT" >&2; }
@@ -3525,28 +3852,59 @@ for cell in "$((NBCX - 1))" "$((NBCX + 1))"; do
     expect "the air above the covered twin's neighbour at $cell" "$NB_BLOCK" "minecraft:air"
 done
 # The open source: each valid use consumes exactly one meal. Attempt 0 of
-# the walk places grass directly above the source (asserted after use 1);
-# the neighbour-above cell east is asserted within the bounded uses.
-nb_uses=0
-NB_NEIGHBOUR_ABOVE="minecraft:air"
-while [ "$nb_uses" -lt "$NB_MAX_USES" ]; do
-    nb_meal_on "$NBX"
-    nb_uses=$((nb_uses + 1))
-    nb_held_count
-    expect "the held bone meal count after open use $nb_uses" "$HELD_COUNT" $((NB_MEAL_START - nb_uses))
-    if [ "$nb_uses" -eq 1 ]; then
-        nb_block_of "$NBX" $((NBY + 1)) "$NBZ"
-        expect "the grass block above the source after the first meal (attempt 0)" "$NB_BLOCK" "minecraft:grass_block"
-    fi
-    nb_block_of "$((NBX + 1))" $((NBY + 1)) "$NBZ"
-    NB_NEIGHBOUR_ABOVE=$NB_BLOCK
-    echo "  after use $nb_uses: neighbour-above cell $((NBX + 1)),$((NBY + 1)),$NBZ is $NB_NEIGHBOUR_ABOVE" >&2
-    [ "$NB_NEIGHBOUR_ABOVE" = "minecraft:grass_block" ] && break
+# the walk places grass directly above the clicked cell (deterministic) —
+# after the first use the source's above cell is grass, so the source is no
+# longer a valid target and later uses must aim at a neighbour.
+# Count the grass blocks above the three-cell patch: a placement needs nether
+# grass directly below, and the walk only continues over nether grass, so this
+# set is every cell a spread can land in.
+nb_patch_grass() {
+    NB_PATCH_GRASS=0
+    for cell in "$((NBX - 1))" "$NBX" "$((NBX + 1))"; do
+        nb_block_of "$cell" $((NBY + 1)) "$NBZ"
+        [ "$NB_BLOCK" = "minecraft:grass_block" ] && NB_PATCH_GRASS=$((NB_PATCH_GRASS + 1))
+    done
+    echo "  grass blocks above the bonemeal patch: $NB_PATCH_GRASS" >&2
+}
+nb_uses=1
+nb_meal_on "$NBX"
+nb_held_count
+expect "the held bone meal count after open use 1" "$HELD_COUNT" $((NB_MEAL_START - 1))
+nb_block_of "$NBX" $((NBY + 1)) "$NBZ"
+expect "the grass block above the source after the first meal (attempt 0)" "$NB_BLOCK" "minecraft:grass_block"
+nb_patch_grass
+# One use can place more than one grass block (each of the 128 attempts may
+# place once, and later attempts walk on), so only a lower bound is exact.
+[ "$NB_PATCH_GRASS" -ge 1 ] || fail "the first meal placed no grass above the patch"
+# The meal's neighbour walk is random (run 49923581491: use 2 consumed a meal
+# but placed above neither the source nor its east neighbour, so a single-cell
+# assertion flaked in two hosted runs). Aim at a neighbour whose above cell is
+# still air, alternating sides, and assert the patch's grass count grows; a
+# use with no valid target keeps the meal, so the other side is tried next.
+while [ "$NB_PATCH_GRASS" -lt 2 ] && [ "$nb_uses" -lt "$NB_MAX_USES" ]; do
+    nb_consumed=0
+    for side in "$((NBX + 1))" "$((NBX - 1))"; do
+        nb_block_of "$side" $((NBY + 1)) "$NBZ"
+        [ "$NB_BLOCK" = "minecraft:air" ] || continue
+        nb_count_before=$HELD_COUNT
+        nb_meal_on "$side"
+        nb_held_count
+        if [ "$HELD_COUNT" -eq "$nb_count_before" ]; then
+            echo "  use via $side found no valid target (held kept at $HELD_COUNT); trying the other side" >&2
+            continue
+        fi
+        nb_uses=$((nb_uses + 1))
+        nb_consumed=1
+        expect "the held bone meal count after open use $nb_uses" "$HELD_COUNT" $((NB_MEAL_START - nb_uses))
+        nb_patch_grass
+        [ "$NB_PATCH_GRASS" -lt 2 ] || break
+    done
+    [ "$nb_consumed" = 1 ] || { echo "  no side found a valid target; stopping" >&2; break; }
 done
 if [ "$SELFTEST" = block-nethergrass-bonemeal ]; then
-    expect "the neighbour-above cell (selftest: must fail)" "$NB_NEIGHBOUR_ABOVE" "minecraft:air"
+    expect "the patch grass count (selftest: must fail)" "$NB_PATCH_GRASS" 1
 else
-    [ "$NB_NEIGHBOUR_ABOVE" = "minecraft:grass_block" ] || fail "the neighbour-above cell $((NBX + 1)),$((NBY + 1)),$NBZ never became minecraft:grass_block within $NB_MAX_USES uses (last read $NB_NEIGHBOUR_ABOVE)"
+    [ "$NB_PATCH_GRASS" -ge 2 ] || fail "the bonemeal patch grew only $NB_PATCH_GRASS grass cell(s) within $nb_uses uses (expected at least 2: the source and one neighbour)"
     nb_block_of "$NBX" "$NBY" "$NBZ"
     expect "the source nether grass itself after the meals" "$NB_BLOCK" "naturesaura:nether_grass"
     nb_block_of "$((NBX + 1))" "$NBY" "$NBZ"
@@ -3556,7 +3914,7 @@ else
 fi
 ctl command "gamemode creative @s" >/dev/null
 ngr_set_rule random_tick_speed 3
-echo "  bone meal: covered twin refused (held $NB_MEAL_START kept, twin and its above-stone unchanged, neighbours air); open source consumed exactly $nb_uses, grass_block above the source after use 1 and above the neighbouring nether grass at $((NBX + 1)),$((NBY + 1)),$NBZ within $NB_MAX_USES uses (20-tick settle per use), both nether grass blocks themselves unchanged: BlockNetherGrass bonemeal spread as upstream"
+echo "  bone meal: covered twin refused (held $NB_MEAL_START kept, twin and its above-stone unchanged); open patch consumed exactly $nb_uses meal(s), $NB_PATCH_GRASS grass blocks above the three-cell patch (source above after use 1, the random walk's neighbour placements counted as a set; 20-tick settle per use), all nether grass blocks themselves unchanged: BlockNetherGrass bonemeal spread as upstream"
 
 echo "== AG: a decayed leaves vanishes to air on a random tick at raised random_tick_speed; its twin stays =="
 # BlockDecayedLeaves.randomTick shape: unconditional on the server, so the
@@ -3642,4 +4000,571 @@ fi
 ngr_set_rule random_tick_speed 3
 echo "  decayed leaves at $DLX,$DLY,$DLZ -> ${dl_decay_block:-unfound} within $dl_polls polls of the 300-tick window at random_tick_speed 1000 (stayed loaded at speed 0 before the raise, spot 0; twin at $DLCX,$DLY,$DLZ read back unchanged after restoring speed 0): BlockDecayedLeaves.randomTick as upstream"
 
-echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, all three carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all sixteen carried items read back, all eleven carried blocks place and drop per their loot tables with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone, and balance moves exactly spot/50 from a rich spot into the deepest debt in its radius-80 area while conserving the area's aura and leaving a sub-100,000 control spot untouched, and spread moves exactly 72% (432,000) out of a 600,000 spot whose radius-25 area deviates by 1,000,000 into its offset spots within one effect second while conserving the radius-25 area and leaving a 400,000 control below its floor untouched, and breathless gives the cow inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) 300 ticks of naturesaura:breathless at amplifier 0 every 100 ticks while the cow 100 blocks east at spot 0 carries none, and explosion destroys the floor cells at and beside a lone -29,000,000 spot's column (radius-85 area -28,000,000 at the gate: chance 0, strength 5, dist 100) within one 40-tick boundary while the patch 200 blocks east at spot 0 stays dirt, and anger sets the wolf inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) on the player — its parsed angry_at is exactly the pin's player reference UUID — while the wolf 100 blocks east at spot 0 carries none, and replenishing drains the ancient leaves on a -2,500,000 Overworld spot passively by exactly 500 aura into the spot within one effect second (radius-25 area 100,000 after the drain, held there by twenty sub-balance partner spots against spread) while the leaves 100 blocks east at spot 0 keep their full 2,000-aura container, and cache recharge stores exactly 6,400 aura (ceil(1600000/250/1)) into the player's aura cache within one effect second at a lone 600,000 spot whose radius-20 area is 1,600,000 while the player stands inside the box inflated by 15, draining the same from the spot, and gains the cache nothing while the player stands 100 blocks east at spot 0, and a plant_boost powder of count 30 placed over a sapling on a 600,000 spot (radius-30 area 1,600,000) keeps that sapling a sapling and its spot at exactly 600,000 through charged passes while the equal sapling 100 blocks east grows and drains multiples of 3,500 (retrieval by hitting the inhibitor is blocked at this pin: no local-player attack targeting for general entities, asserted by the swing changing nothing), and an aged egg (Age 3000, half its lifespan) under an active animal powder hatches into a baby chicken — first parsed Age in the just-hatched band under its exact -24,000 spawn age, baby:true — for exactly 2,000 aura drained from the fullest spot in radius 35 (spot 600,000 -> 598,000) with the egg count falling by exactly one, while the same egg stayed unhatched through a powder-free 200-tick boundary and its control twin 100 blocks east kept its count at spot 0, and ore spawn turns the stone in a tuned spot's cell (radius-30 area 2,200,000, count 3) under an active ore_spawn powder into the first member of a weighted c:ores tag family within one 40-tick boundary — parsed block id asserted against the carried tag files as the oracle, the main spot falling by exactly that family's (20000 - 2*weight) * 2 drain — while the same stone through a powder-free boundary and the stone 100 blocks east at spot 0 both stay minecraft:stone, and ore spawn's nether branch turns the netherrack in a tuned Nether spot's cell (radius-30 area 2,200,000, count 3) under an active ore_spawn powder into the first member of a weighted nether c:ores tag family within one 40-tick boundary — parsed block id asserted against the carried nether tag files as the oracle, the main spot falling by exactly that family's (20000 - 2*weight) * 2 drain — while the same netherrack through a powder-free boundary and the netherrack 100 blocks east at spot 0 both stay minecraft:netherrack, and grass death turns nether grass into netherrack within one effect second at a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) while the nether grass 100 blocks east at spot 0 stays nether grass, and nether-grass growth turns the open-topped netherrack on a 600,000 Nether spot (radius-30 area 1,600,000) into naturesaura:nether_grass within one 40-tick boundary for exactly 500 drained, while the same cell under stone (face-sturdy-down) stays minecraft:netherrack, under an active nether_grass powder stays minecraft:netherrack with no drain either time, and the netherrack 100 blocks east at spot 0 stays minecraft:netherrack, and a covered nether grass decays to minecraft:netherrack on a random tick at random_tick_speed 1000 in a loaded Nether chunk within a 300-tick window while its open twin stays naturesaura:nether_grass, and bone meal on an open nether grass is consumed exactly and spreads grass blocks above it and its neighbour within bounded uses while a covered twin refuses the meal and spreads nothing, and a decayed leaves vanishes to minecraft:air on a random tick at random_tick_speed 1000 within a 300-tick window while its twin stays naturesaura:decayed_leaves"
+echo "== AH: an ancient leaves with a drained-empty container becomes decayed leaves on its random tick; the full twin stays =="
+# The phase-W tune with AHX in the centre: twenty partner blooms drained
+# to 80,000 hold the radius-25 area at 2,600,000 (deviation 900,000,
+# below spread's floor; partners below balance's floor), so the only
+# mover of the source container is replenishing at exactly 500 a pass.
+ngr_set_rule random_tick_speed 0
+ctl command "execute in minecraft:overworld run tp @s $((AHX - 2)).5 $AHY $AHZ.5" >/dev/null
+ctl wait 40
+ctl command "execute in minecraft:overworld run fill $((AHX - 30)) $((AHY - 1)) $((AHZ - 30)) $((AHCX + 10)) $((AHY - 1)) $((AHZ + 30)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run fill $((AHX - 30)) $AHY $((AHZ - 30)) $((AHCX + 10)) $((AHY + 3)) $((AHZ + 30)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+for dx in -20 -10 0 10 20; do
+    for dz in -20 -10 0 10 20; do
+        [ "$dx" = 0 ] && [ "$dz" = 0 ] && continue
+        if [ "${dx#-}" = 20 ] && [ "${dz#-}" = 20 ]; then continue; fi
+        px=$((AHX + dx))
+        pz=$((AHZ + dz))
+        ctl command "execute in minecraft:overworld run setblock $px $AHY $pz naturesaura:aura_bloom" >/dev/null
+        ctl wait 30 >/dev/null
+        [ "$(block_name "$px" "$AHY" "$pz")" = "naturesaura:aura_bloom" ] || fail "the ancient partner bloom did not place at $px,$AHY,$pz (reads $(block_name "$px" "$AHY" "$pz"))"
+        spot "$px" "$AHY" "$pz"
+        # Poll briefly: the bloom's generation tick can lag its placement on a
+        # hosted run (attempt 30: first partner read 0 after wait 30).
+        ah_tries=0
+        while [ "$SPOT" != 150000 ] && [ "$ah_tries" -lt 6 ]; do
+            ctl wait 10 >/dev/null
+            spot "$px" "$AHY" "$pz"
+            ah_tries=$((ah_tries + 1))
+        done
+        [ "$SPOT" = 150000 ] || fail "the ancient partner bloom at $px,$pz read spot $SPOT, expected 150000"
+        say "naturesaura drain $px $AHY $pz 70000"
+        ctl wait 10 >/dev/null
+        spot "$px" "$AHY" "$pz"
+        [ "$SPOT" = "$REPLENISH_PARTNER_SPOT" ] || fail "the ancient partner spot at $px,$pz read $SPOT, expected $REPLENISH_PARTNER_SPOT"
+    done
+done
+aura "$AHX" "$AHY" "$AHZ" 25
+expect "the ancient radius-25 area before the drain" "$AREA" "$REPLENISH_AREA_BEFORE"
+expect "the ancient radius-25 spot count before the drain" "$COUNT" "$REPLENISH_PARTNERS"
+ctl command "execute in minecraft:overworld run setblock $AHX $AHY $AHZ naturesaura:ancient_leaves[persistent=true]" >/dev/null
+ctl command "execute in minecraft:overworld run setblock $AHCX $AHY $AHZ naturesaura:ancient_leaves[persistent=true]" >/dev/null
+ctl wait 10 >/dev/null
+expect "the source ancient leaves placed" "$(block_name "$AHX" "$AHY" "$AHZ")" "naturesaura:ancient_leaves"
+ancient_aura_of "$AHX" "$AHY" "$AHZ"
+expect "the source container before the drain" "$ANCIENT_AURA" "$ANCIENT_FULL"
+ancient_aura_of "$AHCX" "$AHY" "$AHZ"
+expect "the twin container before the drain" "$ANCIENT_AURA" "$ANCIENT_FULL"
+say "naturesaura drain $AHX $AHY $AHZ 2500000"
+ctl wait 10 >/dev/null
+# Drain to parsed 0: one replenishing passs every effect second moves
+# exactly 500; poll the container read itself (bounded: 40 polls x 5 ticks
+# = 200 ticks, about ten passes against the four the drain needs).
+ah_polls=0
+AH_AURA=""
+while [ "$AH_AURA" != "0" ] && [ "$ah_polls" -lt 40 ]; do
+    ctl wait 5 >/dev/null
+    ancient_aura_of "$AHX" "$AHY" "$AHZ"
+    AH_AURA=$ANCIENT_AURA
+    echo "  drain poll $ah_polls: source container aura ${AH_AURA:-unparsed}" >&2
+    ah_polls=$((ah_polls + 1))
+done
+[ "$AH_AURA" = "0" ] || fail "the source container never drained to 0 within $ah_polls polls (last read ${AH_AURA:-unparsed})"
+ancient_aura_of "$AHCX" "$AHY" "$AHZ"
+expect "the twin container while the source drained" "$ANCIENT_AURA" "$ANCIENT_FULL"
+spot "$AHX" "$AHY" "$AHZ"
+[ "$SPOT" -lt 0 ] || fail "the ancient spot read $SPOT after draining, expected negative"
+echo "  container drained 2000 -> 0 by replenishing (parsed per pass, $ah_polls polls), twin still $ANCIENT_FULL, spot $SPOT"
+# Speed 100, not 1000: at 1000 the freshly converted decayed leaves ticks
+# to air within ~4 ticks and the 5-tick polls miss the intermediate state
+# entirely (hosted attempt 37: source read air, never decayed). At 100 the
+# ancient pick lands in ~41 ticks and decayed persists ~41 ticks >> poll gap.
+ngr_set_rule random_tick_speed 100
+ah_block=""
+ah_polls=0
+while [ "$ah_polls" -lt "$AH_MAX_POLLS" ]; do
+    ah_block=$(block_name "$AHX" "$AHY" "$AHZ")
+    echo "  poll $ah_polls: source cell $ah_block (window: $AH_MAX_POLLS polls x 5 ticks = 300 ticks at random_tick_speed 100)" >&2
+    [ "$ah_block" = "naturesaura:decayed_leaves" ] && break
+    ctl wait 5 >/dev/null
+    ah_polls=$((ah_polls + 1))
+done
+ngr_set_rule random_tick_speed 0
+if [ "$SELFTEST" = block-ancientleaves-empty ]; then
+    expect "the source cell (selftest: must fail)" "${ah_block:-unfound}" "naturesaura:ancient_leaves"
+else
+    expect "the emptied source cell became decayed leaves within the poll window" "${ah_block:-unfound}" "naturesaura:decayed_leaves"
+    ctl command "execute in minecraft:overworld run tp @s $((AHCX - 2)).5 $AHY $AHZ.5" >/dev/null
+    ctl wait 20
+    expect "the full twin stayed ancient leaves" "$(block_name "$AHCX" "$AHY" "$AHZ")" "naturesaura:ancient_leaves"
+    ancient_aura_of "$AHCX" "$AHY" "$AHZ"
+    expect "the twin container after the conversion" "$ANCIENT_AURA" "$ANCIENT_FULL"
+fi
+ngr_set_rule random_tick_speed 3
+echo "  ancient leaves at $AHX,$AHY,$AHZ: container drained to parsed 0 by replenishing, then -> ${ah_block:-unfound} within $ah_polls polls of the 300-tick window at random_tick_speed 100 (persistent=true, template tick inert); full twin stayed naturesaura:ancient_leaves at $ANCIENT_FULL: BlockAncientLeaves container branch as upstream"
+
+echo "== AI: the altar fills an aura-container item in its slot from its own container =="
+# The altar's aura-container branch (`BlockEntityNatureAltar.tick`): a
+# container stack in the slot takes up to 1000 aura a tick from the altar's
+# own container. A fresh altar at AIX, its multiblock built, the radius-20
+# area drained to a deficit (so the altar pulls nothing), the container set to
+# 401,000, and an empty aura cache (capacity 400,000) put in the slot: once
+# the cache is full the container holds exactly the 1,000 that did not fit.
+# Without the branch the container stays at 401,000.
+AIX=3380
+AIY=200
+AIZ=40
+AI_FILL_START=401000
+AI_CACHE_MAX=400000
+AI_EXPECT=$((AI_FILL_START - AI_CACHE_MAX))
+ctl command "execute in minecraft:overworld run tp @s $((AIX - 2)).5 $AIY $AIZ.5" >/dev/null
+ctl wait 40
+ctl command "execute in minecraft:overworld run fill $((AIX - 8)) $((AIY - 1)) $((AIZ - 8)) $((AIX + 8)) $((AIY - 1)) $((AIZ + 8)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run fill $((AIX - 8)) $AIY $((AIZ - 8)) $((AIX + 8)) $((AIY + 5)) $((AIZ + 8)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+say "naturesaura altar-build $AIX $AIY $AIZ"
+ctl wait 12 >/dev/null
+AI_BUILT=$(ctl messages 12 | jq -r '.chat[]' | grep -m1 "frame around" || true)
+case "$AI_BUILT" in
+    *"placed 48 blocks"*) ;;
+    *) fail "the fill altar's frame was not built completely: ${AI_BUILT:-no reply}" ;;
+esac
+ctl command "execute in minecraft:overworld run setblock $AIX $AIY $AIZ naturesaura:nature_altar" >/dev/null
+ctl wait 20 >/dev/null
+altar "$AIX" "$AIY" "$AIZ"
+expect "the fill altar's completeness" "$COMPLETE" 1
+say "naturesaura drain $AIX $AIY $AIZ 1200000"
+ctl wait 10 >/dev/null
+aura "$AIX" "$AIY" "$AIZ" 20
+[ "$AREA" -lt 0 ] || fail "the fill altar's area still holds $AREA aura, expected a deficit"
+say "naturesaura altar-aura $AIX $AIY $AIZ $AI_FILL_START"
+ctl wait 10 >/dev/null
+altar "$AIX" "$AIY" "$AIZ"
+expect "the fill altar's container before the fill" "$ALTAR_AURA" "$AI_FILL_START"
+ctl command "execute in minecraft:overworld run item replace block $AIX $AIY $AIZ container.0 with naturesaura:aura_cache 1" >/dev/null
+ctl wait 10 >/dev/null
+altar "$AIX" "$AIY" "$AIZ"
+if [ "$SLOT" != "naturesaura:aura_cache x1" ]; then
+    # The pin's own container command, if the vanilla item command did not
+    # reach the altar's mod container.
+    ctl container "$AIX" "$AIY" "$AIZ" naturesaura:aura_cache 1 >/dev/null 2>&1 || true
+    ctl wait 10 >/dev/null
+    altar "$AIX" "$AIY" "$AIZ"
+fi
+expect "the cache in the altar's slot" "$SLOT" "naturesaura:aura_cache x1"
+ctl wait 420 >/dev/null
+altar "$AIX" "$AIY" "$AIZ"
+if [ "$SELFTEST" = altar-fill ]; then
+    expect "the filled container (selftest: must fail)" "$ALTAR_AURA" "$AI_FILL_START"
+else
+    expect "the container after the cache filled" "$ALTAR_AURA" "$AI_EXPECT"
+    expect "the cache stayed in the slot" "$SLOT" "naturesaura:aura_cache x1"
+fi
+echo "  altar at $AIX,$AIY,$AIZ: container $AI_FILL_START -> $ALTAR_AURA (the cache's $AI_CACHE_MAX capacity taken at 1000 a tick), area $AREA left it pulling nothing: BlockEntityNatureAltar aura-container branch as upstream"
+
+echo "== AJ: a sneaking player's aura cache repairs the selected carried pickaxe, one damage for exactly 300 aura, and neither an unselected tool nor a released shift key moves anything =="
+# The aura cache's own inventory tick (`ItemAuraCache.inventoryTick`): while
+# the carrying player sneaks, the first carried rechargeable item answers
+# (`Helper.makeRechargeProvider`; armour in any slot, tools only when the
+# selected slot matches) and one damage point is repaired for exactly 300 aura
+# (`Helper.rechargeAuraItem`). The companion carried item is
+# `naturesaura:infused_iron_pickaxe`, a tool, so its capability needs the
+# selected slot - which lets this phase prove both gates in one run.
+AJX=3680
+AJY=200
+AJZ=40
+AJ_CACHE_SLOT=3
+AJ_TOOL_SLOT=5
+stack_of() { # stack_of SLOT -- REPLY holds the whole-stack reply
+    REPLY=$(ctl command "execute in minecraft:overworld run data get entity @e[type=minecraft:player,x=$AJX,y=$AJY,z=$AJZ,distance=..200,limit=1,sort=nearest] Inventory[{Slot:${1}b}]" 2>&1 || true)
+    echo "  data get entity player Inventory[{Slot:${1}b}]: $REPLY" >&2
+}
+cache_amount_of() { # cache_amount_of -- AJ_CACHE holds the parsed aura_amount (empty when absent)
+    stack_of "$AJ_CACHE_SLOT"
+    AJ_CACHE=$(sed -n 's/.*aura_amount: \(-\{0,1\}[0-9][0-9]*\).*/\1/p' <<<"$REPLY" | head -1)
+}
+tool_damage_of() { # tool_damage_of -- AJ_DAMAGE holds the parsed damage (empty when absent)
+    stack_of "$AJ_TOOL_SLOT"
+    # The reply embeds the stack's NBT as JSON text, so a component key
+    # arrives with escaped quotes: `{\"minecraft:damage\": 10}`.
+    AJ_DAMAGE=$(sed -n 's/.*minecraft:damage[^0-9]*\([0-9][0-9]*\).*/\1/p' <<<"$REPLY" | head -1)
+}
+aj_give() { # aj_give -- a 600-aura cache and a damage-10 pickaxe in the two hotbar slots
+    ctl command "clear @s" >/dev/null
+    ctl command "item replace entity @s hotbar.$AJ_CACHE_SLOT with naturesaura:aura_cache[naturesaura:aura_data={aura_amount:600}]" >/dev/null
+    ctl command "item replace entity @s hotbar.$AJ_TOOL_SLOT with naturesaura:infused_iron_pickaxe[minecraft:damage=10]" >/dev/null
+    ctl wait 4 >/dev/null
+}
+ctl command "execute in minecraft:overworld run tp @s $((AJX - 2)).5 $AJY $AJZ.5" >/dev/null
+ctl wait 40
+ctl command "execute in minecraft:overworld run fill $((AJX - 8)) $((AJY - 1)) $((AJZ - 8)) $((AJX + 8)) $((AJY - 1)) $((AJZ + 8)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run fill $((AJX - 8)) $AJY $((AJZ - 8)) $((AJX + 8)) $((AJY + 5)) $((AJZ + 8)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+aj_give
+ctl select $((AJ_TOOL_SLOT + 1)) >/dev/null
+ctl wait 4 >/dev/null
+cache_amount_of
+expect "the cache's aura before any tick" "${AJ_CACHE:-absent}" 600
+tool_damage_of
+expect "the pickaxe's damage before any tick" "${AJ_DAMAGE:-absent}" 10
+# The released shift key: the same stacks, the tool selected, twenty ticks.
+ctl wait 20 >/dev/null
+cache_amount_of
+expect "the cache's aura with the shift key released" "${AJ_CACHE:-absent}" 600
+tool_damage_of
+expect "the pickaxe's damage with the shift key released" "${AJ_DAMAGE:-absent}" 10
+# Held shift: two repairs (600 = 2 x 300) on the selected tool.
+ctl key shift down >/dev/null
+ctl wait 20 >/dev/null
+cache_amount_of
+tool_damage_of
+ctl key shift up >/dev/null
+AJ_SNEAK_CACHE=${AJ_CACHE:-absent}
+AJ_SNEAK_DAMAGE=${AJ_DAMAGE:-absent}
+if [ "$SELFTEST" = cache-item ]; then
+    expect "the repaired tool (selftest: must fail)" "${AJ_DAMAGE:-absent}" 10
+else
+    expect "the cache's aura after two sneaking repairs" "${AJ_CACHE:-absent}" 0
+    expect "the pickaxe's damage after two sneaking repairs" "${AJ_DAMAGE:-absent}" 8
+fi
+# The unselected tool: the cache is selected instead, shift held, twenty ticks.
+aj_give
+ctl select $((AJ_CACHE_SLOT + 1)) >/dev/null
+ctl wait 4 >/dev/null
+ctl key shift down >/dev/null
+ctl wait 20 >/dev/null
+cache_amount_of
+tool_damage_of
+ctl key shift up >/dev/null
+expect "the cache's aura with the tool unselected" "${AJ_CACHE:-absent}" 600
+expect "the pickaxe's damage with the tool unselected" "${AJ_DAMAGE:-absent}" 10
+echo "  cache 600 -> $AJ_SNEAK_CACHE and pickaxe damage 10 -> $AJ_SNEAK_DAMAGE over the sneaking window (300 paid per repaired point), while the unselected tool kept damage 10 and the cache 600, and the released shift key moved nothing: ItemAuraCache.inventoryTick as upstream"
+
+echo "== AK: the altar's catalyst recipes - a catalyst on a lower gold pillar admits them, and a plain block does not =="
+# `BlockEntityNatureAltar.tick` reads a block stack from the four cells one
+# above its lower gold pillars (altar ± (2, 1, ±2)) and `getRecipeForInput`
+# admits a recipe only when its catalyst stands on one of them. The altar runs
+# over a drained area, so its own container neither grows nor shrinks except by
+# the recipe; it is set to a known amount, so the fall is exactly the recipe's
+# aura.
+AKX=3880
+AKY=200
+AKZ=40
+ctl command "execute in minecraft:overworld run tp @s $((AKX - 2)).5 $AKY $AKZ.5" >/dev/null
+ctl wait 40
+ctl command "execute in minecraft:overworld run fill $((AKX - 8)) $((AKY - 1)) $((AKZ - 8)) $((AKX + 8)) $((AKY - 1)) $((AKZ + 8)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run fill $((AKX - 8)) $AKY $((AKZ - 8)) $((AKX + 8)) $((AKY + 5)) $((AKZ + 8)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+say "naturesaura altar-build $AKX $AKY $AKZ"
+ctl wait 12 >/dev/null
+AK_BUILT=$(ctl messages 12 | jq -r '.chat[]' | grep -m1 "frame around" || true)
+case "$AK_BUILT" in
+    *"placed 48 blocks"*) ;;
+    *) fail "the catalyst altar's frame was not built completely: ${AK_BUILT:-no reply}" ;;
+esac
+ctl command "execute in minecraft:overworld run setblock $AKX $AKY $AKZ naturesaura:nature_altar" >/dev/null
+ctl wait 20 >/dev/null
+altar "$AKX" "$AKY" "$AKZ"
+expect "the catalyst altar's completeness" "$COMPLETE" 1
+say "naturesaura drain $AKX $AKY $AKZ 1200000"
+ctl wait 10 >/dev/null
+aura "$AKX" "$AKY" "$AKZ" 20
+[ "$AREA" -lt 0 ] || fail "the catalyst altar's area still holds $AREA aura, expected a deficit"
+ak_catalyst() { # ak_catalyst BLOCK or "none" -- one catalyst cell, the others plain stone
+    local x z
+    for x in -2 2; do
+        for z in -2 2; do
+            ctl command "execute in minecraft:overworld run setblock $((AKX + x)) $((AKY + 1)) $((AKZ + z)) minecraft:stone" >/dev/null
+        done
+    done
+    [ "$1" = none ] || ctl command "execute in minecraft:overworld run setblock $((AKX + 2)) $((AKY + 1)) $((AKZ - 2)) $1" >/dev/null
+    ctl wait 4 >/dev/null
+}
+ak_slot() { # ak_slot ITEM COUNT -- put the stack in the altar's slot
+    ctl command "execute in minecraft:overworld run item replace block $AKX $AKY $AKZ container.0 with $1 $2" >/dev/null
+    ctl wait 6 >/dev/null
+    altar "$AKX" "$AKY" "$AKZ"
+    if [ "$SLOT" != "$1 x$2" ]; then
+        # The pin's own container command, if the vanilla item command did
+        # not reach the altar's mod container.
+        ctl container "$AKX" "$AKY" "$AKZ" "$1" "$2" >/dev/null 2>&1 || true
+        ctl wait 10 >/dev/null
+    fi
+}
+ak_aura() { # ak_aura AMOUNT -- set the altar's own container
+    say "naturesaura altar-aura $AKX $AKY $AKZ $1"
+    ctl wait 6 >/dev/null
+}
+# The crushing catalyst: bone -> six bone meal for exactly 3,000 aura.
+ak_catalyst naturesaura:crushing_catalyst
+ak_aura 100000
+ak_slot minecraft:bone 1
+ctl wait 80 >/dev/null
+altar "$AKX" "$AKY" "$AKZ"
+if [ "$SELFTEST" = altar-catalyst ]; then
+    expect "the crushing output (selftest: must fail)" "$SLOT" "minecraft:bone x1"
+else
+    expect "the crushing recipe's output" "$SLOT" "minecraft:bone_meal x6"
+    expect "the crushing recipe's aura" "$ALTAR_AURA" 97000
+fi
+# The conversion catalyst: apple -> egg for exactly 5,000 aura.
+ak_catalyst naturesaura:conversion_catalyst
+ak_aura 100000
+ak_slot minecraft:apple 1
+ctl wait 90 >/dev/null
+altar "$AKX" "$AKY" "$AKZ"
+expect "the conversion recipe's output" "$SLOT" "minecraft:egg x1"
+expect "the conversion recipe's aura" "$ALTAR_AURA" 95000
+# The control: the same bone with plain stone on every pillar cell.
+ak_catalyst none
+ak_aura 100000
+ak_slot minecraft:bone 1
+ctl wait 80 >/dev/null
+altar "$AKX" "$AKY" "$AKZ"
+expect "the plain-stone control's slot" "$SLOT" "minecraft:bone x1"
+expect "the plain-stone control's aura" "$ALTAR_AURA" 100000
+echo "  altar at $AKX,$AKY,$AKZ: crushing catalyst made bone -> bone meal x6 for 3,000 aura, conversion catalyst made apple -> egg for 5,000, plain stone left the bone and the 100,000-aura container untouched: BlockEntityNatureAltar.getRecipeForInput as upstream"
+
+echo "== AL: the altar's last two recipes - block into block for exactly their rounded per-tick totals =="
+# The jar's two block-output rows (`infused_iron_block`, `tainted_gold_block`):
+# catalyst-free, 700 and 2,625 ticks. Three -400,000 spots inside radius 20
+# hold the pull area at -200,000 for the whole window (spread's 500,000 floor
+# and balance's 100,000 floor never touch them), so the altar pulls nothing
+# and its container moves only by the recipe: 700 x ceil(135000/700) = 135,100
+# and 2,625 x ceil(27000/2625) = 28,875 - the rounded totals upstream really
+# spends, not the recipes' raw aura.
+ALX=3980
+ALY=200
+ALZ=40
+ctl command "execute in minecraft:overworld run tp @s $((ALX - 2)).5 $ALY $ALZ.5" >/dev/null
+ctl wait 40
+ctl command "execute in minecraft:overworld run fill $((ALX - 8)) $((ALY - 1)) $((ALZ - 8)) $((ALX + 8)) $((ALY - 1)) $((ALZ + 8)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run fill $((ALX - 8)) $ALY $((ALZ - 8)) $((ALX + 8)) $((ALY + 5)) $((ALZ + 8)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+say "naturesaura altar-build $ALX $ALY $ALZ"
+ctl wait 12 >/dev/null
+AL_BUILT=$(ctl messages 12 | jq -r '.chat[]' | grep -m1 "frame around" || true)
+case "$AL_BUILT" in
+    *"placed 48 blocks"*) ;;
+    *) fail "the block altar's frame was not built completely: ${AL_BUILT:-no reply}" ;;
+esac
+# Drain before placing the altar: a running altar pulls 300 a tick from a
+# positive area and moves the spot amounts the drains set (measured twice
+# with the altar placed first: -411,400 and -410,800 against -400,000, even
+# with its container held full). Without the altar block nothing pulls.
+for off in "0 0" "4 0" "0 4"; do
+    set -- $off
+    say "naturesaura drain $((ALX + $1)) $ALY $((ALZ + $2)) 400000"
+done
+ctl wait 10 >/dev/null
+ctl command "execute in minecraft:overworld run setblock $ALX $ALY $ALZ naturesaura:nature_altar" >/dev/null
+ctl wait 20 >/dev/null
+altar "$ALX" "$ALY" "$ALZ"
+expect "the block altar's completeness" "$COMPLETE" 1
+aura "$ALX" "$ALY" "$ALZ" 20
+[ "$AREA" -lt 0 ] || fail "the block altar's area still holds $AREA aura, expected a deficit"
+for off in "0 0" "4 0" "0 4"; do
+    set -- $off
+    spot "$((ALX + $1))" "$ALY" "$((ALZ + $2))"
+    expect "the drain spot at +$1,+$2" "$SPOT" -400000
+done
+al_aura() { # al_aura AMOUNT -- set the altar's own container
+    say "naturesaura altar-aura $ALX $ALY $ALZ $1"
+    ctl wait 6 >/dev/null
+}
+al_slot() { # al_slot ITEM -- put one item in the altar's slot and read it back
+    ctl command "execute in minecraft:overworld run item replace block $ALX $ALY $ALZ container.0 with $1 1" >/dev/null
+    ctl wait 6 >/dev/null
+    altar "$ALX" "$ALY" "$ALZ"
+    if [ "$SLOT" != "$1 x1" ]; then
+        ctl container "$ALX" "$ALY" "$ALZ" "$1" 1 >/dev/null 2>&1 || true
+        ctl wait 10 >/dev/null
+    fi
+    expect "the altar's slot holds $1" "$SLOT" "$1 x1"
+}
+# Iron block -> infused iron block: 700 ticks, 193 a tick.
+al_aura 200000
+al_slot minecraft:iron_block
+ctl wait 800 >/dev/null
+altar "$ALX" "$ALY" "$ALZ"
+AL_IRON_SLOT=$SLOT
+AL_IRON_AURA=$ALTAR_AURA
+if [ "$SELFTEST" = altar-block ]; then
+    expect "the iron-block output (selftest: must fail)" "$SLOT" "minecraft:iron_block x1"
+else
+    expect "the iron-block recipe's output" "$SLOT" "naturesaura:infused_iron_block x1"
+    expect "the iron-block recipe's aura" "$ALTAR_AURA" 64900
+fi
+# Gold block -> tainted gold block: 2,625 ticks, 11 a tick.
+al_aura 100000
+al_slot minecraft:gold_block
+ctl wait 2720 >/dev/null
+altar "$ALX" "$ALY" "$ALZ"
+AL_GOLD_SLOT=$SLOT
+AL_GOLD_AURA=$ALTAR_AURA
+expect "the gold-block recipe's output" "$SLOT" "naturesaura:tainted_gold_block x1"
+expect "the gold-block recipe's aura" "$ALTAR_AURA" 71125
+# The control: an item with no altar recipe (plain stone is NOT one - it is the
+# catalyst-free stone -> infused stone recipe's input) ticks through the same
+# kind of window and produces nothing.
+al_aura 50000
+al_slot minecraft:dirt
+ctl wait 100 >/dev/null
+altar "$ALX" "$ALY" "$ALZ"
+expect "the no-recipe control's slot" "$SLOT" "minecraft:dirt x1"
+expect "the no-recipe control's aura" "$ALTAR_AURA" 50000
+echo "  altar at $ALX,$ALY,$ALZ: iron block -> $AL_IRON_SLOT with the 200,000-aura container at $AL_IRON_AURA (700 x 193 = 135,100), gold block -> $AL_GOLD_SLOT (2,625 x 11 = 28,875, container 100,000 -> $AL_GOLD_AURA), and dirt left the 50,000-aura container untouched: BlockEntityNatureAltar.tick as upstream"
+
+echo "== AM: the altar's gold_powder row - a carried gold leaf crushes into four gold powder =="
+# The jar's gold_powder altar row (`gold_leaf` + crushing catalyst -> four
+# gold powder, 2,000 aura over 20 ticks = exactly 100 a tick). The row has
+# been in the table since the catalyst slice but unreachable: its input item
+# was not carried, so no game could hold it. The altar runs over a drained
+# area, so its container moves only by the recipe; it is set to a known
+# amount, so the fall is exactly the recipe's aura.
+AMX=4080
+AMY=200
+AMZ=40
+ctl command "execute in minecraft:overworld run tp @s $((AMX - 2)).5 $AMY $AMZ.5" >/dev/null
+ctl wait 40
+ctl command "execute in minecraft:overworld run fill $((AMX - 8)) $((AMY - 1)) $((AMZ - 8)) $((AMX + 8)) $((AMY - 1)) $((AMZ + 8)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run fill $((AMX - 8)) $AMY $((AMZ - 8)) $((AMX + 8)) $((AMY + 5)) $((AMZ + 8)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+say "naturesaura altar-build $AMX $AMY $AMZ"
+ctl wait 12 >/dev/null
+AM_BUILT=$(ctl messages 12 | jq -r '.chat[]' | grep -m1 "frame around" || true)
+case "$AM_BUILT" in
+    *"placed 48 blocks"*) ;;
+    *) fail "the gold-powder altar's frame was not built completely: ${AM_BUILT:-no reply}" ;;
+esac
+ctl command "execute in minecraft:overworld run setblock $AMX $AMY $AMZ naturesaura:nature_altar" >/dev/null
+ctl wait 20 >/dev/null
+altar "$AMX" "$AMY" "$AMZ"
+expect "the gold-powder altar's completeness" "$COMPLETE" 1
+say "naturesaura drain $AMX $AMY $AMZ 1200000"
+ctl wait 10 >/dev/null
+aura "$AMX" "$AMY" "$AMZ" 20
+[ "$AREA" -lt 0 ] || fail "the gold-powder altar's area still holds $AREA aura, expected a deficit"
+am_catalyst() { # am_catalyst BLOCK or "none" -- one catalyst cell, the others plain stone
+    local x z
+    for x in -2 2; do
+        for z in -2 2; do
+            ctl command "execute in minecraft:overworld run setblock $((AMX + x)) $((AMY + 1)) $((AMZ + z)) minecraft:stone" >/dev/null
+        done
+    done
+    [ "$1" = none ] || ctl command "execute in minecraft:overworld run setblock $((AMX + 2)) $((AMY + 1)) $((AMZ - 2)) $1" >/dev/null
+    ctl wait 4 >/dev/null
+}
+am_slot() { # am_slot ITEM COUNT -- put the stack in the altar's slot and read it back
+    ctl command "execute in minecraft:overworld run item replace block $AMX $AMY $AMZ container.0 with $1 $2" >/dev/null
+    ctl wait 6 >/dev/null
+    altar "$AMX" "$AMY" "$AMZ"
+    if [ "$SLOT" != "$1 x$2" ]; then
+        # The pin's own container command, if the vanilla item command did
+        # not reach the altar's mod container.
+        ctl container "$AMX" "$AMY" "$AMZ" "$1" "$2" >/dev/null 2>&1 || true
+        ctl wait 10 >/dev/null
+    fi
+    expect "the altar's slot holds $1" "$SLOT" "$1 x$2"
+}
+am_aura() { # am_aura AMOUNT -- set the altar's own container
+    say "naturesaura altar-aura $AMX $AMY $AMZ $1"
+    ctl wait 6 >/dev/null
+}
+# gold leaf -> four gold powder: 20 ticks, 100 a tick.
+am_catalyst naturesaura:crushing_catalyst
+am_aura 10000
+am_slot naturesaura:gold_leaf 1
+ctl wait 30 >/dev/null
+altar "$AMX" "$AMY" "$AMZ"
+AM_SLOT=$SLOT
+AM_AURA=$ALTAR_AURA
+if [ "$SELFTEST" = altar-goldleaf ]; then
+    expect "the gold-powder output (selftest: must fail)" "$SLOT" "naturesaura:gold_leaf x1"
+else
+    expect "the gold-powder recipe's output" "$SLOT" "naturesaura:gold_powder x4"
+    expect "the gold-powder recipe's aura" "$ALTAR_AURA" 8000
+fi
+# The control: the same leaf with plain stone on every pillar cell.
+am_catalyst none
+am_aura 10000
+am_slot naturesaura:gold_leaf 1
+ctl wait 30 >/dev/null
+altar "$AMX" "$AMY" "$AMZ"
+expect "the plain-stone control's slot" "$SLOT" "naturesaura:gold_leaf x1"
+expect "the plain-stone control's aura" "$ALTAR_AURA" 10000
+echo "  altar at $AMX,$AMY,$AMZ: crushing catalyst made gold leaf -> $AM_SLOT for exactly 2,000 aura (20 x 100, container 10,000 -> $AM_AURA), and plain stone left the leaf and the 10,000-aura container untouched: BlockEntityNatureAltar.getRecipeForInput as upstream"
+
+echo "== AN: the altar's breath row - an end-typed aura bottle converts into dragon breath =="
+# The jar's breath row (`naturesaura:aura_bottle` carrying
+# `naturesaura:aura_bottle_data` `{aura_type: "naturesaura:end"}` + conversion
+# catalyst -> dragon breath, 20,000 aura over 80 ticks = exactly 250 a tick).
+# The component is the row's whole predicate: an overworld-typed bottle is the
+# control, run through the same window with the same catalyst, and must stay
+# a bottle with the container untouched.
+AOX=4180
+AOY=200
+AOZ=40
+ctl command "execute in minecraft:overworld run tp @s $((AOX - 2)).5 $AOY $AOZ.5" >/dev/null
+ctl wait 40
+ctl command "execute in minecraft:overworld run fill $((AOX - 8)) $((AOY - 1)) $((AOZ - 8)) $((AOX + 8)) $((AOY - 1)) $((AOZ + 8)) minecraft:dirt" >/dev/null
+ctl wait 6 >/dev/null
+ctl command "execute in minecraft:overworld run fill $((AOX - 8)) $AOY $((AOZ - 8)) $((AOX + 8)) $((AOY + 5)) $((AOZ + 8)) minecraft:air" >/dev/null
+ctl wait 6 >/dev/null
+say "naturesaura altar-build $AOX $AOY $AOZ"
+ctl wait 12 >/dev/null
+AO_BUILT=$(ctl messages 12 | jq -r '.chat[]' | grep -m1 "frame around" || true)
+case "$AO_BUILT" in
+    *"placed 48 blocks"*) ;;
+    *) fail "the breath altar's frame was not built completely: ${AO_BUILT:-no reply}" ;;
+esac
+ctl command "execute in minecraft:overworld run setblock $AOX $AOY $AOZ naturesaura:nature_altar" >/dev/null
+ctl wait 20 >/dev/null
+altar "$AOX" "$AOY" "$AOZ"
+expect "the breath altar's completeness" "$COMPLETE" 1
+say "naturesaura drain $AOX $AOY $AOZ 1200000"
+ctl wait 10 >/dev/null
+aura "$AOX" "$AOY" "$AOZ" 20
+[ "$AREA" -lt 0 ] || fail "the breath altar's area still holds $AREA aura, expected a deficit"
+ao_catalyst() { # ao_catalyst BLOCK -- one catalyst cell, the others plain stone
+    local x z
+    for x in -2 2; do
+        for z in -2 2; do
+            ctl command "execute in minecraft:overworld run setblock $((AOX + x)) $((AOY + 1)) $((AOZ + z)) minecraft:stone" >/dev/null
+        done
+    done
+    ctl command "execute in minecraft:overworld run setblock $((AOX + 2)) $((AOY + 1)) $((AOZ - 2)) $1" >/dev/null
+    ctl wait 4 >/dev/null
+}
+ao_slot() { # ao_slot ITEM READBACK -- one item (with components) in the altar's slot
+    ctl command "execute in minecraft:overworld run item replace block $AOX $AOY $AOZ container.0 with $1 1" >/dev/null
+    ctl wait 6 >/dev/null
+    altar "$AOX" "$AOY" "$AOZ"
+    expect "the altar's slot holds $2" "$SLOT" "$2 x1"
+}
+ao_aura() { # ao_aura AMOUNT -- set the altar's own container
+    say "naturesaura altar-aura $AOX $AOY $AOZ $1"
+    ctl wait 6 >/dev/null
+}
+# The end-typed bottle -> dragon breath: 80 ticks, 250 a tick.
+ao_catalyst naturesaura:conversion_catalyst
+ao_aura 30000
+ao_slot 'naturesaura:aura_bottle[naturesaura:aura_bottle_data={aura_type:"naturesaura:end"}]' naturesaura:aura_bottle
+ctl wait 100 >/dev/null
+altar "$AOX" "$AOY" "$AOZ"
+AO_SLOT=$SLOT
+AO_AURA=$ALTAR_AURA
+if [ "$SELFTEST" = altar-breath ]; then
+    expect "the breath output (selftest: must fail)" "$SLOT" "naturesaura:aura_bottle x1"
+else
+    expect "the breath recipe's output" "$SLOT" "minecraft:dragon_breath x1"
+    expect "the breath recipe's aura" "$ALTAR_AURA" 10000
+fi
+# The control: an overworld-typed bottle is not the row's input.
+ao_aura 10000
+ao_slot 'naturesaura:aura_bottle[naturesaura:aura_bottle_data={aura_type:"naturesaura:overworld"}]' naturesaura:aura_bottle
+ctl wait 100 >/dev/null
+altar "$AOX" "$AOY" "$AOZ"
+expect "the overworld-bottle control's slot" "$SLOT" "naturesaura:aura_bottle x1"
+expect "the overworld-bottle control's aura" "$ALTAR_AURA" 10000
+echo "  altar at $AOX,$AOY,$AOZ: end-typed aura bottle -> $AO_SLOT for exactly 20,000 aura (80 x 250, container 30,000 -> $AO_AURA), and an overworld-typed bottle left the bottle and the 10,000-aura container untouched: BlockEntityNatureAltar.getRecipeForInput as upstream"
+
+echo "PASS: a bloom stores exactly 150,000 aura once, an altar outside its multiblock and an altar in an area with no aura transmute nothing, the complete altar turns an iron ingot into infused iron while the area and its container account for exactly the recipe's 15,040 aura, all three carried recipes craft their declared id and count in a real table with the grid emptied and the distinctive ingredient consumed while two wrong-ingredient controls craft nothing, the load log has no rejected ingredient, all twenty-four carried items read back, all thirteen carried blocks place and drop per their loot tables with a vanilla stone as the drop differential, unknown ids are refused, a drained spot turns grass into coarse dirt while an undrained spot leaves it grass, the same spot turns runtime-tagged leaves into naturesaura:decayed_leaves while undrained leaves stay vanilla, stone at a drained spot stays stone, and the moss generator generates exactly 5,000 aura per stripped mossy block below the 2,000,000 radius-35 cap, converts without generating at the cap, and generates past the cap with a generator limit remover below it, and the flower generator consumes a fresh poppy for exactly 25,000 aura at the tuned 1,975,000 area, consumes a second poppy without generating at the 2,000,000 cap, and generates its diminished 24,000 past the cap with a generator limit remover below it, and the oak generator downgrades a fancy oak growth to plain oak and generates exactly 100,000 aura for its log at the tuned 1,900,000 area, generates nothing for fifteen growths at the 2,000,000 cap, and generates its 100,000 past the cap with a generator limit remover below it, the grown trees standing throughout, and plant boost bonemeals the sapling on a 600,000 spot (radius-30 area 1,600,000) into an oak log for exactly 3,500 aura per charged pass while the sapling 100 blocks east at spot 0 stays a sapling, and nether decay degrades the glowstone on a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) to netherrack within one effect second while the glowstone 100 blocks east at spot 0 stays glowstone, and balance moves exactly spot/50 from a rich spot into the deepest debt in its radius-80 area while conserving the area's aura and leaving a sub-100,000 control spot untouched, and spread moves exactly 72% (432,000) out of a 600,000 spot whose radius-25 area deviates by 1,000,000 into its offset spots within one effect second while conserving the radius-25 area and leaving a 400,000 control below its floor untouched, and breathless gives the cow inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) 300 ticks of naturesaura:breathless at amplifier 0 every 100 ticks while the cow 100 blocks east at spot 0 carries none, and explosion destroys the floor cells at and beside a lone -29,000,000 spot's column (radius-85 area -28,000,000 at the gate: chance 0, strength 5, dist 100) within one 40-tick boundary while the patch 200 blocks east at spot 0 stays dirt, and anger sets the wolf inside a -2,500,000 spot's radius-50 box (area -1,500,000, dist 30) on the player — its parsed angry_at is exactly the pin's player reference UUID — while the wolf 100 blocks east at spot 0 carries none, and replenishing drains the ancient leaves on a -2,500,000 Overworld spot passively by exactly 500 aura into the spot within one effect second (radius-25 area 100,000 after the drain, held there by twenty sub-balance partner spots against spread) while the leaves 100 blocks east at spot 0 keep their full 2,000-aura container, and cache recharge stores exactly 6,400 aura (ceil(1600000/250/1)) into the player's aura cache within one effect second at a lone 600,000 spot whose radius-20 area is 1,600,000 while the player stands inside the box inflated by 15, draining the same from the spot, and gains the cache nothing while the player stands 100 blocks east at spot 0, and a plant_boost powder of count 30 placed over a sapling on a 600,000 spot (radius-30 area 1,600,000) keeps that sapling a sapling and its spot at exactly 600,000 through charged passes while the equal sapling 100 blocks east grows and drains multiples of 3,500 (retrieval by hitting the inhibitor is blocked at this pin: no local-player attack targeting for general entities, asserted by the swing changing nothing), and an aged egg (Age 3000, half its lifespan) under an active animal powder hatches into a baby chicken — first parsed Age in the just-hatched band under its exact -24,000 spawn age, baby:true — for exactly 2,000 aura drained from the fullest spot in radius 35 (spot 600,000 -> 598,000) with the egg count falling by exactly one, while the same egg stayed unhatched through a powder-free 200-tick boundary and its control twin 100 blocks east kept its count at spot 0, and ore spawn turns the stone in a tuned spot's cell (radius-30 area 2,200,000, count 3) under an active ore_spawn powder into the first member of a weighted c:ores tag family within one 40-tick boundary — parsed block id asserted against the carried tag files as the oracle, the main spot falling by exactly that family's (20000 - 2*weight) * 2 drain — while the same stone through a powder-free boundary and the stone 100 blocks east at spot 0 both stay minecraft:stone, and ore spawn's nether branch turns the netherrack in a tuned Nether spot's cell (radius-30 area 2,200,000, count 3) under an active ore_spawn powder into the first member of a weighted nether c:ores tag family within one 40-tick boundary — parsed block id asserted against the carried nether tag files as the oracle, the main spot falling by exactly that family's (20000 - 2*weight) * 2 drain — while the same netherrack through a powder-free boundary and the netherrack 100 blocks east at spot 0 both stay minecraft:netherrack, and grass death turns nether grass into netherrack within one effect second at a drained Nether spot (spot -2,500,000, radius-50 area -1,500,000) while the nether grass 100 blocks east at spot 0 stays nether grass, and nether-grass growth turns the open-topped netherrack on a 600,000 Nether spot (radius-30 area 1,600,000) into naturesaura:nether_grass within one 40-tick boundary for exactly 500 drained, while the same cell under stone (face-sturdy-down) stays minecraft:netherrack, under an active nether_grass powder stays minecraft:netherrack with no drain either time, and the netherrack 100 blocks east at spot 0 stays minecraft:netherrack, and a covered nether grass decays to minecraft:netherrack on a random tick at random_tick_speed 1000 in a loaded Nether chunk within a 300-tick window while its open twin stays naturesaura:nether_grass, and bone meal on an open nether grass is consumed exactly and spreads grass blocks above it and its neighbour within bounded uses while a covered twin refuses the meal and spreads nothing, and a decayed leaves vanishes to minecraft:air on a random tick at random_tick_speed 1000 within a 300-tick window while its twin stays naturesaura:decayed_leaves, and an ancient leaves drained to a parsed-empty container by replenishing becomes naturesaura:decayed_leaves on its random tick while its full twin stays naturesaura:ancient_leaves, and an altar over a drained area fills an aura cache in its slot at 1000 aura a tick from its own 401,000-aura container until the cache holds its full 400,000 capacity, keeping exactly the 1,000 that did not fit, and a sneaking player's aura cache repairs the selected carried pickaxe by exactly one damage point for exactly 300 aura (twice, until empty) while an unselected pickaxe and a released shift key repair nothing, and the altar's four catalyst cells admit the jar's catalyst recipes: a crushing catalyst on a lower gold pillar turned bone into six bone meal for exactly 3,000 aura and a conversion catalyst turned an apple into an egg for exactly 5,000, while plain stone on every cell left the bone and the 100,000-aura container untouched, and the altar's two block recipes turned an iron block into an infused iron block and a gold block into a tainted gold block, spending exactly their rounded per-tick totals (700 x 193 = 135,100 and 2,625 x 11 = 28,875) while dirt in the slot left the container untouched, and the altar's gold_powder row turned a carried gold leaf into four gold powder for exactly 2,000 aura (20 x 100) while plain stone left the leaf and the 10,000-aura container untouched, and the altar's breath row turned an end-typed aura bottle into dragon breath for exactly 20,000 aura (80 x 250) while an overworld-typed bottle in the same place was left untouched"
