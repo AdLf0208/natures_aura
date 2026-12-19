@@ -1,46 +1,69 @@
-# Nature's Aura for Horizon — slices 1–4
+# Nature's Aura for Horizon
 
 A native Horizon port of [Nature's Aura](https://github.com/Ellpeck/NaturesAura)
-41.10 (MIT) by Ellpeck. It implements one complete aura/ritual loop, the carried
-recipes and materials, and the grass-death drain-spot effect's grass and leaf
-branches. Since 2026-11-18 it
-is one **flat SDK package** (`naturesaura.hmod`, `api = "0.2"`), which carries the
-code, `assets/` and `data/` together.
+41.10 (MIT) by Ellpeck. It implements the mod's aura economy and the families
+this campaign has carried so far: the chunk aura store with its drain spots,
+the aura bloom and the gated generators, the nature's altar with its multiblock
+and its recipe table, the aura-driven drain-spot effects, and the blocks, items
+and effects they need. Since 2026-11-18 it is one **flat SDK package**
+(`naturesaura.hmod`, `api = "0.2"`), which carries the code, `assets/` and
+`data/` together.
 
 ## What works
 
 - **Aura drain spots.** A chunk carries `pos -> amount` spots (its base is
   1,000,000 aura), kept in a typed chunk attachment and summed over a radius, as
-  the original's `AuraChunk` does.
-- **The aura bloom** (`naturesaura:aura_bloom`), the natural source: a plant that
-  stores 150,000 aura in its chunk the first time it ticks, once.
+  the original's `AuraChunk` does. Producers store into the lowest spot in
+  radius 35, consumers drain the highest in radius 20, and the effects move aura
+  between spots with upstream's arithmetic.
+- **The generators**: the aura bloom (150,000 aura once when it appears, no
+  cap, as upstream), the moss generator (5,000 per stripped mossy block), the
+  flower generator (25,000 diminished by recent consumption) and the oak
+  generator (100,000 for a fancy-oak growth downgraded to plain oak), the last
+  three under upstream's `2 x 1,000,000` radius-35 cap, with the generator limit
+  remover bypassing it.
 - **The nature's altar** (`naturesaura:nature_altar`) inside its 9x4x9
   multiblock: it pulls up to 300 aura a tick out of the area into its own
-  500,000 container (in the Overworld and the Nether, as upstream) and
-  transmutes one item at a time.
-- **Three recipes**, every altar recipe that needs no catalyst:
-  `iron_ingot -> infused_iron` (15,000 aura, 80 ticks),
-  `stone -> infused_stone` (7,500 aura, 40 ticks),
-  `gold_ingot -> tainted_gold` (3,000 aura, 300 ticks).
+  500,000 container (in the Overworld and the Nether, as upstream), fills an
+  aura-container item in its slot, and otherwise transmutes one item at a time.
+- **All 36 altar recipes**: the catalyst-free ones (`iron_ingot -> infused_iron`
+  15,000 aura / 80 ticks, `stone -> infused_stone` 7,500 / 40,
+  `gold_ingot -> tainted_gold` 3,000 / 300, plus `iron_block ->
+  infused_iron_block` 135,000 / 700 and `gold_block -> tainted_gold_block`
+  27,000 / 2,625), and the jar's 31 catalyst-gated ones: the altar reads the
+  block on top of each of its four lower gold pillars and admits a recipe when
+  its catalyst (`crushing_catalyst` or `conversion_catalyst`) stands there.
 - **Materials**: the gold bricks the multiblock needs are craftable in-game
   (`gold nuggets + short grass + leaves -> gold_fiber`, then
-  `stone_bricks + gold_fiber -> gold_brick`).
-- **Grass death** (`GrassDieEffect`): once a running second, a spot whose amount
-  is negative *and* whose radius-50 area aura is below zero turns grass into
-  coarse dirt and vanilla leaves into `naturesaura:decayed_leaves`; a spot at zero
-  or above leaves them alone. The carried `decayed_leaves` block drops itself only
-  to silk touch, as upstream's loot table declares.
+  `stone_bricks + gold_fiber -> gold_brick`); both catalyst blocks, gold powder,
+  gold leaf, the aura bottle and the two altar block outputs are carried, so the
+  altar's `gold_powder` row (gold leaf -> four gold powder, 2,000 aura / 20 ticks)
+  runs, and an end-typed `aura_bottle` runs the `breath` row (dragon breath,
+  20,000 aura / 80 ticks).
+- **The drain-spot effects** this port carries: grass death (grass to coarse
+  dirt, leaves to decayed leaves, nether grass to netherrack), plant boost,
+  nether decay's degrade branch, balance, spread (with the fizzle-out), the
+  breathless effect (with its carried mob effect), explosion, anger,
+  replenishing and cache recharge.
+- **Aura containers and powders**: the aura cache's altar fill and shift
+  recharge, the effect-powder item with its inhibitor entity, and the nether
+  grass growth, decay and bonemeal spread.
+- **Drained-spot and block ticks**: decayed leaves and an emptied ancient
+  leaves decay on their random tick, and a covered nether grass decays to
+  netherrack on its random tick.
 
 ## What does not work yet (by design — see `FINDINGS.md` §3.1)
 
-The mod's other blocks and items, the other drain-spot effects (plant boost, ore
-spawn, nether decay and the bush/nether-grass branches of grass death, including
-the decayed leaves' random-tick decay to air), the aura containers for items
-(`aura_bottle`, `aura_cache`), the RF converter, the
-other aura generators, the tree ritual, the offering table, the altars of
-birthing, worldgen for the bloom, and the guide book. The altar's 31 catalyst
-recipes need the catalyst blocks, which are a later slice; the altar has no
-crafting recipe in this slice (upstream's is a tree ritual).
+The mod's remaining blocks and items (the other 60-odd blocks and 130-odd
+items), the aura bottle and trove, the RF converter, the tree ritual, the
+offering table, the altars of birthing, the guide book, worldgen for the
+bloom, and the client aura overlay and particle work. Some families stay
+`blocked(...)` on the pin's missing surface and are recorded in `notes.md`:
+the grass-die bush branch (no faithful target set), the animal breed write (no
+love setter), the inhibitor retrieval in-game (ctl cannot target general
+entities), and the nether-decay fire branch (no public fire helper). The
+altar's own crafting recipe is a tree ritual upstream, so this port gives it
+none.
 
 ## Playing it
 
@@ -72,22 +95,21 @@ upstream's `canExtract` refuses an input too).
 ## Building
 
 ```
-cargo test                                        # the pure rules, 26 tests
+cargo test                                        # the pure rules
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
-rm -f Cargo.lock                                  # see notes.md, migration trap 5
+rm -f Cargo.lock                                  # see notes.md, migration trap 12
 cargo horizon-mod build                           # -> target/horizon-mod/naturesaura.hmod
 cp target/horizon-mod/naturesaura.hmod ./naturesaura.hmod
 cargo horizon-mod check naturesaura.hmod
-cargo horizon-mod fits naturesaura.hmod --build 0a875da
+cargo horizon-mod fits naturesaura.hmod --build <the manifest's pin>
 ```
 
 `cargo horizon-mod` fetches `.horizon/sdk/` on first use (gitignored, never packed).
 `tools/assemble_content.py` rebuilds `assets/` and `data/` from the pack jar
 (SHA-1 checked) and `tools/stamp_license.py` writes the licence copies the content
-half carries; `tools/e2e-all.sh` is the 0.1.0 in-game scenario, kept unchanged —
-it needs a launcher-built game (see `notes.md`, migration trap 15).
-`VALIDATION.md` records every command and its result.
+half carries; `tools/e2e.sh` is the in-game harness and `tools/e2e-all.sh` the
+0.1.0 one, kept unchanged.
 
 ## Licence
 
