@@ -39,6 +39,31 @@ pub const ALTAR_PULL_PER_TICK: i32 = 300;
 /// (`level.getGameTime() % 40 == 0`).
 pub const ALTAR_CHECK_TICKS: i64 = 40;
 
+/// How much aura the altar offers an aura-container item each tick
+/// (`this.container.drainAura(1000, true)` in `BlockEntityNatureAltar.tick`).
+pub const ALTAR_FILL_PER_TICK: i32 = 1_000;
+
+/// The carried aura cache's capacity: `ItemAuraCache`'s
+/// `ItemAuraContainer(..., 400000)` stored in `naturesaura:aura_data`.
+pub const AURA_CACHE_MAX: i32 = 400_000;
+
+/// One tick of the altar's aura-container item branch
+/// (`BlockEntityNatureAltar.tick`: `drainAura(1000, true)` →
+/// `storeAura(theoretical, false)` → `drainAura(stored, false)`).
+///
+/// Offers at most [`ALTAR_FILL_PER_TICK`] of the altar's aura to the item's
+/// container, moves only what fits below `max`, and answers the altar's aura
+/// left beside the container's stored aura after.
+#[must_use]
+pub fn fill_container(altar_aura: i32, stored: i32, max: i32) -> (i32, i32) {
+    let altar_aura = altar_aura.max(0);
+    let max = max.max(0);
+    let stored = stored.clamp(0, max);
+    let offered = altar_aura.min(ALTAR_FILL_PER_TICK);
+    let accepted = offered.min(max - stored);
+    (altar_aura - accepted, stored + accepted)
+}
+
 // ---------------------------------------------------------------------------
 // Drain spots
 // ---------------------------------------------------------------------------
@@ -238,12 +263,68 @@ fn delta_squared(a: [i32; 3], b: [i32; 3]) -> i64 {
 // Altar recipes
 // ---------------------------------------------------------------------------
 
-/// One `naturesaura:altar` recipe without a catalyst: an input item, what it
-/// becomes, and the aura and ticks the altar spends on it.
+/// The block the altar reads as a catalyst: it must stand on one of the four
+/// lower gold pillars (`naturesaura:crushing_catalyst`).
+pub const CRUSHING_CATALYST: &str = "naturesaura:crushing_catalyst";
+/// The other catalyst block (`naturesaura:conversion_catalyst`).
+pub const CONVERSION_CATALYST: &str = "naturesaura:conversion_catalyst";
+
+/// The four blocks the altar reads as its catalysts, relative to the altar:
+/// one above the multiblock's four lower gold brick pillars (`Multiblocks.
+/// ALTAR`'s `M` at ±(2, 0, ±2)), as `BlockEntityNatureAltar.tick` reads them.
+pub const ALTAR_CATALYST_OFFSETS: [[i32; 3]; 4] = [[-2, 1, -2], [-2, 1, 2], [2, 1, -2], [2, 1, 2]];
+
+/// What the altar's slot holds, as the recipe matcher sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AltarInput<'a> {
+    /// The stack's item id.
+    pub item: &'a str,
+    /// The aura bottle's type, when the stack carries
+    /// `naturesaura:aura_bottle_data` (only the `breath` recipe reads it).
+    pub aura_type: Option<&'a str>,
+}
+
+impl<'a> AltarInput<'a> {
+    /// A plain item with no component gate.
+    #[must_use]
+    pub fn item(item: &'a str) -> Self {
+        Self {
+            item,
+            aura_type: None,
+        }
+    }
+}
+
+/// The aura bottle's item id: the one item whose aura-type component the
+/// altar's matcher reads (`ItemAuraBottle`).
+pub const AURA_BOTTLE_ITEM: &str = "naturesaura:aura_bottle";
+
+/// What the altar's slot holds as the recipe matcher sees it: the item id and,
+/// for the aura bottle only, the aura type its `naturesaura:aura_bottle_data`
+/// component names. Upstream's `getType` is consulted by the bottle's own
+/// ingredient predicate, so a stray component on another item must not open the
+/// `breath` row.
+#[must_use]
+pub fn altar_input<'a>(item: &'a str, bottle_type: Option<&'a str>) -> AltarInput<'a> {
+    AltarInput {
+        item,
+        aura_type: if item == AURA_BOTTLE_ITEM {
+            bottle_type
+        } else {
+            None
+        },
+    }
+}
+
+/// One `naturesaura:altar` recipe: what the slot must hold, what it becomes,
+/// and the aura and ticks the altar spends on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AltarRecipe {
     /// The item in the altar's slot (`input`).
     pub input: &'static str,
+    /// The aura bottle type the input must carry, when the recipe's input is a
+    /// component predicate rather than a plain item (`breath` names the end).
+    pub input_aura_type: Option<&'static str>,
     /// What the slot holds afterwards (`output.id`).
     pub output: &'static str,
     /// The output's count (`output.count`, 1 when absent).
@@ -252,40 +333,400 @@ pub struct AltarRecipe {
     pub aura: i32,
     /// The ticks it takes (`time`).
     pub time: i32,
+    /// The catalyst block that must stand on one of the altar's four lower
+    /// gold pillars for the recipe to start (`catalyst`, `None` when the jar's
+    /// recipe names none).
+    pub catalyst: Option<&'static str>,
 }
 
-/// Every altar recipe of the jar that names no catalyst (the other 31 need a
-/// catalyst block this slice does not carry; see `FINDINGS.md` §3.1).
-pub const ALTAR_RECIPES: [AltarRecipe; 3] = [
+/// Every altar recipe of the jar this port can run, the carried ones first
+/// (their saved indices stay stable), then the 31 catalyst recipes in the
+/// jar's file order, then the jar's two block-output recipes (appended last so
+/// no saved index moves).
+pub const ALTAR_RECIPES: [AltarRecipe; 36] = [
     AltarRecipe {
         input: "minecraft:iron_ingot",
+        input_aura_type: None,
         output: "naturesaura:infused_iron",
         count: 1,
         aura: 15_000,
         time: 80,
+        catalyst: None,
     },
     AltarRecipe {
         input: "minecraft:stone",
+        input_aura_type: None,
         output: "naturesaura:infused_stone",
         count: 1,
         aura: 7_500,
         time: 40,
+        catalyst: None,
     },
     AltarRecipe {
         input: "minecraft:gold_ingot",
+        input_aura_type: None,
         output: "naturesaura:tainted_gold",
         count: 1,
         aura: 3_000,
         time: 300,
+        catalyst: None,
+    },
+    // The jar's catalyst recipes, in file order (`data/naturesaura/recipe/
+    // altar/<name>.json`), each named by its recipe.
+    AltarRecipe {
+        // amethyst
+        input: "minecraft:amethyst_block",
+        input_aura_type: None,
+        output: "minecraft:amethyst_shard",
+        count: 1,
+        aura: 25_000,
+        time: 200,
+        catalyst: Some(CRUSHING_CATALYST),
+    },
+    AltarRecipe {
+        // arrow
+        input: "minecraft:arrow",
+        input_aura_type: None,
+        output: "minecraft:spectral_arrow",
+        count: 1,
+        aura: 10_000,
+        time: 50,
+        catalyst: Some(CONVERSION_CATALYST),
+    },
+    AltarRecipe {
+        // blaze
+        input: "minecraft:blaze_rod",
+        input_aura_type: None,
+        output: "minecraft:blaze_powder",
+        count: 4,
+        aura: 5_000,
+        time: 60,
+        catalyst: Some(CRUSHING_CATALYST),
+    },
+    AltarRecipe {
+        // bone
+        input: "minecraft:bone",
+        input_aura_type: None,
+        output: "minecraft:bone_meal",
+        count: 6,
+        aura: 3_000,
+        time: 40,
+        catalyst: Some(CRUSHING_CATALYST),
+    },
+    AltarRecipe {
+        // breath: the input is the end's aura bottle, a component predicate
+        input: "naturesaura:aura_bottle",
+        input_aura_type: Some("naturesaura:end"),
+        output: "minecraft:dragon_breath",
+        count: 1,
+        aura: 20_000,
+        time: 80,
+        catalyst: Some(CONVERSION_CATALYST),
+    },
+    AltarRecipe {
+        // chorus
+        input: "minecraft:popped_chorus_fruit",
+        input_aura_type: None,
+        output: "minecraft:chorus_flower",
+        count: 1,
+        aura: 15_000,
+        time: 80,
+        catalyst: Some(CONVERSION_CATALYST),
+    },
+    AltarRecipe {
+        // coal
+        input: "minecraft:charcoal",
+        input_aura_type: None,
+        output: "minecraft:coal",
+        count: 1,
+        aura: 30_000,
+        time: 250,
+        catalyst: Some(CONVERSION_CATALYST),
+    },
+    AltarRecipe {
+        // crimson_fungus
+        input: "minecraft:red_mushroom",
+        input_aura_type: None,
+        output: "minecraft:crimson_fungus",
+        count: 1,
+        aura: 30_000,
+        time: 250,
+        catalyst: Some(CONVERSION_CATALYST),
+    },
+    AltarRecipe {
+        // egg
+        input: "minecraft:apple",
+        input_aura_type: None,
+        output: "minecraft:egg",
+        count: 1,
+        aura: 5_000,
+        time: 50,
+        catalyst: Some(CONVERSION_CATALYST),
+    },
+    AltarRecipe {
+        // ender_pearl
+        input: "minecraft:amethyst_shard",
+        input_aura_type: None,
+        output: "minecraft:ender_pearl",
+        count: 1,
+        aura: 90_000,
+        time: 300,
+        catalyst: Some(CONVERSION_CATALYST),
+    },
+    AltarRecipe {
+        // fermented
+        input: "minecraft:spider_eye",
+        input_aura_type: None,
+        output: "minecraft:fermented_spider_eye",
+        count: 1,
+        aura: 10_000,
+        time: 50,
+        catalyst: Some(CONVERSION_CATALYST),
+    },
+    AltarRecipe {
+        // ghast_tear
+        input: "minecraft:soul_soil",
+        input_aura_type: None,
+        output: "minecraft:ghast_tear",
+        count: 1,
+        aura: 90_000,
+        time: 300,
+        catalyst: Some(CONVERSION_CATALYST),
+    },
+    AltarRecipe {
+        // gilded_blackstone
+        input: "minecraft:blackstone",
+        input_aura_type: None,
+        output: "minecraft:gilded_blackstone",
+        count: 1,
+        aura: 50_000,
+        time: 300,
+        catalyst: Some(CONVERSION_CATALYST),
+    },
+    AltarRecipe {
+        // glowstone
+        input: "minecraft:glowstone",
+        input_aura_type: None,
+        output: "minecraft:glowstone_dust",
+        count: 4,
+        aura: 3_000,
+        time: 40,
+        catalyst: Some(CRUSHING_CATALYST),
+    },
+    AltarRecipe {
+        // gold_powder (its gold_leaf input is not carried: unreachable)
+        input: "naturesaura:gold_leaf",
+        input_aura_type: None,
+        output: "naturesaura:gold_powder",
+        count: 4,
+        aura: 2_000,
+        time: 20,
+        catalyst: Some(CRUSHING_CATALYST),
+    },
+    AltarRecipe {
+        // lead
+        input: "minecraft:string",
+        input_aura_type: None,
+        output: "minecraft:lead",
+        count: 1,
+        aura: 10_000,
+        time: 50,
+        catalyst: Some(CONVERSION_CATALYST),
+    },
+    AltarRecipe {
+        // leather
+        input: "minecraft:rotten_flesh",
+        input_aura_type: None,
+        output: "minecraft:leather",
+        count: 1,
+        aura: 10_000,
+        time: 50,
+        catalyst: Some(CONVERSION_CATALYST),
+    },
+    AltarRecipe {
+        // milk
+        input: "minecraft:water_bucket",
+        input_aura_type: None,
+        output: "minecraft:milk_bucket",
+        count: 1,
+        aura: 80_000,
+        time: 200,
+        catalyst: Some(CONVERSION_CATALYST),
+    },
+    AltarRecipe {
+        // mud
+        input: "minecraft:packed_mud",
+        input_aura_type: None,
+        output: "minecraft:mud",
+        count: 1,
+        aura: 2_000,
+        time: 20,
+        catalyst: Some(CRUSHING_CATALYST),
+    },
+    AltarRecipe {
+        // nether_wart
+        input: "minecraft:crimson_fungus",
+        input_aura_type: None,
+        output: "minecraft:nether_wart",
+        count: 1,
+        aura: 30_000,
+        time: 250,
+        catalyst: Some(CONVERSION_CATALYST),
+    },
+    AltarRecipe {
+        // nether_wart_crushing
+        input: "minecraft:nether_wart_block",
+        input_aura_type: None,
+        output: "minecraft:nether_wart",
+        count: 1,
+        aura: 25_000,
+        time: 200,
+        catalyst: Some(CRUSHING_CATALYST),
+    },
+    AltarRecipe {
+        // potato
+        input: "minecraft:poisonous_potato",
+        input_aura_type: None,
+        output: "minecraft:potato",
+        count: 1,
+        aura: 10_000,
+        time: 50,
+        catalyst: Some(CONVERSION_CATALYST),
+    },
+    AltarRecipe {
+        // prismarine
+        input: "minecraft:quartz",
+        input_aura_type: None,
+        output: "minecraft:prismarine_shard",
+        count: 1,
+        aura: 55_000,
+        time: 200,
+        catalyst: Some(CONVERSION_CATALYST),
+    },
+    AltarRecipe {
+        // prismarine_crystal
+        input: "minecraft:prismarine_shard",
+        input_aura_type: None,
+        output: "minecraft:prismarine_crystals",
+        count: 1,
+        aura: 55_000,
+        time: 200,
+        catalyst: Some(CONVERSION_CATALYST),
+    },
+    AltarRecipe {
+        // rabbit_foot
+        input: "minecraft:rabbit_stew",
+        input_aura_type: None,
+        output: "minecraft:rabbit_foot",
+        count: 1,
+        aura: 15_000,
+        time: 80,
+        catalyst: Some(CONVERSION_CATALYST),
+    },
+    AltarRecipe {
+        // sand
+        input: "minecraft:cobblestone",
+        input_aura_type: None,
+        output: "minecraft:sand",
+        count: 1,
+        aura: 3_000,
+        time: 40,
+        catalyst: Some(CRUSHING_CATALYST),
+    },
+    AltarRecipe {
+        // soul_sand
+        input: "minecraft:sand",
+        input_aura_type: None,
+        output: "minecraft:soul_sand",
+        count: 1,
+        aura: 5_000,
+        time: 100,
+        catalyst: Some(CONVERSION_CATALYST),
+    },
+    AltarRecipe {
+        // soul_sand_crushing
+        input: "minecraft:soul_soil",
+        input_aura_type: None,
+        output: "minecraft:soul_sand",
+        count: 1,
+        aura: 6_000,
+        time: 40,
+        catalyst: Some(CRUSHING_CATALYST),
+    },
+    AltarRecipe {
+        // sugar
+        input: "minecraft:sugar_cane",
+        input_aura_type: None,
+        output: "minecraft:sugar",
+        count: 3,
+        aura: 3_000,
+        time: 40,
+        catalyst: Some(CRUSHING_CATALYST),
+    },
+    AltarRecipe {
+        // warped_fungus
+        input: "minecraft:brown_mushroom",
+        input_aura_type: None,
+        output: "minecraft:warped_fungus",
+        count: 1,
+        aura: 30_000,
+        time: 250,
+        catalyst: Some(CONVERSION_CATALYST),
+    },
+    AltarRecipe {
+        // water
+        input: "minecraft:glass_bottle",
+        input_aura_type: None,
+        output: "minecraft:potion",
+        count: 1,
+        aura: 25_000,
+        time: 200,
+        catalyst: Some(CONVERSION_CATALYST),
+    },
+    // The jar's two block-output rows, appended after every index-bearing row
+    // so a saved `recipe` index keeps its meaning. No catalyst.
+    AltarRecipe {
+        // infused_iron_block
+        input: "minecraft:iron_block",
+        input_aura_type: None,
+        output: "naturesaura:infused_iron_block",
+        count: 1,
+        aura: 135_000,
+        time: 700,
+        catalyst: None,
+    },
+    AltarRecipe {
+        // tainted_gold_block
+        input: "minecraft:gold_block",
+        input_aura_type: None,
+        output: "naturesaura:tainted_gold_block",
+        count: 1,
+        aura: 27_000,
+        time: 2_625,
+        catalyst: None,
     },
 ];
 
-/// The recipe an item in the slot starts (`getRecipeForInput`), by index.
+/// Whether the slot holds the recipe's input (`Ingredient.test`): the item id
+/// and, when the recipe's input is a component predicate, the aura bottle type.
+fn input_matches(recipe: &AltarRecipe, input: AltarInput<'_>) -> bool {
+    recipe.input == input.item
+        && recipe
+            .input_aura_type
+            .is_none_or(|aura_type| input.aura_type == Some(aura_type))
+}
+
+/// The recipe an item in the slot starts (`getRecipeForInput`), by index: the
+/// first table entry whose input matches and whose catalyst is either absent
+/// or on one of the altar's four pillars.
 #[must_use]
-pub fn altar_recipe(input: &str) -> Option<usize> {
-    ALTAR_RECIPES
-        .iter()
-        .position(|recipe| recipe.input == input)
+pub fn altar_recipe(input: AltarInput<'_>, catalysts: [Option<&str>; 4]) -> Option<usize> {
+    ALTAR_RECIPES.iter().position(|recipe| {
+        input_matches(recipe, input)
+            && recipe
+                .catalyst
+                .is_none_or(|catalyst| catalysts.iter().flatten().any(|placed| *placed == catalyst))
+    })
 }
 
 /// The recipe a saved `recipe` index names, or `None` when the save holds an
@@ -350,12 +791,18 @@ impl Altar {
     /// One tick of the ritual, with whatever the slot holds
     /// (`BlockEntityNatureAltar.tick`, the non-aura-container branch).
     ///
-    /// The first tick an input is present only starts the recipe; each later
-    /// tick spends [`aura_per_tick`] while the container can pay it, and after
-    /// `time` ticks answers the output item the slot should hold.
-    pub fn step(&mut self, slot: Option<&str>) -> Option<&'static AltarRecipe> {
+    /// The first tick an input is present only starts the recipe (the
+    /// catalysts are read then, as upstream's `getRecipeForInput` is only
+    /// called while no recipe runs); each later tick spends
+    /// [`aura_per_tick`] while the container can pay it, and after `time`
+    /// ticks answers the completed recipe's index into [`ALTAR_RECIPES`].
+    pub fn step(
+        &mut self,
+        slot: Option<AltarInput<'_>>,
+        catalysts: [Option<&str>; 4],
+    ) -> Option<usize> {
         let Some(index) = self.recipe else {
-            self.recipe = slot.and_then(altar_recipe);
+            self.recipe = slot.and_then(|input| altar_recipe(input, catalysts));
             return None;
         };
         let Some(recipe) = recipe_at(index) else {
@@ -365,7 +812,7 @@ impl Altar {
             self.timer = 0;
             return None;
         };
-        if slot != Some(recipe.input) {
+        if slot.is_none_or(|input| !input_matches(recipe, input)) {
             self.recipe = None;
             self.timer = 0;
             return None;
@@ -381,7 +828,7 @@ impl Altar {
         }
         self.recipe = None;
         self.timer = 0;
-        Some(recipe)
+        Some(index)
     }
 }
 
@@ -1441,6 +1888,117 @@ pub const DIRT_TAG: &str = "minecraft:dirt";
 #[must_use]
 pub fn decayed_leaves_decay_decays(block_id: &str) -> bool {
     block_id == "naturesaura:decayed_leaves"
+}
+
+/// Whether an ancient leaves cell decays to decayed leaves on its random
+/// tick (`BlockAncientLeaves.randomTick`'s container branch): the block is
+/// the mod's ancient leaves and its container holds no aura (`<= 0`). An
+/// unknown container answer (`None`, no block-entity read) never decays.
+#[must_use]
+pub fn ancient_leaves_empty_decays(block_id: &str, container_aura: Option<i32>) -> bool {
+    block_id == "naturesaura:ancient_leaves" && container_aura.is_some_and(|aura| aura <= 0)
+}
+
+// ---------------------------------------------------------------------------
+// Block behaviour: golden-leaves random tick (`BlockGoldenLeaves`)
+// ---------------------------------------------------------------------------
+
+/// The jar's highest `stage` (`BlockGoldenLeaves.HIGHEST_STAGE`), the stage
+/// its loot table requires.
+pub const GOLDEN_LEAVES_HIGHEST_STAGE: u8 = 3;
+
+/// The six unit offsets in `Direction.values()` order (down, up, north,
+/// south, west, east) - `Direction.getRandom`'s order.
+pub const UNIT_OFFSETS: [[i32; 3]; 6] = [
+    [0, -1, 0],
+    [0, 1, 0],
+    [0, 0, -1],
+    [0, 0, 1],
+    [-1, 0, 0],
+    [1, 0, 0],
+];
+
+/// The stage a random tick moves a golden leaves block to
+/// (`BlockGoldenLeaves.randomTick`'s `stage < HIGHEST_STAGE` branch): one
+/// higher, or `None` at the top, where the block keeps its stage.
+#[must_use]
+pub fn golden_leaves_next_stage(stage: u8) -> Option<u8> {
+    (stage < GOLDEN_LEAVES_HIGHEST_STAGE).then(|| stage + 1)
+}
+
+/// Whether a random tick on a golden leaves block converts a neighbour
+/// (`BlockGoldenLeaves.convert`): a leaf that is neither the mod's ancient
+/// nor its golden leaves. The pin has no `instanceof LeavesBlock` test, so
+/// the glue supplies the installed game's merged `minecraft:leaves`
+/// membership (`None` when tags are unavailable: inert), and the two
+/// exclusions are by id, as upstream's two class checks are.
+#[must_use]
+pub fn golden_leaves_converts(block_id: &str, in_leaves_tag: Option<bool>) -> bool {
+    in_leaves_tag == Some(true)
+        && block_id != "naturesaura:ancient_leaves"
+        && block_id != "naturesaura:golden_leaves"
+}
+
+/// The `distance` a converted golden leaves takes from its source
+/// (`BlockGoldenLeaves.convert` copies it when present, else 1).
+#[must_use]
+pub fn golden_leaves_distance(source: Option<&str>) -> &str {
+    source.unwrap_or("1")
+}
+
+/// The `persistent` a converted golden leaves takes from its source
+/// (copied when present, else false).
+#[must_use]
+pub fn golden_leaves_persistent(source: Option<&str>) -> bool {
+    source == Some("true")
+}
+
+/// The `Direction` index (into [`UNIT_OFFSETS`]) one random tick picks.
+/// Upstream draws `level.random`; the port owns a sequence seeded from the
+/// position alone so the pick is reproducible (recorded as a deviation in
+/// `notes.md`), the same shape as the grass-die scatter.
+#[must_use]
+pub fn golden_leaves_direction(pos: [i32; 3]) -> usize {
+    let mut seed = (pos[0] as u64 & 0xffff_ffff)
+        ^ ((pos[1] as u64 & 0xffff) << 32)
+        ^ ((pos[2] as u64 & 0xffff) << 48)
+        ^ 0xd1b5_4a32_d192_ed03;
+    (next_offset(&mut seed) % 6) as usize
+}
+
+/// What one gold-fiber use does (`ItemGoldFiber.useOn` calling
+/// `BlockGoldenLeaves.convert`): the converted state's copied properties and
+/// the fiber the use spends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GoldFiberUse<'a> {
+    /// The `distance` the converted golden leaves takes from its source.
+    pub distance: &'a str,
+    /// The `persistent` the converted golden leaves takes from its source.
+    pub persistent: bool,
+    /// How many fibers the use spends (`stack.shrink(1)`).
+    pub consumed: u32,
+}
+
+/// The decision `ItemGoldFiber.useOn` makes on the clicked block: the same
+/// leaf rule the golden leaves' random tick uses, with the source's
+/// `distance`/`persistent` copied (the golden leaves' own `stage` stays at its
+/// default 0) and one fiber spent. `None` when the block is no convertible
+/// leaf, where upstream passes and spends nothing.
+#[must_use]
+pub fn gold_fiber_use<'a>(
+    block_id: &str,
+    in_leaves_tag: Option<bool>,
+    distance: Option<&'a str>,
+    persistent: Option<&'a str>,
+) -> Option<GoldFiberUse<'a>> {
+    if !golden_leaves_converts(block_id, in_leaves_tag) {
+        return None;
+    }
+    Some(GoldFiberUse {
+        distance: golden_leaves_distance(distance),
+        persistent: golden_leaves_persistent(persistent),
+        consumed: 1,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -2525,6 +3083,249 @@ pub fn cache_store(stored: i32, amount: i32) -> Option<i32> {
     (actual > 0).then_some(stored + actual as i32)
 }
 
+// ---------------------------------------------------------------------------
+// The aura cache's shift-recharge (`ItemAuraCache.inventoryTick`)
+// ---------------------------------------------------------------------------
+
+/// What one repair costs the cache (`Helper.rechargeAuraItem(stack, container, 300)`:
+/// the drain amount both recharge providers pass).
+pub const CACHE_RECHARGE_COST: i32 = 300;
+
+/// A rechargeable stack the cache's scan meets: its inventory slot, its stored
+/// damage and whether its capability needs the selected slot
+/// (`ModRegistry.registerCapabilities`: armour is
+/// `Helper.makeRechargeProvider(false)`, tools `makeRechargeProvider(true)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RechargeTarget {
+    /// The slot number `player_inventory_slots` uses.
+    pub slot: u32,
+    /// The stack's stored damage (`ItemStack.getDamageValue`).
+    pub damage: u32,
+    /// Whether the capability answers only in the selected slot.
+    pub needs_selected: bool,
+}
+
+/// What one repair moves: the cache's stored aura and the target's damage after.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CacheRepair {
+    /// The cache's `aura_amount` after paying [`CACHE_RECHARGE_COST`].
+    pub stored_after: i32,
+    /// The target's damage, one less.
+    pub damage_after: u32,
+}
+
+/// The recharge capability for one item id (`ModRegistry.registerCapabilities`:
+/// the mod's armour answers [`Some(false)`], its tools [`Some(true)`], every
+/// other item [`None`]). Only carried items can exist in a game built with this
+/// package; this slice carries `infused_iron_pickaxe` (the armour and the other
+/// tools are not carried yet, and a later carry adds its row here).
+#[must_use]
+pub fn recharge_rule(item_id: &str) -> Option<bool> {
+    match item_id {
+        "naturesaura:infused_iron_pickaxe" => Some(true),
+        _ => None,
+    }
+}
+
+/// One target's answer (`Helper.makeRechargeProvider` then
+/// `Helper.rechargeAuraItem`): the provider answers for a target that needs no
+/// selection or whose slot is the selected one, and the repair needs stored
+/// damage and the whole [`CACHE_RECHARGE_COST`] in the cache
+/// (`drainAura(300, true) >= 300`).
+#[must_use]
+pub fn cache_repair(
+    stored: i32,
+    target: RechargeTarget,
+    selected_slot: Option<usize>,
+) -> Option<CacheRepair> {
+    if stored < CACHE_RECHARGE_COST || target.damage == 0 {
+        return None;
+    }
+    if target.needs_selected && selected_slot != Some(target.slot as usize) {
+        return None;
+    }
+    Some(CacheRepair {
+        stored_after: stored - CACHE_RECHARGE_COST,
+        damage_after: target.damage - 1,
+    })
+}
+
+/// The first target in slot order that answers: upstream's loop breaks after
+/// one successful recharge, so at most one item is repaired per cache tick.
+#[must_use]
+pub fn cache_repair_pick(
+    stored: i32,
+    targets: &[RechargeTarget],
+    selected_slot: Option<usize>,
+) -> Option<(RechargeTarget, CacheRepair)> {
+    targets.iter().find_map(|target| {
+        cache_repair(stored, *target, selected_slot).map(|repair| (*target, repair))
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Block behaviour: the gold powder wire (`BlockGoldPowder`)
+// ---------------------------------------------------------------------------
+
+/// The wire block this port carries (`ModBlocks.GOLD_POWDER`).
+pub const GOLD_POWDER: &str = "naturesaura:gold_powder";
+
+/// The four horizontal connection properties, in the order the declaration
+/// and the harness name them (`BlockGoldPowder.NORTH`, `EAST`, `SOUTH`,
+/// `WEST`, each a `RedstoneSide`).
+pub const GOLD_POWDER_SIDES: [&str; 4] = ["north", "east", "south", "west"];
+
+/// No connection (`RedstoneSide.NONE`).
+pub const GOLD_POWDER_NONE: &str = "none";
+/// A flat connection along the ground (`RedstoneSide.SIDE`).
+pub const GOLD_POWDER_SIDE: &str = "side";
+/// A connection that turns up into a wire standing above a solid neighbour
+/// (`RedstoneSide.UP`).
+pub const GOLD_POWDER_UP: &str = "up";
+
+/// Whether `block` is this wire: `BlockGoldPowder.canConnectTo` is
+/// `blockState.getBlock() == this`, so the wire connects to itself only -
+/// never to a lever, a lamp or vanilla redstone.
+#[must_use]
+pub fn gold_powder_connects(block: &str) -> bool {
+    block == GOLD_POWDER
+}
+
+/// The facts `BlockGoldPowder.getSide` reads around one direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GoldPowderNeighbour<'a> {
+    /// The block at `pos.relative(face)`.
+    pub block: &'a str,
+    /// The block above that neighbour.
+    pub above: &'a str,
+    /// The block below that neighbour.
+    pub below: &'a str,
+    /// Whether the neighbour's collision shape is the full cube
+    /// (`BlockState.isCollisionShapeFullBlock`).
+    pub full_collision: bool,
+    /// Whether the neighbour's top face is sturdy
+    /// (`BlockState.isFaceSturdy(…, Direction.UP)`).
+    pub top_sturdy: bool,
+}
+
+/// `BlockGoldPowder.getSide`: the connection value one direction takes.
+///
+/// `above_full` is whether the cell above the wire is a full collision cube.
+/// The rule is vanilla redstone wire's with one difference: a neighbour is
+/// connectable only when it is this wire. A wire standing above a sturdy
+/// neighbour is reached with `up` (or `side` over a non-full one); otherwise a
+/// side is drawn only while the neighbour - or the block under it - is
+/// connectable.
+#[must_use]
+pub fn gold_powder_side(above_full: bool, neighbour: &GoldPowderNeighbour<'_>) -> &'static str {
+    if !above_full {
+        let supports = neighbour.top_sturdy || neighbour.block == "minecraft:hopper";
+        if supports && gold_powder_connects(neighbour.above) {
+            return if neighbour.full_collision {
+                GOLD_POWDER_UP
+            } else {
+                GOLD_POWDER_SIDE
+            };
+        }
+    }
+    if !gold_powder_connects(neighbour.block)
+        && (neighbour.full_collision || !gold_powder_connects(neighbour.below))
+    {
+        GOLD_POWDER_NONE
+    } else {
+        GOLD_POWDER_SIDE
+    }
+}
+
+/// Whether collision `boxes` are exactly the full cube
+/// (`BlockState.isCollisionShapeFullBlock` under an empty context). The
+/// collision shape is answered in the block's own coordinates, so the cube is
+/// the unit box, not the world cell.
+#[must_use]
+pub fn collision_is_full_cube(boxes: &[[f64; 6]]) -> bool {
+    boxes.len() == 1 && boxes[0] == [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
+}
+
+/// `BlockGoldPowder.canSurvive`: the block below has a sturdy top face, or is
+/// a hopper (whose top face is not sturdy but holds redstone).
+#[must_use]
+pub fn gold_powder_survives(floor: &str, floor_top_sturdy: bool) -> bool {
+    floor_top_sturdy || floor == "minecraft:hopper"
+}
+
+/// A Java RGB colour as the opaque ARGB the SDK's tint sources take: a block
+/// colour carries no transparency.
+#[must_use]
+pub const fn opaque_rgb(rgb: u32) -> u32 {
+    0xFF00_0000 | (rgb & 0x00FF_FFFF)
+}
+
+// ---------------------------------------------------------------------------
+// The aura bottle's fill (`ItemAuraBottle.create`)
+// ---------------------------------------------------------------------------
+
+/// The vacuum bottle (`ModItems.VACUUM_BOTTLE`): what a bottle becomes in a
+/// heavily drained area. A plain item with no behaviour of its own.
+pub const VACUUM_BOTTLE_ITEM: &str = "naturesaura:vacuum_bottle";
+
+/// The bottle two the rebottling (`ModItems.BOTTLE_TWO_THE_REBOTTLING`): the
+/// item whose right-click-in-air fills a bottle from the area.
+pub const REBOTTLING_BOTTLE_ITEM: &str = "naturesaura:bottle_two_the_rebottling";
+
+/// The radius `ItemAuraBottle.create` reads the area aura at
+/// (`IAuraChunk.getAuraInArea(level, pos, 30)`).
+pub const AURA_BOTTLE_RADIUS: i32 = 30;
+
+/// How much aura one filled bottle drains from the fullest spot in that radius
+/// (`IAuraChunk.getAuraChunk(level, spot).drainAura(spot, 20000)`).
+pub const AURA_BOTTLE_DRAIN: i32 = 20_000;
+
+/// What one attempt at filling a bottle gives (`ItemAuraBottle.create`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BottleFill {
+    /// The area is at most -100,000: a vacuum bottle.
+    Vacuum,
+    /// The area is at least 100,000: a typed aura bottle, draining
+    /// [`AURA_BOTTLE_DRAIN`] from the fullest spot.
+    Aura,
+    /// Between the two thresholds: nothing.
+    Empty,
+}
+
+/// `ItemAuraBottle.create`'s area decision: `aura <= -100000` gives a vacuum
+/// bottle, `aura >= 100000` a typed aura bottle, and nothing in between.
+#[must_use]
+pub fn aura_bottle_fill(area: i32) -> BottleFill {
+    if area <= -100_000 {
+        BottleFill::Vacuum
+    } else if area >= 100_000 {
+        BottleFill::Aura
+    } else {
+        BottleFill::Empty
+    }
+}
+
+/// `IAuraType.forLevel`: the registered type present in the level with the
+/// highest priority. `TYPE_OTHER` is `Integer.MIN_VALUE`, so it answers only
+/// when no dimension type matches. The pin's dimension ids are matched.
+#[must_use]
+pub fn aura_type_for_dimension(dimension: &str) -> &'static str {
+    match dimension {
+        "minecraft:overworld" => "naturesaura:overworld",
+        "minecraft:the_nether" => "naturesaura:nether",
+        "minecraft:the_end" => "naturesaura:end",
+        _ => "naturesaura:other",
+    }
+}
+
+/// `BlockGoldPowder.getBlockColor`'s colour as the ARGB a tint layer takes:
+/// the Java returns `0xf4cb42` for every state and tint index (its lambda
+/// ignores its arguments).
+#[must_use]
+pub const fn gold_powder_tint() -> u32 {
+    opaque_rgb(0xF4CB42)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2613,13 +3414,30 @@ mod tests {
 
     #[test]
     fn only_the_catalyst_free_altar_recipes_are_known() {
-        assert_eq!(altar_recipe("minecraft:iron_ingot"), Some(0));
-        assert_eq!(altar_recipe("minecraft:stone"), Some(1));
-        assert_eq!(altar_recipe("minecraft:gold_ingot"), Some(2));
         assert_eq!(
-            altar_recipe("minecraft:charcoal"),
+            altar_recipe(AltarInput::item("minecraft:iron_ingot"), [None; 4]),
+            Some(0)
+        );
+        assert_eq!(
+            altar_recipe(AltarInput::item("minecraft:stone"), [None; 4]),
+            Some(1)
+        );
+        assert_eq!(
+            altar_recipe(AltarInput::item("minecraft:gold_ingot"), [None; 4]),
+            Some(2)
+        );
+        assert_eq!(
+            altar_recipe(AltarInput::item("minecraft:charcoal"), [None; 4]),
             None,
             "charcoal needs a catalyst"
+        );
+        assert_eq!(
+            altar_recipe(
+                AltarInput::item("minecraft:charcoal"),
+                [Some(CONVERSION_CATALYST), None, None, None]
+            )
+            .map(|index| ALTAR_RECIPES[index].output),
+            Some("minecraft:coal")
         );
     }
 
@@ -2633,8 +3451,9 @@ mod tests {
     #[test]
     fn the_altar_turns_an_ingot_into_infused_iron_after_eighty_ticks() {
         let mut altar = Altar::new();
+        let input = Some(AltarInput::item("minecraft:iron_ingot"));
         assert_eq!(
-            altar.step(Some("minecraft:iron_ingot")),
+            altar.step(input, [None; 4]),
             None,
             "the first tick only starts"
         );
@@ -2648,13 +3467,16 @@ mod tests {
             let room = altar.pull_room();
             altar.take_pulled(room);
             pulled += room;
-            if let Some(recipe) = altar.step(Some("minecraft:iron_ingot")) {
-                break recipe;
+            if let Some(index) = altar.step(input, [None; 4]) {
+                break index;
             }
             assert!(ticks < 200, "the recipe never finished");
         };
         assert_eq!(ticks, 80);
-        assert_eq!(output.output, "naturesaura:infused_iron");
+        assert_eq!(
+            recipe_at(output).map(|recipe| recipe.output),
+            Some("naturesaura:infused_iron")
+        );
         assert_eq!(pulled, 300 * 80, "a full pull every tick");
         assert_eq!(
             altar.aura,
@@ -2668,9 +3490,10 @@ mod tests {
     #[test]
     fn a_dry_altar_does_not_progress() {
         let mut altar = Altar::new();
-        altar.step(Some("minecraft:iron_ingot"));
+        let input = Some(AltarInput::item("minecraft:iron_ingot"));
+        altar.step(input, [None; 4]);
         for _ in 0..200 {
-            assert_eq!(altar.step(Some("minecraft:iron_ingot")), None);
+            assert_eq!(altar.step(input, [None; 4]), None);
         }
         assert_eq!(altar.timer, 0, "no tick ran without aura");
         assert_eq!(altar.aura, 0);
@@ -2679,31 +3502,375 @@ mod tests {
     #[test]
     fn an_altar_holds_at_most_188_less_than_a_tick_of_aura() {
         let mut altar = Altar::new();
+        let stone = Some(AltarInput::item("minecraft:stone"));
         altar.aura = 187;
-        altar.step(Some("minecraft:stone"));
+        altar.step(stone, [None; 4]);
         assert_eq!(altar.timer, 0);
         altar.aura = 188;
-        altar.step(Some("minecraft:stone"));
+        altar.step(stone, [None; 4]);
         assert_eq!(altar.timer, 1);
         assert_eq!(altar.aura, 0);
     }
 
     #[test]
+    fn a_container_in_the_altar_slot_takes_a_thousand_a_tick() {
+        // Upstream `BlockEntityNatureAltar.tick`: drainAura(1000, true) →
+        // storeAura(theoretical, false) → drainAura(stored, false).
+        assert_eq!(fill_container(2_500, 0, AURA_CACHE_MAX), (1_500, 1_000));
+        assert_eq!(
+            fill_container(500, 0, AURA_CACHE_MAX),
+            (0, 500),
+            "the altar gives only what it has"
+        );
+        assert_eq!(
+            fill_container(ALTAR_MAX_AURA, 0, AURA_CACHE_MAX),
+            (ALTAR_MAX_AURA - 1_000, 1_000),
+            "a full altar is still capped at 1000 a tick"
+        );
+    }
+
+    #[test]
+    fn a_catalyst_recipe_needs_its_catalyst() {
+        let none = [None; 4];
+        assert_eq!(
+            altar_recipe(AltarInput::item("minecraft:bone"), none),
+            None,
+            "bone needs the crushing catalyst"
+        );
+        let crushing = [Some(CRUSHING_CATALYST), None, None, None];
+        let bone = altar_recipe(AltarInput::item("minecraft:bone"), crushing)
+            .expect("the crushing catalyst answers the bone recipe");
+        assert_eq!(ALTAR_RECIPES[bone].output, "minecraft:bone_meal");
+        assert_eq!(
+            altar_recipe(
+                AltarInput::item("minecraft:bone"),
+                [Some(CONVERSION_CATALYST), None, None, None]
+            ),
+            None,
+            "the conversion catalyst is not the bone recipe's"
+        );
+    }
+
+    #[test]
+    fn a_catalyst_on_any_of_the_four_pillars_answers() {
+        let pillars: [[Option<&str>; 4]; 4] = core::array::from_fn(|placed| {
+            core::array::from_fn(|cell| (cell == placed).then_some(CRUSHING_CATALYST))
+        });
+        for (index, catalysts) in pillars.into_iter().enumerate() {
+            assert!(
+                altar_recipe(AltarInput::item("minecraft:bone"), catalysts).is_some(),
+                "the catalyst on pillar {index} did not answer"
+            );
+        }
+    }
+
+    #[test]
+    fn the_first_matching_recipe_wins() {
+        // Two recipes share `minecraft:soul_soil`: the conversion one makes a
+        // ghast tear, the crushing one soul sand. The jar's file order decides
+        // the tie when both catalysts stand, as upstream's recipe map order does.
+        let both = [
+            Some(CRUSHING_CATALYST),
+            Some(CONVERSION_CATALYST),
+            None,
+            None,
+        ];
+        let first = altar_recipe(AltarInput::item("minecraft:soul_soil"), both)
+            .expect("soul soil has two recipes");
+        assert_eq!(ALTAR_RECIPES[first].output, "minecraft:ghast_tear");
+        let crushing = altar_recipe(
+            AltarInput::item("minecraft:soul_soil"),
+            [Some(CRUSHING_CATALYST), None, None, None],
+        )
+        .expect("the crushing catalyst answers soul soil");
+        assert_eq!(ALTAR_RECIPES[crushing].output, "minecraft:soul_sand");
+    }
+
+    #[test]
+    fn a_running_recipe_keeps_going_without_its_catalyst() {
+        // Upstream checks only `currentRecipe.input` each tick; the catalyst is
+        // read when the recipe starts.
+        let mut altar = Altar::new();
+        altar.aura = 10_000;
+        altar.step(
+            Some(AltarInput::item("minecraft:bone")),
+            [Some(CRUSHING_CATALYST), None, None, None],
+        );
+        let started = altar.recipe.expect("the bone recipe started");
+        let mut finished = None;
+        for _ in 0..200 {
+            if let Some(index) = altar.step(Some(AltarInput::item("minecraft:bone")), [None; 4]) {
+                finished = Some(index);
+                break;
+            }
+        }
+        assert_eq!(finished, Some(started));
+        assert_eq!(ALTAR_RECIPES[started].output, "minecraft:bone_meal");
+    }
+
+    #[test]
+    fn a_catalyst_recipe_spends_exactly_its_aura() {
+        let mut altar = Altar::new();
+        altar.aura = 100_000;
+        let crushing = [Some(CRUSHING_CATALYST), None, None, None];
+        altar.step(Some(AltarInput::item("minecraft:bone")), crushing);
+        let bone = altar.recipe.expect("the bone recipe started");
+        for _ in 0..ALTAR_RECIPES[bone].time {
+            altar.step(Some(AltarInput::item("minecraft:bone")), crushing);
+        }
+        assert_eq!(altar.aura, 100_000 - ALTAR_RECIPES[bone].aura);
+        assert_eq!(altar.aura, 97_000, "bone costs 3,000 aura over 40 ticks");
+        assert_eq!(altar.recipe, None);
+    }
+
+    #[test]
+    fn the_breath_recipe_needs_the_end_bottle() {
+        let cat = [Some(CONVERSION_CATALYST), None, None, None];
+        let end = AltarInput {
+            item: "naturesaura:aura_bottle",
+            aura_type: Some("naturesaura:end"),
+        };
+        let breath = altar_recipe(end, cat).expect("the end bottle answers");
+        assert_eq!(ALTAR_RECIPES[breath].output, "minecraft:dragon_breath");
+        let overworld = AltarInput {
+            item: "naturesaura:aura_bottle",
+            aura_type: Some("naturesaura:overworld"),
+        };
+        assert_eq!(
+            altar_recipe(overworld, cat),
+            None,
+            "only the end bottle is the breath recipe's input"
+        );
+        assert_eq!(
+            altar_recipe(AltarInput::item("naturesaura:aura_bottle"), cat),
+            None
+        );
+    }
+
+    #[test]
+    fn only_the_aura_bottle_carries_its_type_into_the_matcher() {
+        let cat = [Some(CONVERSION_CATALYST), None, None, None];
+        let end = altar_input(AURA_BOTTLE_ITEM, Some("naturesaura:end"));
+        assert_eq!(end.aura_type, Some("naturesaura:end"));
+        let breath = altar_recipe(end, cat).expect("the end bottle answers");
+        assert_eq!(ALTAR_RECIPES[breath].output, "minecraft:dragon_breath");
+        // A stray aura-type component on another item opens nothing.
+        assert_eq!(
+            altar_input("minecraft:bone", Some("naturesaura:end")),
+            AltarInput::item("minecraft:bone")
+        );
+        // The bottle without the end type is not the breath row's input.
+        assert_eq!(
+            altar_recipe(
+                altar_input(AURA_BOTTLE_ITEM, Some("naturesaura:overworld")),
+                cat
+            ),
+            None
+        );
+        assert_eq!(altar_recipe(altar_input(AURA_BOTTLE_ITEM, None), cat), None);
+    }
+
+    #[test]
+    fn the_breath_recipe_spends_exactly_twenty_thousand_over_eighty_ticks() {
+        let cat = [Some(CONVERSION_CATALYST), None, None, None];
+        let end = AltarInput {
+            item: "naturesaura:aura_bottle",
+            aura_type: Some("naturesaura:end"),
+        };
+        let breath = altar_recipe(end, cat).expect("the end bottle answers");
+        let recipe = &ALTAR_RECIPES[breath];
+        assert_eq!((recipe.aura, recipe.time), (20_000, 80));
+        assert_eq!(aura_per_tick(recipe), 250);
+        let mut altar = Altar::new();
+        altar.aura = 20_000;
+        // One start tick, then 80 spending ticks: the run completes exactly on
+        // the eightieth spend with the container at zero.
+        for _ in 0..=80 {
+            altar.step(Some(end), cat);
+        }
+        assert_eq!(altar.aura, 0, "one breath run spends exactly 20,000");
+        assert_eq!(altar.recipe, None);
+    }
+
+    #[test]
+    fn the_altar_table_completes_with_the_two_block_recipes() {
+        // The jar's last two rows produce block items and need no catalyst.
+        let expected = [
+            (
+                "minecraft:iron_block",
+                "naturesaura:infused_iron_block",
+                135_000,
+                700,
+            ),
+            (
+                "minecraft:gold_block",
+                "naturesaura:tainted_gold_block",
+                27_000,
+                2_625,
+            ),
+        ];
+        for (input, output, aura, time) in expected {
+            let index = altar_recipe(AltarInput::item(input), [None; 4])
+                .unwrap_or_else(|| panic!("{input} has no altar recipe"));
+            let recipe = &ALTAR_RECIPES[index];
+            assert_eq!(recipe.output, output, "{input}'s output");
+            assert_eq!(recipe.aura, aura, "{input}'s aura");
+            assert_eq!(recipe.time, time, "{input}'s time");
+            assert_eq!(recipe.catalyst, None, "{input} needs no catalyst");
+        }
+        assert_eq!(ALTAR_RECIPES.len(), 36, "the jar's 36 altar recipes");
+    }
+
+    #[test]
+    fn a_block_recipe_costs_its_aura_rounded_up_per_tick() {
+        let iron = altar_recipe(AltarInput::item("minecraft:iron_block"), [None; 4])
+            .expect("the iron block recipe");
+        assert_eq!(
+            aura_per_tick(&ALTAR_RECIPES[iron]),
+            193,
+            "ceil(135000 / 700)"
+        );
+        let gold = altar_recipe(AltarInput::item("minecraft:gold_block"), [None; 4])
+            .expect("the gold block recipe");
+        assert_eq!(
+            aura_per_tick(&ALTAR_RECIPES[gold]),
+            11,
+            "ceil(27000 / 2625)"
+        );
+    }
+
+    #[test]
+    fn a_block_recipe_spends_its_rounded_total_over_its_time() {
+        let mut altar = Altar::new();
+        altar.aura = ALTAR_MAX_AURA;
+        let input = Some(AltarInput::item("minecraft:iron_block"));
+        altar.step(input, [None; 4]);
+        let mut calls = 0;
+        loop {
+            calls += 1;
+            if altar.step(input, [None; 4]).is_some() {
+                break;
+            }
+            assert!(calls < 1_000, "the iron block recipe never finished");
+        }
+        assert_eq!(calls, 700, "one spending tick per recipe tick");
+        assert_eq!(
+            altar.aura,
+            ALTAR_MAX_AURA - 135_100,
+            "700 x ceil(135000/700)"
+        );
+        assert_eq!(altar.recipe, None);
+        assert_eq!(altar.timer, 0);
+    }
+
+    #[test]
+    fn the_gold_powder_recipe_costs_exactly_hundred_a_tick() {
+        // The jar's gold_powder row: gold_leaf + crushing catalyst -> four
+        // gold powder, 2,000 aura over 20 ticks. Its input was the last altar
+        // input the port did not carry, so the row existed but could never run
+        // in game (the 0.2.33 coverage table's "carried, unreachable" line).
+        let cat = [Some(CRUSHING_CATALYST), None, None, None];
+        let index = altar_recipe(AltarInput::item("naturesaura:gold_leaf"), cat)
+            .expect("the gold leaf has its crushing recipe");
+        let recipe = &ALTAR_RECIPES[index];
+        assert_eq!(recipe.output, "naturesaura:gold_powder");
+        assert_eq!(recipe.count, 4);
+        assert_eq!(recipe.aura, 2_000);
+        assert_eq!(recipe.time, 20);
+        assert_eq!(aura_per_tick(recipe), 100, "ceil(2000 / 20)");
+
+        let mut altar = Altar::new();
+        altar.aura = 2_100;
+        let input = Some(AltarInput::item("naturesaura:gold_leaf"));
+        assert_eq!(altar.step(input, cat), None, "the first tick only starts");
+        let mut calls = 0;
+        loop {
+            calls += 1;
+            if altar.step(input, cat).is_some() {
+                break;
+            }
+            assert!(calls < 100, "the gold powder recipe never finished");
+        }
+        assert_eq!(calls, 20, "one spending tick per recipe tick");
+        assert_eq!(altar.aura, 100, "20 x 100 spent");
+        assert_eq!(altar.recipe, None);
+        assert_eq!(altar.timer, 0);
+    }
+
+    #[test]
+    fn every_named_catalyst_is_one_of_the_two_carried_blocks() {
+        let mut catalysts = 0;
+        for recipe in &ALTAR_RECIPES {
+            let Some(catalyst) = recipe.catalyst else {
+                continue;
+            };
+            catalysts += 1;
+            assert!(
+                catalyst == CRUSHING_CATALYST || catalyst == CONVERSION_CATALYST,
+                "{catalyst} is not a carried catalyst block"
+            );
+        }
+        assert_eq!(catalysts, 31, "the jar's 31 catalyst altar recipes");
+    }
+
+    #[test]
+    fn the_catalyst_cells_sit_on_the_lower_gold_pillars() {
+        assert_eq!(
+            ALTAR_CATALYST_OFFSETS,
+            [[-2, 1, -2], [-2, 1, 2], [2, 1, -2], [2, 1, 2]]
+        );
+        let gold: Vec<[i32; 3]> = altar_parts()
+            .into_iter()
+            .filter(|(_, part)| *part == AltarPart::Gold)
+            .map(|(pos, _)| pos)
+            .collect();
+        for cell in ALTAR_CATALYST_OFFSETS {
+            let below = [cell[0], cell[1] - 1, cell[2]];
+            assert!(
+                gold.contains(&below),
+                "no gold pillar at {below:?} under the catalyst cell {cell:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_full_container_takes_nothing_and_the_altar_keeps_its_aura() {
+        assert_eq!(
+            fill_container(2_000, AURA_CACHE_MAX, AURA_CACHE_MAX),
+            (2_000, AURA_CACHE_MAX)
+        );
+        assert_eq!(
+            fill_container(2_000, AURA_CACHE_MAX - 300, AURA_CACHE_MAX),
+            (1_700, AURA_CACHE_MAX),
+            "only what fits below the maximum moves"
+        );
+    }
+
+    #[test]
+    fn an_empty_altar_container_fills_nothing() {
+        assert_eq!(fill_container(0, 0, AURA_CACHE_MAX), (0, 0));
+        // The altar's saved aura is clamped on read; the rule itself never
+        // hands out aura the container does not have.
+        assert_eq!(fill_container(-500, 0, AURA_CACHE_MAX), (0, 0));
+    }
+
+    #[test]
     fn a_saved_recipe_index_past_the_table_is_dropped_not_indexed() {
-        // `support.rs` restores the saved `recipe` index into `Altar.recipe`;
-        // an index the three-recipe table does not have used to panic the tick.
+        // `lib.rs` restores the saved `recipe` index into `Altar.recipe`;
+        // an index the table does not have used to panic the tick.
         assert!(recipe_at(0).is_some());
         assert!(recipe_at(ALTAR_RECIPES.len() - 1).is_some());
         assert!(recipe_at(ALTAR_RECIPES.len()).is_none());
         assert!(recipe_at(usize::MAX).is_none());
         let mut altar = Altar::new();
+        let input = Some(AltarInput::item("minecraft:iron_ingot"));
         altar.aura = ALTAR_MAX_AURA;
         altar.recipe = Some(ALTAR_RECIPES.len() + 7);
-        assert_eq!(altar.step(Some("minecraft:iron_ingot")), None);
+        assert_eq!(altar.step(input, [None; 4]), None);
         assert_eq!(altar.recipe, None, "the broken run is reset");
         assert_eq!(altar.timer, 0);
         // The next tick starts the item's own recipe again.
-        assert_eq!(altar.step(Some("minecraft:iron_ingot")), None);
+        assert_eq!(altar.step(input, [None; 4]), None);
         assert_eq!(altar.recipe, Some(0));
     }
 
@@ -2711,15 +3878,19 @@ mod tests {
     fn a_swapped_input_restarts_the_ritual() {
         let mut altar = Altar::new();
         altar.aura = 10_000;
-        altar.step(Some("minecraft:iron_ingot"));
+        let iron = Some(AltarInput::item("minecraft:iron_ingot"));
+        altar.step(iron, [None; 4]);
         for _ in 0..10 {
-            altar.step(Some("minecraft:iron_ingot"));
+            altar.step(iron, [None; 4]);
         }
         assert_eq!(altar.timer, 10);
-        assert_eq!(altar.step(Some("minecraft:stone")), None);
+        assert_eq!(
+            altar.step(Some(AltarInput::item("minecraft:stone")), [None; 4]),
+            None
+        );
         assert_eq!(altar.recipe, None);
         assert_eq!(altar.timer, 0);
-        altar.step(Some("minecraft:stone"));
+        altar.step(Some(AltarInput::item("minecraft:stone")), [None; 4]);
         assert_eq!(altar.recipe, Some(1));
     }
 
@@ -4345,6 +5516,134 @@ mod tests {
     }
 
     #[test]
+    fn cache_repairs_armor_in_any_slot_and_tools_only_when_selected() {
+        // `ModRegistry.registerCapabilities`: armour is
+        // `Helper.makeRechargeProvider(false)`, tools `makeRechargeProvider(true)`;
+        // `Helper.rechargeAuraItem` needs damage and the whole 300 in the cache.
+        assert_eq!(CACHE_RECHARGE_COST, 300);
+        assert_eq!(
+            recharge_rule("naturesaura:infused_iron_pickaxe"),
+            Some(true)
+        );
+        assert_eq!(recharge_rule("naturesaura:aura_cache"), None);
+        assert_eq!(recharge_rule("minecraft:iron_pickaxe"), None);
+        let armor = RechargeTarget {
+            slot: 36,
+            damage: 5,
+            needs_selected: false,
+        };
+        assert_eq!(
+            cache_repair(600, armor, None),
+            Some(CacheRepair {
+                stored_after: 300,
+                damage_after: 4
+            })
+        );
+        let tool = RechargeTarget {
+            slot: 5,
+            damage: 5,
+            needs_selected: true,
+        };
+        // The provider answers false for an unselected tool.
+        assert_eq!(cache_repair(600, tool, None), None);
+        assert_eq!(cache_repair(600, tool, Some(0)), None);
+        assert_eq!(
+            cache_repair(600, tool, Some(5)),
+            Some(CacheRepair {
+                stored_after: 300,
+                damage_after: 4
+            })
+        );
+    }
+
+    #[test]
+    fn cache_repairs_nothing_without_damage_or_the_whole_cost() {
+        let undamaged = RechargeTarget {
+            slot: 0,
+            damage: 0,
+            needs_selected: false,
+        };
+        assert_eq!(cache_repair(600, undamaged, None), None);
+        // `drainAura(300, true) >= 300`: exactly 300 passes, 299 does not.
+        let damaged = RechargeTarget {
+            slot: 0,
+            damage: 3,
+            needs_selected: false,
+        };
+        assert_eq!(cache_repair(299, damaged, None), None);
+        assert_eq!(
+            cache_repair(300, damaged, None),
+            Some(CacheRepair {
+                stored_after: 0,
+                damage_after: 2
+            })
+        );
+        // An empty cache answers nothing (the tick returns on stored <= 0).
+        assert_eq!(cache_repair(0, damaged, None), None);
+        assert_eq!(cache_repair(-5, damaged, None), None);
+    }
+
+    #[test]
+    fn cache_repairs_one_target_per_tick_in_slot_order() {
+        // The scan breaks after the first successful recharge, so the second
+        // damaged target keeps its damage until the next tick.
+        let targets = [
+            RechargeTarget {
+                slot: 2,
+                damage: 0,
+                needs_selected: false,
+            },
+            RechargeTarget {
+                slot: 5,
+                damage: 4,
+                needs_selected: true,
+            },
+            RechargeTarget {
+                slot: 36,
+                damage: 7,
+                needs_selected: false,
+            },
+        ];
+        // Slot 5 is a tool and slot 36 armour: unselected, the armour answers.
+        assert_eq!(
+            cache_repair_pick(600, &targets, Some(0)),
+            Some((
+                targets[2],
+                CacheRepair {
+                    stored_after: 300,
+                    damage_after: 6
+                }
+            ))
+        );
+        // Selecting slot 5 makes the tool answer before the armour.
+        assert_eq!(
+            cache_repair_pick(600, &targets, Some(5)),
+            Some((
+                targets[1],
+                CacheRepair {
+                    stored_after: 300,
+                    damage_after: 3
+                }
+            ))
+        );
+        // No selection surface: only the armour answers.
+        assert_eq!(
+            cache_repair_pick(600, &targets, None),
+            Some((
+                targets[2],
+                CacheRepair {
+                    stored_after: 300,
+                    damage_after: 6
+                }
+            ))
+        );
+        // Nothing damaged: nothing is picked.
+        assert_eq!(cache_repair_pick(600, &targets[..1], Some(0)), None);
+        // An empty cache never picks, even with a damaged target.
+        assert_eq!(cache_repair_pick(0, &targets[2..], Some(0)), None);
+    }
+
+    #[test]
     fn powder_active_only_inside_the_inflated_range_and_candidate_window() {
         // `InternalHooks.isEffectPowderActive`: the eye position must lie in the
         // block's radius-64 candidate box, and the checked point (block centre)
@@ -4881,6 +6180,47 @@ mod tests {
     }
 
     #[test]
+    fn ancient_leaves_empty_container_decays() {
+        // `BlockAncientLeaves.randomTick`'s container branch: the block
+        // becomes decayed leaves exactly when its container holds no aura
+        // (`<= 0` upstream); a full container and every other block stay.
+        assert!(ancient_leaves_empty_decays(
+            "naturesaura:ancient_leaves",
+            Some(0)
+        ));
+        assert!(ancient_leaves_empty_decays(
+            "naturesaura:ancient_leaves",
+            Some(-250)
+        ));
+        assert!(!ancient_leaves_empty_decays(
+            "naturesaura:ancient_leaves",
+            Some(1)
+        ));
+        assert!(!ancient_leaves_empty_decays(
+            "naturesaura:ancient_leaves",
+            Some(2000)
+        ));
+        assert!(!ancient_leaves_empty_decays(
+            "naturesaura:decayed_leaves",
+            Some(0)
+        ));
+        assert!(!ancient_leaves_empty_decays(
+            "minecraft:oak_leaves",
+            Some(0)
+        ));
+    }
+
+    #[test]
+    fn ancient_leaves_unknown_container_never_decays() {
+        // No block-entity read (None) is inert, never a conversion — the
+        // upstream `instanceof` guard's shape.
+        assert!(!ancient_leaves_empty_decays(
+            "naturesaura:ancient_leaves",
+            None
+        ));
+    }
+
+    #[test]
     fn decayed_leaves_decay_fires_only_on_own_block() {
         // `BlockDecayedLeaves.randomTick`: unconditional on the server — the
         // block's own id is the whole rule; every other block stays.
@@ -4889,6 +6229,91 @@ mod tests {
         assert!(!decayed_leaves_decay_decays("naturesaura:ancient_leaves"));
         assert!(!decayed_leaves_decay_decays("minecraft:stone"));
         assert!(!decayed_leaves_decay_decays("minecraft:air"));
+    }
+
+    #[test]
+    fn golden_leaves_advance_one_stage_to_the_top() {
+        // `BlockGoldenLeaves.randomTick`: a stage below the highest moves up
+        // by one; the highest stage stays (and is the one its loot needs).
+        assert_eq!(GOLDEN_LEAVES_HIGHEST_STAGE, 3);
+        assert_eq!(golden_leaves_next_stage(0), Some(1));
+        assert_eq!(golden_leaves_next_stage(1), Some(2));
+        assert_eq!(golden_leaves_next_stage(2), Some(3));
+        assert_eq!(golden_leaves_next_stage(3), None);
+    }
+
+    #[test]
+    fn golden_leaves_convert_only_other_leaves() {
+        // `BlockGoldenLeaves.convert`: a `LeavesBlock` that is neither the
+        // ancient nor the golden leaves. The pin has no `instanceof`, so the
+        // glue supplies the merged `minecraft:leaves` membership.
+        assert!(golden_leaves_converts("minecraft:oak_leaves", Some(true)));
+        assert!(golden_leaves_converts(
+            "naturesaura:decayed_leaves",
+            Some(true)
+        ));
+        assert!(!golden_leaves_converts(
+            "naturesaura:ancient_leaves",
+            Some(true)
+        ));
+        assert!(!golden_leaves_converts(
+            "naturesaura:golden_leaves",
+            Some(true)
+        ));
+        assert!(!golden_leaves_converts("minecraft:stone", Some(false)));
+        assert!(!golden_leaves_converts("minecraft:oak_leaves", None));
+        // The converted state copies the source's distance/persistent.
+        assert_eq!(golden_leaves_distance(Some("5")), "5");
+        assert_eq!(golden_leaves_distance(None), "1");
+        assert!(golden_leaves_persistent(Some("true")));
+        assert!(!golden_leaves_persistent(Some("false")));
+        assert!(!golden_leaves_persistent(None));
+        // The direction is a real Direction index, stable for one position.
+        let direction = golden_leaves_direction([200, 200, 0]);
+        assert!(direction < 6);
+        assert_eq!(direction, golden_leaves_direction([200, 200, 0]));
+        assert_eq!(UNIT_OFFSETS.len(), 6);
+    }
+
+    #[test]
+    fn a_gold_fiber_converts_one_leaf_and_spends_one_fiber() {
+        // `ItemGoldFiber.useOn` -> `BlockGoldenLeaves.convert`: the random
+        // tick's leaf rule, the source's distance/persistent copied (stage is
+        // the golden leaves' default 0), and exactly one fiber spent.
+        assert_eq!(
+            gold_fiber_use("minecraft:oak_leaves", Some(true), Some("5"), Some("true")),
+            Some(GoldFiberUse {
+                distance: "5",
+                persistent: true,
+                consumed: 1,
+            })
+        );
+        // A source without the vanilla leaves properties takes the defaults.
+        assert_eq!(
+            gold_fiber_use("examplemod:custom_leaves", Some(true), None, None),
+            Some(GoldFiberUse {
+                distance: "1",
+                persistent: false,
+                consumed: 1,
+            })
+        );
+        // Not a leaf, an excluded leaf, or tags unavailable: nothing happens.
+        assert_eq!(
+            gold_fiber_use("minecraft:stone", Some(false), None, None),
+            None
+        );
+        assert_eq!(
+            gold_fiber_use("naturesaura:ancient_leaves", Some(true), Some("1"), None),
+            None
+        );
+        assert_eq!(
+            gold_fiber_use("naturesaura:golden_leaves", Some(true), Some("1"), None),
+            None
+        );
+        assert_eq!(
+            gold_fiber_use("minecraft:oak_leaves", None, Some("5"), Some("true")),
+            None
+        );
     }
 
     #[test]
@@ -4903,5 +6328,159 @@ mod tests {
         let mut two = full.clone();
         two.push(full[0]);
         assert!(!nether_grass_collision_is_full(&two, cell));
+    }
+
+    #[test]
+    fn a_gold_powder_connects_only_to_itself() {
+        // `BlockGoldPowder.canConnectTo`: `blockState.getBlock() == this`, so
+        // a lever, a lamp or vanilla redstone wire beside the wire is not
+        // connectable - only another gold powder is.
+        assert_eq!(GOLD_POWDER, "naturesaura:gold_powder");
+        assert!(gold_powder_connects("naturesaura:gold_powder"));
+        assert!(!gold_powder_connects("minecraft:redstone_wire"));
+        assert!(!gold_powder_connects("minecraft:lever"));
+        assert!(!gold_powder_connects("minecraft:stone"));
+        assert!(!gold_powder_connects("minecraft:air"));
+        assert_eq!(GOLD_POWDER_SIDES, ["north", "east", "south", "west"]);
+    }
+
+    #[test]
+    fn a_gold_powder_side_follows_the_redstone_wire_rule() {
+        // The plain wire neighbour: connectable itself, not a full cube.
+        let powder = GoldPowderNeighbour {
+            block: GOLD_POWDER,
+            above: "minecraft:air",
+            below: "minecraft:air",
+            full_collision: false,
+            top_sturdy: false,
+        };
+        assert_eq!(gold_powder_side(false, &powder), GOLD_POWDER_SIDE);
+
+        // A solid block beside the wire: nothing connectable above or below
+        // it, so the side is not drawn.
+        let stone = GoldPowderNeighbour {
+            block: "minecraft:stone",
+            above: "minecraft:air",
+            below: "minecraft:air",
+            full_collision: true,
+            top_sturdy: true,
+        };
+        assert_eq!(gold_powder_side(false, &stone), GOLD_POWDER_NONE);
+
+        // The same neighbour over a wire: a full cube stays disconnected...
+        let over_powder_full = GoldPowderNeighbour {
+            below: GOLD_POWDER,
+            ..stone
+        };
+        assert_eq!(gold_powder_side(false, &over_powder_full), GOLD_POWDER_NONE);
+        // ...while one that is not a full cube reaches the wire below it.
+        let over_powder = GoldPowderNeighbour {
+            below: GOLD_POWDER,
+            full_collision: false,
+            ..stone
+        };
+        assert_eq!(gold_powder_side(false, &over_powder), GOLD_POWDER_SIDE);
+
+        // A wire above a sturdy full neighbour: the side turns up into it.
+        let up = GoldPowderNeighbour {
+            above: GOLD_POWDER,
+            ..stone
+        };
+        assert_eq!(gold_powder_side(false, &up), GOLD_POWDER_UP);
+        // Over a neighbour that is not a full cube (a slab, a hopper) the
+        // same wire above is reached by a flat side.
+        let slab = GoldPowderNeighbour {
+            full_collision: false,
+            ..up
+        };
+        assert_eq!(gold_powder_side(false, &slab), GOLD_POWDER_SIDE);
+
+        // The cell above the wire being a full cube skips the up rule, so the
+        // same neighbour draws nothing.
+        assert_eq!(gold_powder_side(true, &up), GOLD_POWDER_NONE);
+
+        // The hopper exception: its top face holds a wire although it is not
+        // sturdy, and its own collision is not a cube, so the side is flat.
+        let hopper = GoldPowderNeighbour {
+            block: "minecraft:hopper",
+            above: GOLD_POWDER,
+            below: "minecraft:air",
+            full_collision: false,
+            top_sturdy: false,
+        };
+        assert_eq!(gold_powder_side(false, &hopper), GOLD_POWDER_SIDE);
+    }
+
+    #[test]
+    fn a_full_collision_cube_is_the_unit_box() {
+        // `isCollisionShapeFullBlock`: the collision query answers the block's
+        // own coordinates, so the full cube is the unit box.
+        assert!(collision_is_full_cube(&[[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]));
+        assert!(!collision_is_full_cube(&[]));
+        assert!(!collision_is_full_cube(&[[0.0, 0.0, 0.0, 1.0, 0.5, 1.0]]));
+        assert!(!collision_is_full_cube(&[
+            [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        ]));
+    }
+
+    #[test]
+    fn a_gold_powder_survives_on_a_sturdy_top_or_a_hopper() {
+        // `BlockGoldPowder.canSurvive`: the block below has a sturdy up face,
+        // or is a hopper (whose top face is not sturdy but holds the wire).
+        assert!(gold_powder_survives("minecraft:dirt", true));
+        assert!(gold_powder_survives("minecraft:hopper", false));
+        assert!(!gold_powder_survives("minecraft:air", false));
+        assert!(!gold_powder_survives("minecraft:glass", false));
+    }
+
+    #[test]
+    fn a_gold_powder_wire_is_tinted_the_artefact_gold() {
+        // `BlockGoldPowder.getBlockColor` is
+        // `(state, level, pos, tintIndex) -> 0xf4cb42`: the lambda ignores
+        // every argument, so one colour covers every state, and the SDK's
+        // tint colours are ARGB, so the tint is opaque.
+        let tint = gold_powder_tint();
+        assert_eq!(tint & 0x00FF_FFFF, 0xF4CB42, "the artefact's RGB");
+        assert_eq!(tint >> 24, 0xFF, "the tint is opaque (ARGB)");
+        assert_eq!(tint, opaque_rgb(0xF4CB42));
+    }
+
+    #[test]
+    fn a_bottle_fills_from_a_rich_area_and_vacuums_a_debt() {
+        // `ItemAuraBottle.create`: `aura <= -100000` is a vacuum bottle,
+        // `aura >= 100000` a typed bottle, nothing in between - both bounds
+        // included, on the area (base 1,000,000 plus spots).
+        assert_eq!(aura_bottle_fill(1_000_000), BottleFill::Aura);
+        assert_eq!(aura_bottle_fill(100_000), BottleFill::Aura);
+        assert_eq!(aura_bottle_fill(99_999), BottleFill::Empty);
+        assert_eq!(aura_bottle_fill(0), BottleFill::Empty);
+        assert_eq!(aura_bottle_fill(-99_999), BottleFill::Empty);
+        assert_eq!(aura_bottle_fill(-100_000), BottleFill::Vacuum);
+        assert_eq!(aura_bottle_fill(i32::MIN), BottleFill::Vacuum);
+        assert_eq!(AURA_BOTTLE_RADIUS, 30);
+        assert_eq!(AURA_BOTTLE_DRAIN, 20_000);
+    }
+
+    #[test]
+    fn the_bottle_type_is_the_dimensions_aura_type() {
+        // `IAuraType.forLevel`: the present type with the highest priority;
+        // TYPE_OTHER (Integer.MIN_VALUE) only when no dimension type matches.
+        assert_eq!(
+            aura_type_for_dimension("minecraft:overworld"),
+            "naturesaura:overworld"
+        );
+        assert_eq!(
+            aura_type_for_dimension("minecraft:the_nether"),
+            "naturesaura:nether"
+        );
+        assert_eq!(
+            aura_type_for_dimension("minecraft:the_end"),
+            "naturesaura:end"
+        );
+        assert_eq!(
+            aura_type_for_dimension("example:dimension"),
+            "naturesaura:other"
+        );
     }
 }

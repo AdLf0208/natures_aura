@@ -57,8 +57,9 @@
 //! block's own random tick decays a covered cell (the block above it
 //! face-sturdy down) to netherrack, and bone meal on an open-topped nether
 //! grass is always valid and spreads grass blocks into the air above
-//! neighbouring nether grass, and a decayed leaves block vanishes to air
-//! on a random tick; every 200 ticks the
+//! neighbouring nether grass, a decayed leaves block vanishes to air
+//! on a random tick, and an ancient leaves whose container stands empty
+//! becomes decayed leaves on its random tick; every 200 ticks the
 //! balance effect moves a fiftieth of any spot of at least 100,000 aura into the deepest indebted
 //! spot in its radius, in every dimension, conserving the area's aura; and
 //! the spread effect moves 72% of any spot of at least 500,000 whose
@@ -73,6 +74,7 @@
 pub mod runtime;
 
 use std::array;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -80,43 +82,53 @@ use mod_api::{
     self, ActiveEffect, ApplyEffectTickEvent, AttachmentCodec, AttachmentError, AttachmentType,
     AttackEntityEvent, BlockClick, BlockEntityEvent, BlockEntityPart, BlockEntityTickEvent,
     BlockEntityTicksEvent, BlockFace, BlockGrowFeatureEvent, BlockKey, BlockPart, BlockPos,
-    BlockUpdateFlags, Command, CommandArgumentValue, CommandSource, Component, ComponentTypesEvent,
-    Compound, EffectKey, EntityPart, EntityPartState, ExplosionInteraction, ExplosionSettings,
-    Flow, GeneralEntityCategory, GeneralEntityTickEvent, GeneralSavePolicy, Heightmap, Hooks, Host,
-    HostSide, HostTransaction, Identifier, InteractionResult, IsBonemealSuccessEvent,
-    IsValidBonemealTargetEvent, ItemKey, ItemPart, ItemPlace, ItemResource, ItemStack,
-    LevelDimension, LevelHost, LevelRandomHost, LevelRef, LevelSide, LevelWriteHost,
-    ModBlockEntityView, ModContainer, PerformBonemealEvent, RandomSource, RandomTickEvent,
-    RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ServerHost,
-    ServerTickEvent, ServerTickPhase, ShouldApplyEffectTickThisTickEvent, SpawnReason, SupportType,
-    Tag, Text, UseItemOnEvent, UseOnEvent, UseWithoutItemEvent,
+    BlockShapeKind, BlockState, BlockUpdateFlags, Command, CommandArgumentValue, CommandSource,
+    Component, ComponentTypesEvent, Compound, Direction, DispenseItemEvent, Dispensed, EffectKey,
+    EntityPart, EntityPartState, ExplosionInteraction, ExplosionSettings, Flow,
+    GeneralEntityCategory, GeneralEntityTickEvent, GeneralSavePolicy, Heightmap, Hooks, Host,
+    HostSide, HostTransaction, Identifier, InteractionResult, InventoryTickEvent,
+    IsBonemealSuccessEvent, IsValidBonemealTargetEvent, ItemKey, ItemPart, ItemPlace, ItemResource,
+    ItemStack, LevelDimension, LevelHost, LevelRandomHost, LevelRef, LevelSide, LevelTicksHost,
+    LevelWriteHost, ModBlockEntityView, ModContainer, NeighborChangedEvent, PerformBonemealEvent,
+    RandomSource, RandomTickEvent, RegisterBlockTintSourcesEvent, RegisterCommandsEvent, Registrar,
+    RegistrationContext, RunModCommandEvent, ServerHost, ServerTickEvent, ServerTickPhase,
+    ShouldApplyEffectTickThisTickEvent, SoundSource, SpawnReason, StateForPlacementEvent,
+    SupportType, Tag, Text, TintLayer, UpdateShapeEvent, UseItemEvent, UseItemOnEvent, UseOnEvent,
+    UseWithoutItemEvent, VanillaTint,
 };
 use runtime::{
-    ALTAR_CHECK_TICKS, ALTAR_MAX_AURA, ALTAR_RADIUS, ALTAR_RECIPES, ANCIENT_LEAVES_AURA,
-    ANGER_RADIUS, ANIMAL_DRAIN_RADIUS, ANIMAL_MAX_ANIMALS, ANIMAL_RADIUS, Altar, AltarPart,
-    BLOOM_GENERATED_AURA, BREATHLESS_DURATION, BREATHLESS_RADIUS, CACHE_RECHARGE_RADIUS, ChunkAura,
-    DEFAULT_AURA, DIRT_TAG, EXPLOSION_RADIUS, FLOWER_GENERATOR_TICKS, FlowerConsumed,
-    GENERATE_RADIUS, GRASS_DIE_RADIUS, LEAVES_TAG, LEVEL_ADMINS, LOGS_TAG, MOSS_GENERATOR_AURA,
+    ALTAR_CATALYST_OFFSETS, ALTAR_CHECK_TICKS, ALTAR_MAX_AURA, ALTAR_RADIUS, ALTAR_RECIPES,
+    ANCIENT_LEAVES_AURA, ANGER_RADIUS, ANIMAL_DRAIN_RADIUS, ANIMAL_MAX_ANIMALS, ANIMAL_RADIUS,
+    AURA_BOTTLE_DRAIN, AURA_BOTTLE_ITEM, AURA_BOTTLE_RADIUS, AURA_CACHE_MAX, Altar, AltarPart,
+    BLOOM_GENERATED_AURA, BREATHLESS_DURATION, BREATHLESS_RADIUS, BottleFill,
+    CACHE_RECHARGE_RADIUS, ChunkAura, DEFAULT_AURA, DIRT_TAG, EXPLOSION_RADIUS,
+    FLOWER_GENERATOR_TICKS, FlowerConsumed, GENERATE_RADIUS, GOLD_POWDER, GRASS_DIE_RADIUS,
+    GoldPowderNeighbour, LEAVES_TAG, LEVEL_ADMINS, LOGS_TAG, MOSS_GENERATOR_AURA,
     MOSS_GENERATOR_TICKS, NETHER_DECAY_RADIUS, NETHER_GRASS_BONEMEAL_ATTEMPTS,
     NETHER_GRASS_DECAY_TARGET, NETHER_GRASS_GROW_COST, NETHER_GRASS_GROW_DRAIN_RADIUS,
     NETHER_GRASS_GROW_RADIUS, NETHER_RACKS_TAG, NYLIUM_TAG, OAK_GENERATOR_AURA,
     ORE_SPAWN_DRAIN_RADIUS, ORE_SPAWN_RADIUS, OakQueue, PLANT_BOOST_COST, PLANT_BOOST_DRAIN_RADIUS,
-    PLANT_BOOST_RADIUS, POWDER_EFFECTS, PowderEntry, PowderStore, REPLENISH_RADIUS,
-    SMALL_FLOWERS_TAG, SPREAD_AREA_RADIUS, SPREAD_MAX_INSTALLMENTS, SPREAD_TARGET_RADIUS,
-    altar_complete, altar_parts, altar_recipe, anger, anger_target_player, animal, animal_due,
+    PLANT_BOOST_RADIUS, POWDER_EFFECTS, PowderEntry, PowderStore, REBOTTLING_BOTTLE_ITEM,
+    REPLENISH_RADIUS, RechargeTarget, SMALL_FLOWERS_TAG, SPREAD_AREA_RADIUS,
+    SPREAD_MAX_INSTALLMENTS, SPREAD_TARGET_RADIUS, UNIT_OFFSETS, VACUUM_BOTTLE_ITEM,
+    altar_complete, altar_input, altar_parts, altar_recipe, ancient_leaves_empty_decays, anger,
+    anger_target_player, animal, animal_due, aura_bottle_fill, aura_type_for_dimension,
     balance_amount, balance_due, balance_radius, balance_search_radius, breathless, breathless_due,
-    breathless_should_tick, cache_pick, cache_recharge, cache_store, can_generate,
-    decayed_leaves_decay_decays, explosion, explosion_due, explosion_target, flower_diminished,
-    flower_targets, grass_die, grass_die_replacement, grass_die_targets, hatch_ready,
-    is_neutral_mob, is_sapling_block, may_inspect, moss_targets, nether_decay,
-    nether_decay_replacement, nether_decay_targets, nether_grass_bonemeal_valid,
-    nether_grass_collision_is_full, nether_grass_decay_decays, nether_grass_grow,
-    nether_grass_grow_converts, nether_grass_grow_due, nether_grass_grow_targets,
-    nether_grass_is_air, nether_grass_spread_places, nether_grass_walk_continues,
-    oak_generator_search, oak_replacement, ore_branch, ore_drain, ore_pick, ore_roll, ore_spawn,
-    ore_spawn_due, ore_targets, plant_boost, plant_boost_exempt, plant_boost_targets, pos_as_long,
-    pos_of_long, recipe_at, replenish_pick, spread_choice, spread_fizzles, spread_gate,
-    spread_installment, spread_offsets, spread_origin_for, transfer_is_complete,
+    breathless_should_tick, cache_pick, cache_recharge, cache_repair_pick, cache_store,
+    can_generate, collision_is_full_cube, decayed_leaves_decay_decays, explosion, explosion_due,
+    explosion_target, fill_container, flower_diminished, flower_targets, gold_powder_side,
+    gold_powder_survives, gold_powder_tint, golden_leaves_converts, golden_leaves_direction,
+    golden_leaves_distance, golden_leaves_next_stage, golden_leaves_persistent, grass_die,
+    grass_die_replacement, grass_die_targets, hatch_ready, is_neutral_mob, is_sapling_block,
+    may_inspect, moss_targets, nether_decay, nether_decay_replacement, nether_decay_targets,
+    nether_grass_bonemeal_valid, nether_grass_collision_is_full, nether_grass_decay_decays,
+    nether_grass_grow, nether_grass_grow_converts, nether_grass_grow_due,
+    nether_grass_grow_targets, nether_grass_is_air, nether_grass_spread_places,
+    nether_grass_walk_continues, oak_generator_search, oak_replacement, ore_branch, ore_drain,
+    ore_pick, ore_roll, ore_spawn, ore_spawn_due, ore_targets, plant_boost, plant_boost_exempt,
+    plant_boost_targets, pos_as_long, pos_of_long, recharge_rule, recipe_at, replenish_pick,
+    spread_choice, spread_fizzles, spread_gate, spread_installment, spread_offsets,
+    spread_origin_for, transfer_is_complete,
 };
 
 /// The aura bloom (`BlockAuraBloom("aura_bloom", …)`).
@@ -140,6 +152,12 @@ const ANCIENT_LEAVES: &str = "naturesaura:ancient_leaves";
 const NETHER_GRASS: &str = "naturesaura:nether_grass";
 /// The decayed leaves (`BlockDecayedLeaves`): its random tick turns it to air.
 const DECAYED_LEAVES: &str = "naturesaura:decayed_leaves";
+/// The golden leaves (`BlockGoldenLeaves extends LeavesBlock`): its random
+/// tick steps its `stage` up and, past stage 1, converts a neighbouring leaf.
+const GOLDEN_LEAVES: &str = "naturesaura:golden_leaves";
+/// The gold fiber (`ItemGoldFiber`): its use on a leaf converts it to golden
+/// leaves and spends one fiber (the Part below).
+const GOLD_FIBER: &str = "naturesaura:gold_fiber";
 /// The generator limit remover (`BlockGeneratorLimitRemover`, the Creational
 /// Catalyst): only its presence directly below a generator is gameplay.
 const LIMIT_REMOVER: &str = "naturesaura:generator_limit_remover";
@@ -155,6 +173,11 @@ const AURA_CACHE: &str = "naturesaura:aura_cache";
 const AURA_DATA: &str = "naturesaura:aura_data";
 /// The component value's one key (`Data.CODEC`'s `aura_amount` field).
 const AURA_AMOUNT_KEY: &str = "aura_amount";
+/// The bottle's component (`ItemAuraBottle.Data.TYPE`, registered as
+/// `naturesaura:aura_bottle_data`): a record `{aura_type: string}`.
+const AURA_BOTTLE_DATA: &str = "naturesaura:aura_bottle_data";
+/// The component value's one key (`Data.CODEC`'s `auraType` field).
+const AURA_TYPE_KEY: &str = "aura_type";
 
 /// The aura a container stack holds, as the `naturesaura:aura_data` component:
 /// upstream's `Data(int auraAmount)` record, encoded as its codec's compound.
@@ -179,6 +202,37 @@ impl Component for AuraData {
     fn encode(&self, value: i32) -> Tag {
         let mut data = Compound::new();
         data.insert(AURA_AMOUNT_KEY.into(), Tag::Int(value));
+        Tag::Compound(data)
+    }
+}
+
+/// The aura type an aura bottle stack carries, as the
+/// `naturesaura:aura_bottle_data` component: upstream's `Data(String auraType)`
+/// record, encoded as its codec's compound. An absent or malformed component
+/// reads as none (upstream's `getType` answers `TYPE_OTHER` then, which no altar
+/// recipe names, so the `breath` row stays unreachable without the end type).
+struct AuraBottleData;
+
+impl Component for AuraBottleData {
+    type Value = String;
+
+    fn id(&self) -> &str {
+        AURA_BOTTLE_DATA
+    }
+
+    fn decode(&self, value: &Tag) -> Option<String> {
+        match value {
+            Tag::Compound(data) => match tag(data, AURA_TYPE_KEY) {
+                Some(Tag::String(aura_type)) => Some(aura_type.to_string_lossy()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn encode(&self, value: String) -> Tag {
+        let mut data = Compound::new();
+        data.insert(AURA_TYPE_KEY.into(), Tag::String(value.as_str().into()));
         Tag::Compound(data)
     }
 }
@@ -269,10 +323,10 @@ static ALTAR_KEY: OnceLock<BlockKey> = OnceLock::new();
 /// The ancient leaves' key, so the replenishing pass compares block identity
 /// while filtering the enumerated block entities.
 static ANCIENT_KEY: OnceLock<BlockKey> = OnceLock::new();
-/// The three recipes' output items, resolved once at load: the altar's tick needs an
+/// Every altar recipe's output item, resolved once at load: the altar's tick needs an
 /// `ItemKey` to put in its slot, while [`runtime`] names items by id only. The assert in
 /// `register` keeps this count equal to `ALTAR_RECIPES.len()`.
-const RECIPE_COUNT: usize = 3;
+const RECIPE_COUNT: usize = 36;
 static RECIPE_OUTPUTS: OnceLock<[ItemKey; RECIPE_COUNT]> = OnceLock::new();
 /// The breathless effect's key, requested once at registration: the tick
 /// hooks compare it per event instead of resolving the id each time.
@@ -280,6 +334,14 @@ static BREATHLESS_KEY: OnceLock<EffectKey> = OnceLock::new();
 /// The nether grass block's key, requested once at registration: the decay
 /// Part compares it per random tick instead of resolving the id each time.
 static NETHER_GRASS_KEY: OnceLock<BlockKey> = OnceLock::new();
+/// The aura bottle's key, resolved once at registration: a fill builds its
+/// result stack from it.
+static AURA_BOTTLE_KEY: OnceLock<ItemKey> = OnceLock::new();
+/// The vacuum bottle's key: the heavy-debt fill's result.
+static VACUUM_BOTTLE_KEY: OnceLock<ItemKey> = OnceLock::new();
+/// The empty glass bottle's key: the dispenser behaviour is registered on it,
+/// and it is the drop when no fill is made.
+static GLASS_BOTTLE_KEY: OnceLock<ItemKey> = OnceLock::new();
 /// The coin upstream draws from an unseeded `Random` in
 /// `shouldApplyEffectTickThisTick`; the port advances a splitmix64 counter
 /// instead (a recorded deviation: the period rule is exact, the coin
@@ -980,6 +1042,38 @@ fn bonemeal_queue() -> &'static Mutex<BonemealQueue> {
     BONEMEAL_QUEUE.get_or_init(|| Mutex::new(Vec::new()))
 }
 
+/// The ancient-leaves empty candidates the Part queued since the last
+/// server tick: (dimension id, block position). The container read needs
+/// the game host (the replenishing pass's `block_entity` read), so — the
+/// decay shape — the Part queues and `server_tick` drains.
+static ANCIENT_QUEUE: OnceLock<Mutex<DecayQueue>> = OnceLock::new();
+
+fn ancient_queue() -> &'static Mutex<DecayQueue> {
+    ANCIENT_QUEUE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// The gold powder wire cells whose connection state the Part queued since
+/// the last server tick: (dimension id, block position), one entry per cell.
+/// A block Part's host has no face-sturdy or collision-shape read, so - the
+/// nether grass decay's shape - the Part queues and `server_tick` resolves
+/// each cell with the exact `LevelRef` reads. A set, because a placement and
+/// every shape update of one cell between two ticks are one recompute.
+type GoldPowderQueue = BTreeSet<(String, [i32; 3])>;
+
+static GOLD_POWDER_QUEUE: OnceLock<Mutex<GoldPowderQueue>> = OnceLock::new();
+
+fn gold_powder_queue() -> &'static Mutex<GoldPowderQueue> {
+    GOLD_POWDER_QUEUE.get_or_init(|| Mutex::new(BTreeSet::new()))
+}
+
+/// Queue the wire at `pos` in `dimension` for the next server tick.
+fn queue_gold_powder(dimension: &LevelDimension, pos: [i32; 3]) {
+    gold_powder_queue()
+        .lock()
+        .expect("gold powder queue lock poisoned")
+        .insert((dimension.key().id().to_owned(), pos));
+}
+
 /// `BlockNetherGrass.randomTick`: the engine picks this block only because
 /// its declaration carries `random_ticks` (upstream's `.randomTicks()`; the
 /// netherrack template does not tick randomly). The Part queues the cell and
@@ -1070,6 +1164,435 @@ impl BlockPart for DecayedLeavesPart {
             Flow::Cancel
         } else {
             Flow::Continue
+        }
+    }
+}
+
+/// `BlockGoldenLeaves.randomTick`: upstream runs `super.randomTick` first,
+/// then steps `stage` up while below the highest and, from stage 2, converts
+/// one randomly chosen neighbour leaf. The Part runs before the template's
+/// own leaves tick and answers `Continue` so that tick still runs; a cell it
+/// then decays is gone, where upstream's write-back after `super` would
+/// resurrect it (deliberate: never reproduce an upstream defect). The
+/// direction comes from the port's position-seeded sequence, not
+/// `level.random` (the recorded deviation).
+struct GoldenLeavesPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for GoldenLeavesPart {
+    fn random_tick(&self, level: &mut dyn LevelWriteHost, event: &mut RandomTickEvent) -> Flow {
+        let BlockPos { x, y, z } = event.pos;
+        let Some(stage) = level
+            .state_property(event.state, "stage")
+            .and_then(|stage| stage.parse::<u8>().ok())
+        else {
+            return Flow::Continue;
+        };
+        if let Some(next) = golden_leaves_next_stage(stage)
+            && let Some(state) = level.state_with_property(event.state, "stage", &next.to_string())
+        {
+            let _ = level.set_block(
+                [x, y, z],
+                state,
+                BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS,
+            );
+        }
+        if stage > 1 {
+            let [dx, dy, dz] = UNIT_OFFSETS[golden_leaves_direction([x, y, z])];
+            let target = [x + dx, y + dy, z + dz];
+            if let Some(state) = level.block_state(target)
+                && let Some(block) = level.state_block(state).map(str::to_owned)
+                && golden_leaves_converts(&block, level.block_in_tag(state.block(), LEAVES_TAG))
+                && let Some(golden) = level.block_state_id(GOLDEN_LEAVES)
+            {
+                let distance = level.state_property(state, "distance").map(str::to_owned);
+                let persistent = level.state_property(state, "persistent").map(str::to_owned);
+                let converted = level
+                    .state_with_property(
+                        golden,
+                        "distance",
+                        golden_leaves_distance(distance.as_deref()),
+                    )
+                    .and_then(|state| {
+                        level.state_with_property(
+                            state,
+                            "persistent",
+                            if golden_leaves_persistent(persistent.as_deref()) {
+                                "true"
+                            } else {
+                                "false"
+                            },
+                        )
+                    });
+                if let Some(converted) = converted {
+                    let _ = level.set_block(
+                        target,
+                        converted,
+                        BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS,
+                    );
+                }
+            }
+        }
+        Flow::Continue
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The gold fiber's use-on (`ItemGoldFiber.useOn`)
+// ---------------------------------------------------------------------------
+
+/// The gold fiber's Part: right-clicking a convertible leaf with it turns the
+/// clicked block into golden leaves through the same rule as the random tick
+/// (`BlockGoldenLeaves.convert`: the leaf test, the source's
+/// `distance`/`persistent` copied, `stage` left at its default 0) and spends
+/// one fiber. Any other block is left alone and no fiber is spent, as
+/// upstream's `useOn` passes.
+struct GoldFiberPart;
+
+#[mod_api::horizon_part]
+impl ItemPart for GoldFiberPart {
+    fn use_on(&self, host: HostSide<'_>, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
+        let HostSide::Server(host) = host else {
+            return None;
+        };
+        let pos = event.pos;
+        let level = host.level(host.dimension())?;
+        let block_key = level.block(host, pos)?;
+        let in_leaves_tag = host.block_in_tag(block_key, LEAVES_TAG);
+        let distance = level.block_property(host, pos, "distance");
+        let persistent = level.block_property(host, pos, "persistent");
+        let decision = runtime::gold_fiber_use(
+            &block_key.id(host),
+            in_leaves_tag,
+            distance.as_deref(),
+            persistent.as_deref(),
+        )?;
+        // The golden leaves' state with the copied properties; `stage` keeps
+        // its default 0, as upstream's `defaultBlockState()` does.
+        let state = host.block_state_id(&format!(
+            "{}[distance={},persistent={}]",
+            GOLDEN_LEAVES, decision.distance, decision.persistent
+        ))?;
+        let hand = ItemPlace::PlayerHand {
+            player: event.player,
+            hand: event.hand,
+        };
+        let resource = ItemResource::of(event.stack);
+        let converted = host
+            .transaction(|host, tx| {
+                // A creative player's hand gives without losing any (the
+                // altar precedent); upstream's `shrink(1)` empties it even
+                // there - recorded deviation.
+                if hand.extract(host, tx, &resource, decision.consumed) != decision.consumed {
+                    return Err(());
+                }
+                level
+                    .set_block(
+                        host,
+                        pos,
+                        state,
+                        BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS,
+                    )
+                    .map_err(|_| ())?;
+                Ok::<(), ()>(())
+            })
+            .is_ok();
+        converted.then_some(InteractionResult::Success)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The aura bottle's fill (`ItemAuraBottle.create`)
+// ---------------------------------------------------------------------------
+
+/// `ItemAuraBottle.create`: the area aura at `pos` (radius 30) decides what a
+/// bottle fill gives - a typed aura bottle (draining [`AURA_BOTTLE_DRAIN`] from
+/// the fullest spot in that radius), a vacuum bottle, or nothing. `dimension`
+/// names the level for the bottle's aura type (`IAuraType.forLevel`).
+fn fill_bottle(host: &mut dyn ServerHost, dimension: &str, pos: [i32; 3]) -> Option<ItemStack> {
+    let fill = aura_bottle_fill(area_aura(host, pos, AURA_BOTTLE_RADIUS));
+    complete_fill(host, dimension, pos, fill)
+}
+
+/// The stack a decided fill gives (`ItemAuraBottle.create`'s two non-empty
+/// branches): the typed bottle's 20,000-aura drain from the fullest spot in
+/// radius 30 happens here, the vacuum bottle costs nothing.
+fn complete_fill(
+    host: &mut dyn ServerHost,
+    dimension: &str,
+    pos: [i32; 3],
+    fill: BottleFill,
+) -> Option<ItemStack> {
+    match fill {
+        BottleFill::Vacuum => Some(ItemStack::of(*VACUUM_BOTTLE_KEY.get()?)),
+        BottleFill::Aura => {
+            let spot = highest_spot(host, pos, AURA_BOTTLE_RADIUS).unwrap_or(pos);
+            drain_at(host, spot, AURA_BOTTLE_DRAIN);
+            let mut stack = ItemStack::of(*AURA_BOTTLE_KEY.get()?);
+            stack
+                .set(
+                    &AuraBottleData,
+                    aura_type_for_dimension(dimension).to_owned(),
+                )
+                .ok()?;
+            Some(stack)
+        }
+        BottleFill::Empty => None,
+    }
+}
+
+/// The empty bottle's dispenser behaviour (`ItemAuraBottle`'s constructor
+/// registers it on the empty bottle): with air in front of the dispenser, that
+/// position's area decides what is dispensed - a filled bottle replaces the
+/// empty one; otherwise (or in the empty window) the empty bottle drops with
+/// its usual pickup delay.
+struct BottleDispensePart;
+
+#[mod_api::horizon_part]
+impl ItemPart for BottleDispensePart {
+    fn dispense_item(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut DispenseItemEvent<'_>,
+    ) -> Option<Dispensed> {
+        let level = host.level(event.dimension)?;
+        let [dx, dy, dz] = event.facing.normal();
+        let front = [event.pos[0] + dx, event.pos[1] + dy, event.pos[2] + dz];
+        let front_is_air = level
+            .block(host, front)
+            .is_some_and(|key| key.id(host) == "minecraft:air");
+        let dropped = if front_is_air {
+            fill_bottle(host, event.dimension, front)
+        } else {
+            None
+        }
+        .unwrap_or(ItemStack::of(*GLASS_BOTTLE_KEY.get()?));
+        // `DefaultDispenseItemBehavior.spawnItem` at
+        // `DispenserBlock.getDispensePosition` (the block centre plus 0.7 of
+        // the facing), with its 6-tick pickup delay.
+        let at = [
+            f64::from(event.pos[0]) + 0.5 + f64::from(dx) * 0.7,
+            f64::from(event.pos[1]) + 0.5 + f64::from(dy) * 0.7,
+            f64::from(event.pos[2]) + 0.5 + f64::from(dz) * 0.7,
+        ];
+        let _ = level.spawn_item(host, at[0], at[1], at[2], dropped, 6);
+        // `stack.split(1)`: the dispenser keeps the rest.
+        let count = event.stack.count();
+        let remainder = (count > 1).then(|| {
+            let mut rest = event.stack.clone();
+            let _ = rest.set_count(count - 1);
+            rest
+        });
+        Some((remainder, 1000))
+    }
+}
+
+/// The bottle two the rebottling's right-click (`ItemAuraBottle$EventHandler
+/// .onRightClick`): fills a bottle from the area at the player and consumes one
+/// rebottling bottle. Upstream also refuses the click when its ray hits a
+/// block; the pin's `use_item` already runs only where `Item.use` would, so
+/// that extra test has no field to read here (recorded deviation).
+struct RebottlingPart;
+
+#[mod_api::horizon_part]
+impl ItemPart for RebottlingPart {
+    fn use_item(
+        &self,
+        host: HostSide<'_>,
+        event: &mut UseItemEvent<'_>,
+    ) -> Option<InteractionResult> {
+        let HostSide::Server(host) = host else {
+            return None;
+        };
+        let player = host.player(event.player)?;
+        let at = player.entity().position(host)?;
+        let pos = [
+            at[0].floor() as i32,
+            at[1].floor() as i32,
+            at[2].floor() as i32,
+        ];
+        let dimension = host.dimension();
+        let fill = aura_bottle_fill(area_aura(host, pos, AURA_BOTTLE_RADIUS));
+        if fill == BottleFill::Empty {
+            return None;
+        }
+        // Consume one bottle first (a creative hand gives without losing
+        // any, the gold-fiber precedent), then complete the fill.
+        let hand = ItemPlace::PlayerHand {
+            player: event.player,
+            hand: event.hand,
+        };
+        let held = ItemResource::of(event.stack);
+        let consumed = host
+            .transaction(|host, tx| Ok::<u32, ()>(hand.extract(host, tx, &held, 1)))
+            .is_ok_and(|moved| moved == 1);
+        if !consumed {
+            return None;
+        }
+        let filled = complete_fill(host, dimension, pos, fill)?;
+        if let Some(level) = host.level(dimension) {
+            level.play_sound(
+                host,
+                "minecraft:item.bottle.fill_dragonbreath",
+                at,
+                SoundSource::Players,
+                1.0,
+                1.0,
+            );
+        }
+        let resource = ItemResource::of(&filled);
+        // `insert` puts what does not fit into the player's inventory, and drops
+        // the rest at the root commit (upstream's `addItem` else `addFreshEntity`).
+        let _ = host
+            .transaction(|host, tx| Ok::<u32, ()>(hand.insert(host, tx, &resource, 1)))
+            .unwrap_or(0);
+        Some(InteractionResult::Success)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The gold powder wire: its connection states (`BlockGoldPowder`)
+// ---------------------------------------------------------------------------
+
+/// `BlockGoldPowder`'s placed form. The Part only queues: its host cannot read
+/// face sturdiness or collision shapes (`LevelHost` exposes neither, and a Part
+/// holds no `LevelRef`), so the four sides and the support check run in the
+/// server-tick drain with the exact reads - the nether grass decay's shape,
+/// one tick later than upstream's in-place update.
+struct GoldPowderPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for GoldPowderPart {
+    /// `BlockGoldPowder.getStateForPlacement`: the four sides around the new
+    /// cell. They are written by the next tick's drain.
+    fn state_for_placement(
+        &self,
+        _level: &dyn LevelHost,
+        event: &mut StateForPlacementEvent<'_>,
+    ) -> Option<Option<BlockState>> {
+        queue_gold_powder(
+            &event.dimension,
+            [
+                event.context.pos.x,
+                event.context.pos.y,
+                event.context.pos.z,
+            ],
+        );
+        None
+    }
+
+    /// `BlockGoldPowder.updateShape`: a neighbour's shape changed; the cell is
+    /// queued and the drain recomputes all four sides (cheaper than the
+    /// direction bookkeeping, the same final state).
+    fn update_shape(
+        &self,
+        _level: &mut dyn LevelTicksHost,
+        event: &mut UpdateShapeEvent,
+    ) -> Option<BlockState> {
+        queue_gold_powder(&event.dimension, [event.pos.x, event.pos.y, event.pos.z]);
+        None
+    }
+
+    /// `BlockGoldPowder.neighborChanged`: a neighbour changed (a `/setblock`
+    /// removal notifies without a shape update), so the support check and the
+    /// sides are queued here too.
+    fn neighbor_changed(&self, _level: &mut dyn LevelTicksHost, event: &mut NeighborChangedEvent) {
+        queue_gold_powder(&event.dimension, [event.pos.x, event.pos.y, event.pos.z]);
+    }
+}
+
+/// The wire's side properties with their directions, in the order the
+/// declaration and the harness name them (`BlockGoldPowder.NORTH`...`WEST`).
+const GOLD_POWDER_DIRECTIONS: [(Direction, &str); 4] = [
+    (Direction::North, "north"),
+    (Direction::East, "east"),
+    (Direction::South, "south"),
+    (Direction::West, "west"),
+];
+
+/// Whether `state` at `pos` is a full collision cube
+/// (`BlockState.isCollisionShapeFullBlock` under an empty context). The
+/// collision query answers the block's own coordinates.
+fn collision_is_full(host: &dyn Host, level: LevelRef, state: BlockState, pos: [i32; 3]) -> bool {
+    level
+        .block_shape(host, state, pos, BlockShapeKind::Collision)
+        .is_some_and(|boxes| collision_is_full_cube(&boxes))
+}
+
+/// `BlockGoldPowder.getSide` at `pos` for `direction`, read from the level:
+/// the cell above the wire, and the neighbour's id, collision fullness,
+/// top-face sturdiness and the blocks above and below it.
+fn gold_powder_side_at(
+    host: &dyn Host,
+    level: LevelRef,
+    pos: [i32; 3],
+    direction: Direction,
+) -> &'static str {
+    let [dx, dy, dz] = direction.normal();
+    let neighbour_pos = [pos[0] + dx, pos[1] + dy, pos[2] + dz];
+    let above_pos = [pos[0], pos[1] + 1, pos[2]];
+    let above_neighbour = [neighbour_pos[0], neighbour_pos[1] + 1, neighbour_pos[2]];
+    let below_neighbour = [neighbour_pos[0], neighbour_pos[1] - 1, neighbour_pos[2]];
+    let above_full = level
+        .block_state(host, above_pos)
+        .is_some_and(|state| collision_is_full(host, level, state, above_pos));
+    let neighbour_id = block_id(host, level, neighbour_pos).unwrap_or_default();
+    let above_id = block_id(host, level, above_neighbour).unwrap_or_default();
+    let below_id = block_id(host, level, below_neighbour).unwrap_or_default();
+    let neighbour = GoldPowderNeighbour {
+        block: &neighbour_id,
+        above: &above_id,
+        below: &below_id,
+        full_collision: level
+            .block_state(host, neighbour_pos)
+            .is_some_and(|state| collision_is_full(host, level, state, neighbour_pos)),
+        top_sturdy: level.block_face_sturdy(host, neighbour_pos, BlockFace::Up, SupportType::Full)
+            == Some(true),
+    };
+    gold_powder_side(above_full, &neighbour)
+}
+
+/// Recompute every queued wire cell: pop it when its support is gone
+/// (`BlockGoldPowder.neighborChanged` drops the wire), otherwise write each
+/// changed side (`BlockGoldPowder.updateShape`). Runs at the start of every
+/// server tick, so a wire settles one tick after the change that touched it.
+fn drain_gold_powder(host: &mut dyn ServerHost) {
+    let queued = std::mem::take(
+        &mut *gold_powder_queue()
+            .lock()
+            .expect("gold powder queue lock poisoned"),
+    );
+    if queued.is_empty() {
+        return;
+    }
+    for (dimension, pos) in queued {
+        let Some(level) = host.level(&dimension) else {
+            continue;
+        };
+        if block_id(host, level, pos).as_deref() != Some(GOLD_POWDER) {
+            continue;
+        }
+        let floor_pos = [pos[0], pos[1] - 1, pos[2]];
+        // An unloaded neighbour is not read as unsupported (upstream's
+        // `getBlockState` would load the chunk; the pin's read refuses it), so
+        // a wire on a chunk border is left as it is.
+        if !level.is_loaded(host, floor_pos) {
+            continue;
+        }
+        let floor = block_id(host, level, floor_pos).unwrap_or_default();
+        let sturdy = level.block_face_sturdy(host, floor_pos, BlockFace::Up, SupportType::Full)
+            == Some(true);
+        if !gold_powder_survives(&floor, sturdy) {
+            // Upstream drops the block's resources and removes it; the
+            // level's own destroy path runs the loot table.
+            let _ = level.destroy_block(host, pos, true, None, false);
+            continue;
+        }
+        for (direction, name) in GOLD_POWDER_DIRECTIONS {
+            let side = gold_powder_side_at(host, level, pos, direction);
+            if level.block_property(host, pos, name).as_deref() != Some(side) {
+                let _ = host.set_block_property(pos, name, side);
+            }
         }
     }
 }
@@ -1293,6 +1816,68 @@ struct AncientPart;
 #[mod_api::horizon_part]
 impl BlockPart for AncientPart {}
 
+/// `BlockAncientLeaves.randomTick`'s container branch starts here: queue
+/// the cell for the drain's container read and answer `Continue`, so the
+/// template's own leaves tick (upstream's `super.randomTick`) still runs
+/// after us — a cell it decays to air is skipped at the drain, exactly as
+/// upstream's super-first order leaves it. A distinct type from
+/// `AncientPart`: the pin refuses one part type attached both ways
+/// (hosted attempt 35: "attached twice" at load).
+struct AncientLeavesPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for AncientLeavesPart {
+    fn random_tick(&self, _level: &mut dyn LevelWriteHost, event: &mut RandomTickEvent) -> Flow {
+        let BlockPos { x, y, z } = event.pos;
+        ancient_queue()
+            .lock()
+            .expect("ancient leaves queue lock poisoned")
+            .push((event.dimension.key().id().to_owned(), [x, y, z]));
+        Flow::Continue
+    }
+}
+
+/// Drain the queued ancient-leaves candidates: resolve the level, require
+/// the cell to still hold the mod's ancient leaves, read its container
+/// through the saved compound (the replenishing pass's read), and convert
+/// to decayed leaves only on the runtime rule (empty container). Recorded
+/// deviation: the read and write land at the next server-tick start after
+/// the pick (at most one tick), not inside the tick itself.
+fn drain_ancient_leaves_empty(host: &mut dyn ServerHost) {
+    let queued = std::mem::take(
+        &mut *ancient_queue()
+            .lock()
+            .expect("ancient leaves queue lock poisoned"),
+    );
+    if queued.is_empty() {
+        return;
+    }
+    let Some(state) = host.block_state_id(DECAYED_LEAVES) else {
+        return;
+    };
+    for (dimension, pos) in queued {
+        let Some(level) = host.level(&dimension) else {
+            continue;
+        };
+        let Some(id) = block_id(host, level, pos) else {
+            continue;
+        };
+        let container = host
+            .block_entity(level, pos)
+            .and_then(|entity| entity.data(host))
+            .map(|nbt| read_int(&nbt, KEY_AURA));
+        if !ancient_leaves_empty_decays(&id, container) {
+            continue;
+        }
+        let _ = level.set_block(
+            host,
+            pos,
+            state,
+            BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS,
+        );
+    }
+}
+
 #[mod_api::horizon_part]
 impl BlockEntityPart for AncientPart {
     /// A fresh ancient leaves block holds a full container.
@@ -1362,8 +1947,9 @@ impl BlockPart for AltarClickPart {
     }
 }
 
-/// One server tick of the altar (`BlockEntityNatureAltar.tick`, minus the aura-container
-/// item branch, which needs items this slice does not carry).
+/// One server tick of the altar (`BlockEntityNatureAltar.tick`): pulls aura from
+/// the area into its container, fills an aura-container item in its slot, and
+/// runs the recipe when the slot holds an input instead.
 fn altar_tick(
     host: &mut dyn ServerHost,
     level: LevelRef,
@@ -1406,15 +1992,49 @@ fn altar_tick(
                 altar.take_pulled(drain_at(host, spot, to_store));
             }
         }
-        let slot = entity.items[ALTAR_SLOT as usize]
+        let slot_index = ALTAR_SLOT as usize;
+        // The aura-container item branch (`BlockEntityNatureAltar.tick`): a
+        // container stack in the slot is filled from the altar's own container
+        // (up to 1000 a tick), and the recipe branch is skipped that tick.
+        let mut container_in_slot = false;
+        if let Some(mut stack) = entity.items[slot_index].take() {
+            if stack.item().id(&*host) == AURA_CACHE {
+                container_in_slot = true;
+                let stored = stack.get(&AuraData).unwrap_or(0);
+                let (aura, stored_after) = fill_container(altar.aura, stored, AURA_CACHE_MAX);
+                if stored_after != stored && stack.set(&AuraData, stored_after).is_ok() {
+                    altar.aura = aura;
+                }
+            }
+            entity.items[slot_index] = Some(stack);
+        }
+        // What the slot holds as the matcher sees it: the id and, for an aura
+        // bottle, the aura type its component names (`ItemAuraBottle.Data`).
+        let slot = entity.items[slot_index]
             .as_ref()
-            .map(|stack| stack.item().id(host));
-        if let Some(recipe) = altar.step(slot.as_deref())
-            && let Some(index) = altar_recipe(recipe.input)
+            .map(|stack| altar_stack_input(host, stack));
+        // The step is called with an empty slot too: it drops a run whose input
+        // left the slot (`BlockEntityNatureAltar.tick` re-tests the stack).
+        let slot_input = slot
+            .as_ref()
+            .map(|(item, aura_type)| altar_input(item, aura_type.as_deref()));
+        // The four catalyst cells are read only when a recipe could start
+        // (`BlockEntityNatureAltar.tick` refreshes its array every 40 ticks;
+        // the port reads them fresh at each start, a 0-tick lag instead of up
+        // to 39).
+        let catalyst_ids = if altar.recipe.is_none() {
+            altar_catalyst_ids(host, level, pos)
+        } else {
+            [None, None, None, None]
+        };
+        let catalysts = catalyst_ids.each_ref().map(|id| id.as_deref());
+        if !container_in_slot
+            && let Some(index) = altar.step(slot_input, catalysts)
+            && let Some(recipe) = recipe_at(index)
             && let Some(stack) =
                 recipe_output(index).and_then(|key| ItemStack::new(key, recipe.count))
         {
-            entity.items[ALTAR_SLOT as usize] = Some(stack);
+            entity.items[slot_index] = Some(stack);
             crafted = true;
         }
     }
@@ -1437,6 +2057,33 @@ fn recipe_output(index: usize) -> Option<ItemKey> {
         .get()
         .and_then(|outputs| outputs.get(index))
         .copied()
+}
+
+/// The block items on the altar's four lower gold pillars
+/// (`BlockEntityNatureAltar.tick`'s `catalysts` array), at
+/// [`ALTAR_CATALYST_OFFSETS`].
+fn altar_catalyst_ids(host: &dyn Host, level: LevelRef, pos: [i32; 3]) -> [Option<String>; 4] {
+    ALTAR_CATALYST_OFFSETS.map(|offset| {
+        block_id(
+            host,
+            level,
+            [pos[0] + offset[0], pos[1] + offset[1], pos[2] + offset[2]],
+        )
+    })
+}
+
+/// What a stack is as the recipe matcher sees it: its item id and the aura type
+/// its `naturesaura:aura_bottle_data` component names (`ItemAuraBottle.Data`;
+/// [`altar_input`] decides which item that applies to).
+fn altar_stack_input(host: &dyn Host, stack: &ItemStack) -> (String, Option<String>) {
+    (stack.item().id(host), stack.get(&AuraBottleData))
+}
+
+/// Whether the altar admits `stack` as an input right now: the recipe matcher
+/// over the stack's id, its aura-bottle type and the four catalyst cells.
+fn altar_matches(host: &dyn Host, stack: &ItemStack, catalysts: [Option<&str>; 4]) -> bool {
+    let (item, aura_type) = altar_stack_input(host, stack);
+    altar_recipe(altar_input(&item, aura_type.as_deref()), catalysts).is_some()
 }
 
 /// The altar's slot at `pos`, if that block entity is one.
@@ -1469,12 +2116,21 @@ fn altar_click(
         player: click.player,
         hand: click.hand,
     };
+    // `canInsert`/`canExtract` both ask `getRecipeForInput`, which reads the
+    // four catalyst cells (upstream's array is at most 39 ticks stale; the
+    // port reads them fresh).
+    let catalyst_ids = altar_catalyst_ids(host, level, pos);
+    let catalysts = catalyst_ids.each_ref().map(|id| id.as_deref());
     if let Some(stack) = held
         && stack.count() > 0
-        && altar_recipe(&stack.item().id(host)).is_some()
+        && altar_matches(host, stack, catalysts)
         && altar_slot(host, level, pos).is_none()
     {
-        let one = ItemStack::of(stack.item());
+        // One item of the held stack with its component patch kept: an aura
+        // bottle's aura type is what the breath row reads, so dropping the
+        // components here would make a hand-inserted bottle the wrong input.
+        let mut one = stack.clone();
+        let _ = one.set_count(1);
         let resource = ItemResource::of(stack);
         let placed = host
             .transaction(|host, tx| {
@@ -1497,7 +2153,7 @@ fn altar_click(
         // 0.1.0's unconditional cancel did.
         return Some(InteractionResult::Success);
     };
-    if altar_recipe(&stack.item().id(host)).is_some() {
+    if altar_matches(host, &stack, catalysts) {
         return Some(InteractionResult::Success);
     }
     let resource = ItemResource::of(&stack);
@@ -2521,6 +3177,76 @@ impl ItemPart for PowderItemPart {
 }
 
 // ---------------------------------------------------------------------------
+// The aura cache's shift-recharge (`ItemAuraCache.inventoryTick`)
+// ---------------------------------------------------------------------------
+
+/// The aura cache's Part: `ItemAuraCache.inventoryTick` - while the carrying
+/// player sneaks, a cache holding aura repairs one carried rechargeable item
+/// (the mod's armour in any slot, its tools only in the selected slot) by one
+/// damage point for exactly 300 aura (the recharge providers' drain amount).
+struct AuraCachePart;
+
+#[mod_api::horizon_part]
+impl ItemPart for AuraCachePart {
+    fn inventory_tick(&self, host: &mut dyn ServerHost, event: &mut InventoryTickEvent<'_>) {
+        let Some(player) = host.players().acting_player() else {
+            return;
+        };
+        // `player.isShiftKeyDown()`: the server-side crouch pose.
+        if !player.entity().is_crouching(&*host).unwrap_or(false) {
+            return;
+        }
+        // The cache's own container (`stackIn.getCapability(AURA_CONTAINER…)`):
+        // an empty one returns before the scan.
+        let stored = event.stack.get(&AuraData).unwrap_or(0);
+        if stored <= 0 {
+            return;
+        }
+        let Some(slots) = player.inventory_slots(&*host) else {
+            return;
+        };
+        let targets: Vec<RechargeTarget> = slots
+            .iter()
+            .filter_map(|(slot, stack)| {
+                let needs_selected = recharge_rule(&stack.item().id(&*host))?;
+                Some(RechargeTarget {
+                    slot: *slot,
+                    damage: stack.damage(),
+                    needs_selected,
+                })
+            })
+            .collect();
+        let selected = player.selected_slot(&*host);
+        let Some((target, repair)) = cache_repair_pick(stored, &targets, selected) else {
+            return;
+        };
+        let Some((_, carried)) = slots.iter().find(|(slot, _)| *slot == target.slot) else {
+            return;
+        };
+        let mut repaired = carried.clone();
+        repaired.set_damage(repair.damage_after);
+        let cache = ItemPlace::PlayerSlot {
+            player: player.uuid(),
+            slot: event.slot,
+        };
+        // One transaction for both writes: the repair lands first, and a cache
+        // write that does not (a stale cache place, a refused component) aborts
+        // the repair too, so no aura is created or destroyed by a half-write.
+        let done = host.transaction(|host, tx| {
+            player
+                .set_inventory_slot(host, target.slot, Some(repaired))
+                .map_err(|_| ())?;
+            let mut wrote = false;
+            let edited = cache.edit(host, tx, |stack| {
+                wrote = stack.set(&AuraData, repair.stored_after).is_ok();
+            });
+            if edited && wrote { Ok(()) } else { Err(()) }
+        });
+        let _ = done;
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The one impl Hooks
 // ---------------------------------------------------------------------------
 
@@ -2544,6 +3270,8 @@ impl Hooks for Mod {
         let tick = self.tick.fetch_add(1, Ordering::Relaxed) + 1;
         drain_nether_grass_decay(host);
         drain_nether_grass_bonemeal(host);
+        drain_ancient_leaves_empty(host);
+        drain_gold_powder(host);
         if tick.is_multiple_of(EFFECT_TICKS) {
             effects_second(
                 host,
@@ -2724,6 +3452,12 @@ impl Hooks for Mod {
             .blocks(&[ANCIENT_LEAVES])
             .build();
         let _ = r.block_entity_part(&ancient_type, AncientPart);
+        // The block hooks (random_tick) subscribe through block_part, not the
+        // block-entity attachment (hosted attempt 34: the drain queue never
+        // filled and the emptied cell never converted; attempt 35: one part
+        // type attached both ways is refused at load).
+        let ancient_block = r.block_key(ANCIENT_LEAVES);
+        r.block_part(ancient_block, AncientLeavesPart);
 
         let altar_type = r.block_entity_type(ALTAR_TYPE).blocks(&[ALTAR]).build();
         let _ = r.block_entity_part(&altar_type, AltarEntityPart);
@@ -2745,6 +3479,12 @@ impl Hooks for Mod {
         r.block_part(grass, NetherGrassPart);
         let decayed = r.block_key(DECAYED_LEAVES);
         r.block_part(decayed, DecayedLeavesPart);
+        let golden = r.block_key(GOLDEN_LEAVES);
+        r.block_part(golden, GoldenLeavesPart);
+        // The gold powder wire's connection states (`BlockGoldPowder`): the
+        // Part queues, the server-tick drain computes.
+        let powder = r.block_key(GOLD_POWDER);
+        r.block_part(powder, GoldPowderPart);
 
         // The inhibitor carrier (`ModRegistry.java:293-296`): a plain 1x1
         // entity, tracking range 64, update interval 20, saving its rows.
@@ -2766,6 +3506,44 @@ impl Hooks for Mod {
         let powder_key = r.item_key(EFFECT_POWDER_ITEM);
         let _ = POWDER_ITEM_KEY.set(powder_key);
         r.item_part(powder_key, PowderItemPart);
+        // The aura cache's own inventory tick (`ItemAuraCache.inventoryTick`):
+        // while sneaking, it recharges one carried mod armour/tool.
+        let cache_key = r.item_key(AURA_CACHE);
+        r.item_part(cache_key, AuraCachePart);
+        // The gold fiber's use-on (`ItemGoldFiber.useOn`): converts the
+        // clicked leaf into golden leaves and spends one fiber.
+        let fiber_key = r.item_key(GOLD_FIBER);
+        r.item_part(fiber_key, GoldFiberPart);
+        // The aura bottle's fill (`ItemAuraBottle`): the empty bottle's
+        // dispenser behaviour and the rebottling bottle's right-click both
+        // read the area and give the typed or vacuum bottle.
+        let aura_bottle_key = r.item_key(AURA_BOTTLE_ITEM);
+        let _ = AURA_BOTTLE_KEY.set(aura_bottle_key);
+        let vacuum_key = r.item_key(VACUUM_BOTTLE_ITEM);
+        let _ = VACUUM_BOTTLE_KEY.set(vacuum_key);
+        let glass_key = r.item_key("minecraft:glass_bottle");
+        let _ = GLASS_BOTTLE_KEY.set(glass_key);
+        r.item_part(glass_key, BottleDispensePart);
+        let rebottling_key = r.item_key(REBOTTLING_BOTTLE_ITEM);
+        r.item_part(rebottling_key, RebottlingPart);
+    }
+
+    /// `BlockGoldPowder`'s `IColorProvidingBlock` (`getBlockColor`): the
+    /// carried redstone-dust models put `tintindex: 0` on their line faces
+    /// and none on the transparent overlay, so one gold layer colours exactly
+    /// the dust. The Java lambda answers `0xf4cb42` for every state, so the
+    /// layer is a constant.
+    fn register_block_tint_sources(
+        &self,
+        _context: &RegistrationContext,
+        event: &mut RegisterBlockTintSourcesEvent<'_>,
+    ) {
+        event.sources.register(
+            vec![TintLayer::Vanilla(
+                VanillaTint::Constant(gold_powder_tint()),
+            )],
+            vec![GOLD_POWDER.to_owned()],
+        );
     }
 
     /// `ItemAuraContainer.Data.TYPE`'s registration (`naturesaura:aura_data`):
@@ -2773,6 +3551,10 @@ impl Hooks for Mod {
     /// before content loads so stack writes carrying it validate.
     fn component_types(&self, _cx: &RegistrationContext, event: &mut ComponentTypesEvent<'_>) {
         event.types.push(AURA_DATA.to_owned());
+        // `ItemAuraBottle.Data.TYPE`'s registration (`naturesaura:aura_bottle_data`,
+        // ModRegistry.java): the aura type a bottle stack carries, so the
+        // `breath` row's component predicate can be given and read.
+        event.types.push(AURA_BOTTLE_DATA.to_owned());
         // `ItemEffectPowder.Data.TYPE`'s registration (`naturesaura:
         // effect_powder_data`, ModRegistry.java:364): the component a powder
         // stack's effect rides on.

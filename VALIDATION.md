@@ -436,3 +436,43 @@ ok=6, missing-exit=0, bad-exit=0; `check-skills.py --notes ports/naturesaura`
 → PASS.
 
 Skills: superpowers/using-superpowers,brainstorming,writing-plans,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## 11. Slice 6 (0.2.32, 2026-12-17/18): the altar's catalyst recipes
+
+Pin `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` / mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110. The whole
+pipeline ran GitHub-hosted (`Tier G primary`) via `ports/tools/gh-slice.sh` on
+`test/github-actions-naturesaura`; no local cargo/build/test/e2e leg ran.
+
+**Red first** (run `50152840103`): the new pure-rule tests were added to
+`src/runtime.rs` alone; the workflow's unit step ended `EXIT:101` with 41
+errors (missing `CRUSHING_CATALYST`/`CONVERSION_CATALYST`, `AltarInput`,
+`ALTAR_CATALYST_OFFSETS`, `E0061` on the old `altar_recipe`/`step` signatures,
+`E0609` on the missing `catalyst` field).
+
+**Green** (run `50165699730`; the delivered package is run `50192950337` after
+the README refresh, same code and same two verdicts):
+
+```
+fmt --check                       -> EXIT:0
+cargo test                        -> 118 passed; 0 failed  (EXIT:0)
+cargo clippy --all-targets -- -D warnings -> 0 warnings (EXIT:0)
+package build x2                  -> BUILD_CMP=identical
+cargo horizon-mod check           -> CHECK_EXIT=0
+cargo horizon-mod fits            -> FITS_EXIT=0
+tools/e2e.sh (default leg)         -> PASS + EXIT:0  (phase AK included)
+tools/e2e.sh SELFTEST=altar-catalyst -> FAIL + EXIT:1 (selftest: must fail)
+```
+
+The family's in-game proof (phase AK): a complete altar over a drained area,
+its container set to 100,000, a crushing catalyst on one lower gold pillar
+turned `minecraft:bone` into `minecraft:bone_meal x6` and left exactly 97,000
+aura; a conversion catalyst turned `minecraft:apple` into `minecraft:egg` and
+left exactly 95,000; plain stone on every cell left the bone and the 100,000
+container untouched.
+
+```
+naturesaura 0.2.32: 172,523 B, sha256
+972f1bf928bfc7a997a28678301f4691b961495384607ec10dc39fe7ec93968e
+(deployed from hmod-package-50192950337; verify-sdk-package.py -> 1/1 verified)
+```

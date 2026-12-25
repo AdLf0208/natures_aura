@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Craft all three recipes the naturesaura package carries, in a real crafting table.
+"""Craft all five recipes the naturesaura package carries, in a real crafting table.
 
 Called by `tools/e2e.sh` with the open game's control socket. The harness's
 crafting table exposes the 3x3 grid as slots 100-108 (row-major) and the result
@@ -39,6 +39,8 @@ RESULT = 200
 
 GOLD_FIBER = "naturesaura:gold_fiber"
 GOLD_BRICK = "naturesaura:gold_brick"
+GOLD_POWDER = "naturesaura:gold_powder"
+REBOTTLING = "naturesaura:bottle_two_the_rebottling"
 
 
 def main() -> int:
@@ -152,15 +154,18 @@ def main() -> int:
     # gold_fiber:  L N L   with L from #minecraft:leaves, N from #c:nuggets/gold
     #              N G N   and G = minecraft:short_grass; four at a time.
     #              L N L
+    # The leaf is the mod's golden leaves, so this also proves the jar's
+    # item-side `minecraft:leaves` tag entry: a golden leaves the tag does not
+    # list would be an empty ingredient and the pattern would not match.
     check(
-        "gold fiber: 4 leaves, 4 gold nuggets and short grass around the centre, four at a time",
+        "gold fiber: 4 golden leaves, 4 gold nuggets and short grass around the centre, four at a time",
         [
-            ("minecraft:oak_leaves", 4),
+            ("naturesaura:golden_leaves", 4),
             ("minecraft:gold_nugget", 4),
             ("minecraft:short_grass", 1),
         ],
         [
-            ("minecraft:oak_leaves", every(GRID["tl"], GRID["tr"], GRID["bl"], GRID["br"])),
+            ("naturesaura:golden_leaves", every(GRID["tl"], GRID["tr"], GRID["bl"], GRID["br"])),
             ("minecraft:gold_nugget", every(GRID["tm"], GRID["ml"], GRID["mr"], GRID["bm"])),
             ("minecraft:short_grass", every(GRID["mm"])),
         ],
@@ -193,6 +198,26 @@ def main() -> int:
         "naturesaura:aura_cache", 1, "minecraft:bucket",
     )
 
+    # gold_powder: one gold leaf in the top-left cell of the 1x1 pattern ->
+    # two powder (the jar's `gold_powder` shaped recipe, pattern ["L"]).
+    check(
+        "gold powder: one gold leaf crafts two powder",
+        [("naturesaura:gold_leaf", 1)],
+        [("naturesaura:gold_leaf", every(GRID["mm"]))],
+        GOLD_POWDER, 2, "naturesaura:gold_leaf",
+    )
+
+    # bottle_two_the_rebottling: a glass bottle and any plank, shapeless.
+    check(
+        "rebottling bottle: a glass bottle and one plank, shapeless",
+        [("minecraft:glass_bottle", 1), ("minecraft:oak_planks", 1)],
+        [
+            ("minecraft:glass_bottle", every(GRID["tl"])),
+            ("minecraft:oak_planks", every(GRID["mm"])),
+        ],
+        REBOTTLING, 1, "minecraft:glass_bottle",
+    )
+
     # --- controls: a wrong ingredient leaves the result empty ----------------
     empty_control(
         "gold fiber with dirt where the short grass goes",
@@ -215,13 +240,21 @@ def main() -> int:
             ("minecraft:stone", every(GRID["mm"])),
         ],
     )
+    # A shaped 1x1 pattern does not match a grid holding a second leaf (the
+    # match requires the pattern's own bounding box and nothing outside it),
+    # so the recipe is exactly one leaf -> two powder, not two -> three.
+    empty_control(
+        "gold powder with two gold leaves in the grid",
+        [("naturesaura:gold_leaf", 2)],
+        [("naturesaura:gold_leaf", every(GRID["tl"], GRID["tm"]))],
+    )
 
     if failures:
         for line in failures:
             print(f"  FAIL {line}", file=sys.stderr)
         return 1
-    print("  all three carried recipes craft their declared id and count, the grid empties,")
-    print("  each distinctive ingredient is consumed, and two wrong-ingredient controls craft nothing")
+    print("  all five carried recipes craft their declared id and count, the grid empties,")
+    print("  each distinctive ingredient is consumed, and three controls craft nothing")
     return 0
 
 

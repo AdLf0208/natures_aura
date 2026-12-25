@@ -5,6 +5,10 @@
     "naturesaura:infused_stone",
     "naturesaura:moss_generator",
     "naturesaura:generator_limit_remover",
-    "naturesaura:nether_grass"
+    "naturesaura:nether_grass",
+    "naturesaura:crushing_catalyst",
+    "naturesaura:conversion_catalyst",
+    "naturesaura:infused_iron_block",
+    "naturesaura:tainted_gold_block"
   ]
 }

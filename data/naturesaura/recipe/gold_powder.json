@@ -1,0 +1,13 @@
+{
+  "key": {
+    "L": "naturesaura:gold_leaf"
+  },
+  "pattern": [
+    "L"
+  ],
+  "result": {
+    "count": 2,
+    "id": "naturesaura:gold_powder"
+  },
+  "type": "minecraft:crafting_shaped"
+}

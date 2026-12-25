@@ -1,0 +1,10 @@
+{
+  "ingredients": [
+    "minecraft:glass_bottle",
+    "#minecraft:planks"
+  ],
+  "result": {
+    "id": "naturesaura:bottle_two_the_rebottling"
+  },
+  "type": "minecraft:crafting_shapeless"
+}

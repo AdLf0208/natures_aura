@@ -13,11 +13,11 @@
 # until the maintainer approves publishing (ARCHITECTURE.md §8).
 id = "naturesaura"
 name = "Nature's Aura"
-version = "0.2.28"
+version = "0.2.41"
 description = """A port of Nature's Aura for Horizon: the chunk aura store (1,000,000 at the base plus
 its drain spots), the aura bloom that fills 150,000 aura once when it appears, and the nature's
 altar — its 9x4x9 multiblock, its 500,000-aura container, 300 aura a tick pulled from the area it
-stands in, and its three catalyst-free transmutations. A hand takes a finished output only when it
+stands in, and its three original catalyst-free transmutations. A hand takes a finished output only when it
 can hold the whole stack; `/naturesaura altar` needs an operator or a player within 8 blocks. The
 grass-death drain-spot effect turns grass into coarse dirt and leaves in the installed game's
 minecraft:leaves tag into the mod's decayed leaves once a second where the area's aura is negative,
@@ -75,8 +75,36 @@ active nether_grass powder inhibits that cell. On a random tick, a covered
 nether grass (a face-sturdy block directly above it) decays to netherrack,
 and bone meal on an open-topped nether grass spreads grass blocks into the
 air above neighbouring nether grass. A decayed leaves block simply
-vanishes to air on a random tick.
-The other blocks and items, 31 catalyst recipes, the RF converter and the client aura overlay are not
+vanishes to air on a random tick, and an ancient leaves whose container
+stands empty becomes decayed leaves on its random tick. While a player sneaks,
+an aura cache they carry recharges one carried Botanist's item (the armour in
+any slot, the tools only in the selected slot) by one damage point for exactly
+300 aura, once a tick.
+The altar's four lower gold pillars also read a catalyst block on top of each: a
+crushing or conversion catalyst standing on any of them lets the jar's 31
+catalyst-gated altar recipes start, and two further rows turn an iron block into
+an infused iron block and a gold block into a tainted gold block, spending
+135,100 and 28,875 aura over their 700 and 2,625 ticks (ceil(aura/time) a tick). A
+carried gold leaf is the crushing input of the four-gold-powder row, 2,000 aura over
+20 ticks. A carried aura bottle carrying the end aura type in its
+naturesaura:aura_bottle_data component is the breath row's input: with a conversion
+catalyst it becomes dragon breath, 20,000 aura over 80 ticks.
+The carried golden leaves are a leaves block with its own stage 0..3: a random tick
+steps the stage up and, past stage 1, converts a neighbouring leaf into golden leaves,
+while its stage-3 loot drops a gold leaf at a 0.75 chance; one gold leaf crafts two
+gold powder in a crafting table. A gold fiber used on a leaf turns the clicked block
+into golden leaves, copying its distance and persistent, and is spent.
+The gold powder block is a decorative wire: its four sides connect to other gold
+powder only (redstone-wire-style none/side/up, with the artefact's shape table and
+no collision) and it carries no redstone signal, so a lever beside it neither
+connects nor powers a lamp through it; it pops off when its support goes, and its
+dust renders the artefact's gold block colour (0xf4cb42) in every state.
+An empty bottle fills from the area: through the dispenser or the rebottling
+bottle's right click, an area of at least 100,000 gives a naturesaura:aura_bottle
+typed with the dimension's aura type and drains exactly 20,000 from the fullest
+spot within 30 blocks, an area of at most -100,000 gives a vacuum bottle, and an
+area in between gives nothing.
+The other blocks and items, the RF converter and the client aura overlay are not
 ported yet."""
 authors = ["Ellpeck", "AdLf0208"]
 # The content API: exact and checked. This package ships carried content beside its code, so the
@@ -88,6 +116,6 @@ side = "both"
 capabilities = ["registries"]
 
 [native]
-game = "26.3"
-horizon = "7ec3f5b46c2cd06bff377e8080bffef3e7edff19"
-mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"
+game = "26.4.1"
+horizon = "ee172b7b26ebc080a62d0914363e5e3c4de68c84"
+mixins = "4b21053b491513f3991272cca1898e39889de06c"

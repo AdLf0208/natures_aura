@@ -46,15 +46,53 @@ BLOCKS = [
     "generator_limit_remover",
     "ancient_leaves",
     "nether_grass",
+    "crushing_catalyst",
+    "conversion_catalyst",
+    "infused_iron_block",
+    "tainted_gold_block",
+    # `BlockGoldenLeaves extends LeavesBlock`: the stage-driven block whose
+    # 0.75 loot drops the gold leaf (a `deep` block, not a plain cube).
+    "golden_leaves",
 ]
-ITEMS = ["infused_iron", "tainted_gold", "gold_fiber", "aura_cache", "effect_powder"]
+# The gold powder wire (`BlockGoldPowder`, a `BlockImpl` on redstone wire's
+# copied properties): a block whose own blockstate draws vanilla's
+# redstone-dust multipart models, so the jar ships no block model and no block
+# texture for it - only its item model and texture. It is declared as a block
+# (its item is the block's own), so its item assets are carried from the wire
+# id below.
+WIRE = "gold_powder"
+# Every carried block id: the plain ones plus the wire.
+ALL_BLOCKS = BLOCKS + [WIRE]
+ITEMS = [
+    "infused_iron",
+    "tainted_gold",
+    "gold_fiber",
+    "aura_cache",
+    "effect_powder",
+    # The recharge companion: `ItemPickaxe("infused_iron_pickaxe", ModItemTier.INFUSED, 1, -2.8F)`,
+    # the target the aura cache's shift-recharge repairs (`ItemAuraCache.inventoryTick`).
+    "infused_iron_pickaxe",
+    # The altar's `gold_powder` row input (`gold_leaf`): with it carried, the
+    # last carried-but-unreachable altar row runs in game.
+    "gold_leaf",
+    # The altar's `breath` row input (`ItemAuraBottle extends ItemImpl`): the
+    # stack carries `naturesaura:aura_bottle_data` `{aura_type: …}` and the row
+    # names the end type. Its fill behaviour (`create`) landed in 0.2.40: the
+    # dispenser on the empty bottle and the rebottling bottle's right-click.
+    "aura_bottle",
+    # The fill's other two bottles: the rebottling bottle (its right-click is
+    # the fill trigger) and the vacuum bottle (the heavy-debt outcome).
+    "bottle_two_the_rebottling",
+    "vacuum_bottle",
+]
 
 # Carried byte-for-byte from the jar: blockstates, block and item models, the
 # four textures families, the lang file, the `altar_*` block tags.
 CARRIED = [
-    *(f"assets/{MOD}/blockstates/{name}.json" for name in BLOCKS),
+    *(f"assets/{MOD}/blockstates/{name}.json" for name in ALL_BLOCKS),
+    # The wire has no block model or block texture of its own (see WIRE).
     *(f"assets/{MOD}/models/block/{name}.json" for name in BLOCKS),
-    *(f"assets/{MOD}/models/item/{name}.json" for name in BLOCKS + ITEMS),
+    *(f"assets/{MOD}/models/item/{name}.json" for name in ALL_BLOCKS + ITEMS),
     *(f"assets/{MOD}/textures/block/{name}.png" for name in BLOCKS),
     f"assets/{MOD}/textures/block/nature_altar_top.png",
     # The limiter's cube_bottom_top model names a separate top/bottom texture.
@@ -67,7 +105,10 @@ CARRIED = [
     # The nether grass cube_bottom_top model does the same (its bottom is
     # vanilla netherrack, its side is the looped texture below).
     f"assets/{MOD}/textures/block/nether_grass_top.png",
-    *(f"assets/{MOD}/textures/item/{name}.png" for name in ITEMS),
+    *(f"assets/{MOD}/textures/item/{name}.png" for name in ITEMS + [WIRE]),
+    # The aura bottle's model draws a second, tinted layer over the bottle
+    # (`layer1`: the aura type's colour, a client-only feature here not ported).
+    f"assets/{MOD}/textures/item/aura_bottle_overlay.png",
     # The breathless effect's icon (`PotionBreathless`'s sprite, 18x18).
     f"assets/{MOD}/textures/mob_effect/breathless.png",
     f"assets/{MOD}/lang/en_us.json",
@@ -75,12 +116,74 @@ CARRIED = [
 ]
 
 # Loot tables and crafting recipes are carried through the upgrade functions.
-LOOT = [f"data/{MOD}/loot_table/blocks/{name}.json" for name in BLOCKS]
-RECIPES = [f"data/{MOD}/recipe/{name}.json" for name in ("gold_fiber", "gold_brick", "aura_cache")]
+LOOT = [f"data/{MOD}/loot_table/blocks/{name}.json" for name in ALL_BLOCKS]
+RECIPES = [
+    f"data/{MOD}/recipe/{name}.json"
+    for name in (
+        "gold_fiber",
+        "gold_brick",
+        "aura_cache",
+        "gold_powder",
+        "bottle_two_the_rebottling",
+    )
+]
 
 # 26.3's item model definition: the jar's own `models/item` file, named by it.
 def item_definition(name: str) -> dict:
     return {"model": {"type": "minecraft:model", "model": f"{MOD}:item/{name}"}}
+
+
+# `BlockGoldPowder`'s outline (tag 41.10): sixteen boxes one pixel high,
+# chosen by `getShapeIndex` from which sides connect. The Java index packs the
+# four booleans by `Direction.get2DDataValue` (south 0, west 1, north 2,
+# east 3), which is the bit each arm extends.
+GOLD_POWDER_SHAPES = [
+    (3, 0, 3, 13, 1, 13),
+    (3, 0, 3, 13, 1, 16),
+    (0, 0, 3, 13, 1, 13),
+    (0, 0, 3, 13, 1, 16),
+    (3, 0, 0, 13, 1, 13),
+    (3, 0, 0, 13, 1, 16),
+    (0, 0, 0, 13, 1, 13),
+    (0, 0, 0, 13, 1, 16),
+    (3, 0, 3, 16, 1, 13),
+    (3, 0, 3, 16, 1, 16),
+    (0, 0, 3, 16, 1, 13),
+    (0, 0, 3, 16, 1, 16),
+    (3, 0, 0, 16, 1, 13),
+    (3, 0, 0, 16, 1, 16),
+    (0, 0, 0, 16, 1, 13),
+    (0, 0, 0, 16, 1, 16),
+]
+
+
+def gold_powder_shape_index(n: bool, e: bool, s: bool, w: bool) -> int:
+    """`BlockGoldPowder.getShapeIndex` (Java's `&&` binds tighter than `||`)."""
+    index = 0
+    if n or (s and not n and not e and not w):
+        index |= 1 << 2  # Direction.NORTH.get2DDataValue()
+    if e or (w and not n and not e and not s):
+        index |= 1 << 3  # EAST
+    if s or (n and not e and not s and not w):
+        index |= 1 << 0  # SOUTH
+    if w or (e and not n and not s and not w):
+        index |= 1 << 1  # WEST
+    return index
+
+
+def gold_powder_shapes() -> dict:
+    """The wire's outline per state, keyed by the four sides in declaration order."""
+    table = {}
+    for north in ("none", "side", "up"):
+        for east in ("none", "side", "up"):
+            for south in ("none", "side", "up"):
+                for west in ("none", "side", "up"):
+                    connected = (north != "none", east != "none", south != "none", west != "none")
+                    box = GOLD_POWDER_SHAPES[gold_powder_shape_index(*connected)]
+                    table[f"{north},{east},{south},{west}"] = [
+                        [value / 16 for value in box]
+                    ]
+    return table
 
 
 # The blocks, from `reg/ModRegistry` and their classes:
@@ -250,6 +353,11 @@ BLOCK_DECLARATIONS = {
             "sounds": "minecraft:grass_block",
             "occludes": False,
             "requires_tool": False,
+            # The oak-leaves template ticks as a vanilla leaf, but the mod
+            # block's random-tick Part route (the empty-container branch in
+            # src/lib.rs) needs the declaration flag to be picked at all —
+            # hosted attempt 36: without it the queue never filled.
+            "random_ticks": True,
         },
     },
     "nether_grass": {
@@ -262,18 +370,133 @@ BLOCK_DECLARATIONS = {
             "random_ticks": True,
         },
     },
+    # The altar's two catalyst blocks (`ModRegistry.java:101-102`):
+    # `new BlockImpl("..._catalyst", Block.Properties.of().sound(SoundType.STONE)
+    # .strength(2.5F))` - a plain full cube, no correct tool for drops (the
+    # jar's pickaxe tag only speeds the mining). The jar's blockstate is one
+    # `""` variant over a `cube_all` model, so the stone template binds.
+    "crushing_catalyst": {
+        "template": "minecraft:stone",
+        "properties": {
+            "hardness": 2.5,
+            "explosion_resistance": 2.5,
+            "sounds": "minecraft:stone",
+            "requires_tool": False,
+        },
+    },
+    "conversion_catalyst": {
+        "template": "minecraft:stone",
+        "properties": {
+            "hardness": 2.5,
+            "explosion_resistance": 2.5,
+            "sounds": "minecraft:stone",
+            "requires_tool": False,
+        },
+    },
+    # The altar's two block outputs (`ModRegistry.java:108,144`):
+    # `new BlockImpl("..._block", Block.Properties.of().sound(SoundType.METAL)
+    # .strength(3F))` - a plain full cube with metal sounds. The iron block
+    # template is the metal-sounding full cube; the numbers are upstream's,
+    # and no correct tool is set (the jar's pickaxe tag only speeds mining).
+    "infused_iron_block": {
+        "template": "minecraft:iron_block",
+        "properties": {
+            "hardness": 3.0,
+            "explosion_resistance": 3.0,
+            "sounds": "minecraft:iron_block",
+            "requires_tool": False,
+        },
+    },
+    "tainted_gold_block": {
+        "template": "minecraft:iron_block",
+        "properties": {
+            "hardness": 3.0,
+            "explosion_resistance": 3.0,
+            "sounds": "minecraft:iron_block",
+            "requires_tool": False,
+        },
+    },
+    # `BlockGoldenLeaves extends LeavesBlock`:
+    # `Properties.of().mapColor(GOLD).strength(0.2F).randomTicks()
+    # .noOcclusion().sound(SoundType.GRASS)` plus its own integer `stage`
+    # (0..=3, `HIGHEST_STAGE`). The leaves template supplies distance/
+    # persistent/waterlogged; `stage` is declared here because no vanilla
+    # leaves block has it, and the random-tick Part drives it in `src/lib.rs`.
+    # The jar's blockstate is one `""` variant, which the engine binds as the
+    # fallback over every state (the ancient-leaves precedent).
+    "golden_leaves": {
+        "template": "minecraft:oak_leaves",
+        "properties": {
+            "hardness": 0.2,
+            "explosion_resistance": 0.2,
+            "sounds": "minecraft:grass_block",
+            "occludes": False,
+            "requires_tool": False,
+            "random_ticks": True,
+        },
+        "state_properties": {
+            "stage": {"type": "enum", "values": ["0", "1", "2", "3"]},
+        },
+        "default_state": {"stage": "0"},
+    },
+    # `BlockGoldPowder extends BlockImpl` with
+    # `Properties.ofFullCopy(Blocks.REDSTONE_WIRE)`: no collision, no
+    # occlusion, zero strength, and the four `RedstoneSide` connection states
+    # plus a redstone-wire shape table of its own. No vanilla block carries
+    # those states without redstone wire's class rules, and the pin's wire
+    # class is hard-wired to the vanilla wire block (it would rewrite this
+    # block into `minecraft:redstone_wire` on its first shape update - see
+    # notes.md), so the block sits on the plain stone template with the states
+    # declared here: the outline is the artefact's shape table, the collision
+    # empty, and `src/lib.rs` maintains the sides.
+    "gold_powder": {
+        "template": "minecraft:stone",
+        "properties": {
+            "hardness": 0.0,
+            "explosion_resistance": 0.0,
+            "sounds": "minecraft:stone",
+            "occludes": False,
+            "requires_tool": False,
+        },
+        "state_properties": {
+            "north": {"type": "enum", "values": ["none", "side", "up"]},
+            "east": {"type": "enum", "values": ["none", "side", "up"]},
+            "south": {"type": "enum", "values": ["none", "side", "up"]},
+            "west": {"type": "enum", "values": ["none", "side", "up"]},
+        },
+        "default_state": {
+            "north": "none",
+            "east": "none",
+            "south": "none",
+            "west": "none",
+        },
+        "shapes": {
+            "properties": ["north", "east", "south", "west"],
+            "values": gold_powder_shapes(),
+        },
+        "collision_shapes": {"default": []},
+    },
 }
 
 # The plain materials (`ModItems`: `new ItemBase("infused_iron")` …), plus
 # `aura_cache` (`ItemAuraCache extends ItemImpl` with `stacksTo(1)`: its stored
 # aura rides on the stack as the `naturesaura:aura_data` component the
-# cache-recharge effect writes in `src/lib.rs`, so the declaration caps the
-# stack at one exactly as upstream's properties do. The item's own
-# shift-to-recharge inventory tick and trinket renderer are not ported; the
-# trove (`aura_trove`, the same class at 1,200,000 max) is not carried).
+# cache-recharge effect and the altar fill write in `src/lib.rs`, so the
+# declaration caps the stack at one exactly as upstream's properties do; its
+# shift-to-recharge inventory tick is the `AuraCachePart` in `src/lib.rs`, and
+# its trinket renderer is not ported; the trove (`aura_trove`, the same class
+# at 1,200,000 max) is not carried), and
+# `infused_iron_pickaxe` (`ItemPickaxe` on `ModItemTier.INFUSED`: 250 uses,
+# speed 6, attack 2, -2.8 speed modifier - the same numbers as the vanilla iron
+# pickaxe the declaration templates, so the stat line is exact).
 ITEM_DECLARATIONS = {
-    name: {"template": "minecraft:iron_ingot"} for name in ITEMS if name != "aura_cache"
-} | {"aura_cache": {"template": "minecraft:iron_ingot", "max_stack_size": 1}}
+    name: {"template": "minecraft:iron_ingot"}
+    for name in ITEMS
+    if name not in ("aura_cache", "infused_iron_pickaxe")
+} | {
+    "aura_cache": {"template": "minecraft:iron_ingot", "max_stack_size": 1},
+    "infused_iron_pickaxe": {"template": "minecraft:iron_pickaxe"},
+}
 
 # The breathless mob effect (`PotionBreathless extends MobEffect` via
 # `PotionImpl("breathless", HARMFUL, 0)`): the content declaration carries its
@@ -289,14 +512,14 @@ EFFECT_DECLARATIONS = {
 TAB = {
     "title": "item_group.naturesaura.tab",
     "icon": f"{MOD}:nature_altar",
-    "items": [f"{MOD}:{name}" for name in BLOCKS + ITEMS],
+    "items": [f"{MOD}:{name}" for name in ALL_BLOCKS + ITEMS],
 }
 
 # The jar's own tag files, filtered to the slice's blocks: pickaxe mineable
 # (the altar, gold brick and infused stone), small flowers (the bloom), and the
-# vanilla `leaves` tag (decayed and ancient leaves, both `LeavesBlock`s
-# upstream; the jar's golden leaves are not carried, so no dangling value is
-# written).
+# vanilla `leaves` tag (decayed, ancient and golden leaves, all `LeavesBlock`s
+# upstream; the item-side tag is written below too, so the gold-fiber recipe's
+# `#minecraft:leaves` ingredient accepts them as the jar's does).
 MINEABLE_PICKAXE = {
     "values": [
         f"{MOD}:nature_altar",
@@ -305,13 +528,25 @@ MINEABLE_PICKAXE = {
         f"{MOD}:moss_generator",
         f"{MOD}:generator_limit_remover",
         f"{MOD}:nether_grass",
+        # Both catalysts are in the jar's pickaxe tag (ModRegistry.java:101-102).
+        f"{MOD}:crushing_catalyst",
+        f"{MOD}:conversion_catalyst",
+        # Both altar block outputs are in it too (ModRegistry.java:108,144).
+        f"{MOD}:infused_iron_block",
+        f"{MOD}:tainted_gold_block",
     ]
 }
 # The jar's dirt tag (`nether_grass` is its only value): the block counts as
 # dirt upstream, so vanilla dirt checks see it the same way here.
 DIRT_TAG = {"values": [f"{MOD}:nether_grass"]}
 SMALL_FLOWERS = {"values": [f"{MOD}:aura_bloom"]}
-LEAVES_TAG = {"values": [f"{MOD}:decayed_leaves", f"{MOD}:ancient_leaves"]}
+LEAVES_TAG = {
+    "values": [
+        f"{MOD}:golden_leaves",
+        f"{MOD}:ancient_leaves",
+        f"{MOD}:decayed_leaves",
+    ]
+}
 # The jar's axe tag (`IAxeBreakable` blocks), filtered to the carried blocks:
 # the flower generator's entry was missed in 0.2.9 (only its pickaxe absence
 # was checked); both generators carry it now.
@@ -413,21 +648,44 @@ def upgrade_recipe(recipe: dict) -> dict:
 
 
 def upgrade_loot(loot: dict) -> dict:
-    """The carry pipeline's loot upgrade: one `condition` object per pool.
+    """The carry pipeline's loot upgrade: one `condition` object per level.
 
     26.3 spells every `conditions` list singular, at pool level and at entry
     level alike (the `nether_grass` alternatives child carries its silk-touch
     match there), so the conversion walks the whole table. A list with more
-    than one condition keeps its first — every carried table here has at
-    most one, and a 26.3 `condition` object cannot spell an AND list.
+    than one condition is their conjunction: `minecraft:all_of` with `terms`,
+    exactly the shape the pin's own carry writes (`horizon-port-pack`'s
+    `upgrade_loot`). The golden leaves need it: their entry requires both
+    `survives_explosion` and the `stage=3` block-state property.
     """
+    def upgrade(condition: dict) -> dict:
+        condition = dict(condition)
+        kind = condition.pop("condition").split(":")[-1]
+        # 26.3's registry spells the block-state test `match_block`, with
+        # `blocks` and `state`; the 1.21.1 jar's `block_state_property` (with
+        # `block`/`properties`) is no longer a registered loot condition id,
+        # and the pin validates every referenced id against the 26.3 registry
+        # (the game refuses the whole datapack otherwise). The evaluator reads
+        # both spellings, so the rename keeps the drop identical.
+        if kind == "block_state_property":
+            kind = "match_block"
+            if "block" in condition:
+                condition["blocks"] = condition.pop("block")
+            if "properties" in condition:
+                condition["state"] = condition.pop("properties")
+        condition["type"] = f"minecraft:{kind}"
+        return condition
+
     def walk(node):
         if isinstance(node, dict):
             conditions = node.pop("conditions", None)
             if conditions:
-                condition = dict(conditions[0])
-                condition["type"] = f"minecraft:{condition.pop('condition').split(':')[-1]}"
-                node["condition"] = condition
+                terms = [upgrade(condition) for condition in conditions]
+                node["condition"] = (
+                    terms[0]
+                    if len(terms) == 1
+                    else {"type": "minecraft:all_of", "terms": terms}
+                )
             for value in node.values():
                 walk(value)
         elif isinstance(node, list):
@@ -465,7 +723,7 @@ def main() -> None:
     for name in RECIPES:
         write(name, upgrade_recipe(json.loads(archive.read(name))))
 
-    for name in BLOCKS + ITEMS:
+    for name in ALL_BLOCKS + ITEMS:
         write(f"assets/{MOD}/items/{name}.json", item_definition(name))
     for name, declaration in BLOCK_DECLARATIONS.items():
         write(f"data/{MOD}/horizon/block/{name}.json", declaration)
@@ -478,6 +736,7 @@ def main() -> None:
     write("data/minecraft/tags/block/mineable/axe.json", MINEABLE_AXE)
     write("data/minecraft/tags/block/small_flowers.json", SMALL_FLOWERS)
     write("data/minecraft/tags/block/leaves.json", LEAVES_TAG)
+    write("data/minecraft/tags/item/leaves.json", LEAVES_TAG)
     write("data/minecraft/tags/block/dirt.json", DIRT_TAG)
     for relative, data in CONVENTION_TAGS.items():
         write(relative, data)

@@ -1,0 +1,35 @@
+{
+  "pools": [
+    {
+      "bonus_rolls": 0.0,
+      "condition": {
+        "chance": 0.75,
+        "type": "minecraft:random_chance"
+      },
+      "entries": [
+        {
+          "condition": {
+            "terms": [
+              {
+                "type": "minecraft:survives_explosion"
+              },
+              {
+                "blocks": "naturesaura:golden_leaves",
+                "state": {
+                  "stage": "3"
+                },
+                "type": "minecraft:match_block"
+              }
+            ],
+            "type": "minecraft:all_of"
+          },
+          "name": "naturesaura:gold_leaf",
+          "type": "minecraft:item"
+        }
+      ],
+      "rolls": 1.0
+    }
+  ],
+  "random_sequence": "naturesaura:blocks/golden_leaves",
+  "type": "minecraft:block"
+}
