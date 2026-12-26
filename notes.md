@@ -8370,7 +8370,12 @@ bottle tint frame 1280x720: green_left=324 green_right=0 cork_left=45 cork_right
 
 Visual: screenshots read-open 8 frame(s), sha256 ee450b35222869122206dcbac981bc6773fa257bb990d8735eb6555f362470ba a0f0a29af9739e0a06271d3b853664a1931b059dbd98279449a02d0b84cfa213 4c4d89066e57a5c8343261c81585e37617f60a72ae44ba63a1a49b8d07d99e90 414e10acc1023ec102ddd9e3560d4988fe828742db30f7e0e1f2bdb7506a7a1a 737d001b93d7f8ec9027fa9c2a34325bb74b3184b7afb6dbd63e103695d708ac da6dc9d508212e10bc92ac91ee4c58e07c6b94950681f2fd97e31c60a76ba966 0fcee7c196115e869db58871f4871c63495a8952aec29fbdcf9de261d3dc4a81 f7ca4c35e70e78678a8c3f2e15147128818c887bb989938e05d41454fcd76fea, verdict recorded, PNGs deleted
 CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04); single backend: no other backend tried
-CF_PLACEHOLDER
+CF: Cloudflare artefact-level release validation after `publish.py naturesaura 0.2.43` -> PR 4024 https://github.com/horizon-rust/horizon-mods/pull/4024 (versions 0.2.43, 0.2.39, ...; the 0.2.41/0.2.42 records removed per review; asset 203988 B sha256 4c96c8fa9333180656b427594d53ecdbad9fe82ed8b6226809fde47c1357c225).
+ROUTE_DECISION backend=cloudflare kind=release_validation_result mod=naturesaura version=0.2.43 build=dd21eac7-1d92-405e-85c8-5bd00c8f3ec9 trigger=push_event outcome=success version_id=60583bde-e479-41e7-ba44-1799f49d5b5c sha256=4c96c8fa9333180656b427594d53ecdbad9fe82ed8b6226809fde47c1357c225 size=203988
+BUILD_UUID=dd21eac7-1d92-405e-85c8-5bd00c8f3ec9
+VERSION_ID=60583bde-e479-41e7-ba44-1799f49d5b5c
+LIVE_VALIDATION=PASS mod=naturesaura version=0.2.43 sha256=4c96c8fa9333180656b427594d53ecdbad9fe82ed8b6226809fde47c1357c225 size_bytes=203988
+EXIT:0
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
 ## Next slice
