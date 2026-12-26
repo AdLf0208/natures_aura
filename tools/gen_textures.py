@@ -7,18 +7,27 @@ The reviewer on PR #4024 blocked 0.2.41 because eight textures under
 vanilla copies and now reference the vanilla sprite directly in the models
 (`block/golden_leaves.png` -> `minecraft:block/oak_leaves`,
 `block/oak_generator_bottom.png` -> `minecraft:block/oak_log_top`,
-`item/aura_bottle.png` -> `minecraft:item/glass_bottle`).  The other five are
-painted here from our own pixels, deterministically, with the Python standard
-library only (zlib + struct):
+`item/aura_bottle.png` -> `minecraft:item/glass_bottle`).  Five were painted
+here from our own pixels in 0.2.42.  The second review round (2026-12-26)
+found two more recoloured/shifted copies, painted here from our own pixels in
+0.2.43:
+
+  block/nether_grass_top.png  our own dark nether ground with green tufts
+  item/bottle_two_the_rebottling.png  our own round-bottom bottle with a cork
+
+All seven are painted deterministically, with the Python standard library only
+(zlib + struct):
 
   block/nether_grass.png      netherrack-like dark ground with a green top band
+  block/nether_grass_top.png  our own dark ground with scattered green tufts
   block/oak_generator_top.png wood rings with a green centre
   block/oak_generator.png     bark stripes with a green band
   item/gold_powder.png        our own gold powder pile
   item/effect_powder.png      our own pale powder pile
+  item/bottle_two_the_rebottling.png  our own round bottle with a cork
 
 Usage:
-    python3 tools/gen_textures.py            # write the five textures
+    python3 tools/gen_textures.py            # write the seven textures
     python3 tools/gen_textures.py --check    # verify the tree matches the generator
 """
 
@@ -220,12 +229,82 @@ EFFECT_POWDER = paint(
     },
 )
 
+# Our own nether-grass top face (the second review round found the jar's
+# `nether_grass_top.png` was vanilla `block/grass_block_top.png` recoloured
+# pixel for pixel).  Dark ground with scattered green tufts, matching the
+# palette of our own `block/nether_grass.png` side; an irregular tuft layout
+# of our own, not a copy or recolour of any vanilla texture.
+NETHER_GRASS_TOP = paint(
+    [
+        "dddddddddddddddd",
+        "ddGgddddddGgdddd",
+        "dGmGgddddGmGgddd",
+        "dGGggddddGGggddd",
+        "ddggddpddddggddd",
+        "dddddddddddddddd",
+        "ddddddddddpddddd",
+        "dGgddddddddGgddd",
+        "dGGgddddddGGgddd",
+        "ddggddpddddggddd",
+        "dddddddddddddddd",
+        "ddddddGgdddddddd",
+        "ddpdddGmGgdddddd",
+        "ddddddGGggdddddd",
+        "dddddddggddddddd",
+        "dddddddddddddddd",
+    ],
+    {
+        "d": rgb(54, 34, 52),
+        "p": rgb(84, 52, 74),
+        "G": rgb(98, 196, 88),
+        "g": rgb(58, 140, 58),
+        "m": rgb(130, 220, 110),
+    },
+)
+
+# Our own rebottling bottle (the second review round found the jar's
+# `bottle_two_the_rebottling.png` was vanilla `item/glass_bottle.png` shifted
+# three pixels left with the cork removed).  A round-bottom flask with its own
+# silhouette and palette (green glass, cork in place): not a copy, shift or
+# recolour of vanilla glass_bottle.
+BOTTLE_TWO_THE_REBOTTLING = paint(
+    [
+        "................",
+        "......CCCC......",
+        "......CkkC......",
+        ".....llggll.....",
+        ".......gg.......",
+        ".......gg.......",
+        "......sggs......",
+        ".....sghhgs.....",
+        "....sghhghgs....",
+        "...sghhgggghs...",
+        "...sghgggggss...",
+        "...sggggggggs...",
+        "....sggggggs....",
+        ".....ssssss.....",
+        "................",
+        "................",
+    ],
+    {
+        ".": (0, 0, 0, 0),
+        "C": rgb(196, 142, 78),
+        "k": rgb(140, 92, 44),
+        "l": rgb(96, 150, 118),
+        "h": rgb(214, 245, 220),
+        "g": rgb(140, 200, 160),
+        "s": rgb(62, 128, 96),
+    },
+)
+
 TEXTURES_BY_NAME = {
     "block/nether_grass.png": NETHER_GRASS,
+    "block/nether_grass_top.png": NETHER_GRASS_TOP,
     "block/oak_generator_top.png": OAK_GENERATOR_TOP,
     "block/oak_generator.png": OAK_GENERATOR,
     "item/gold_powder.png": GOLD_POWDER,
     "item/effect_powder.png": EFFECT_POWDER,
+    "item/bottle_two_the_rebottling.png": BOTTLE_TWO_THE_REBOTTLING,
 }
 
 
