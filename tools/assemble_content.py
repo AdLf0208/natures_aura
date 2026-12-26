@@ -118,19 +118,23 @@ CARRIED = [
     *(f"data/{MOD}/tags/block/altar_{kind}.json" for kind in ("wood", "stone", "gold_brick", "fancy_brick")),
 ]
 
-# The eight textures the jar carried that were Mojang's own images or derived
-# from them (PR #4024 reviewer block on 0.2.41). They are not copied from the
-# jar: three exact vanilla copies reference the vanilla sprite in their model
-# instead (`gen_textures.REMOVED`), and five are painted by `gen_textures.py`.
+# The ten textures the jar carried that were Mojang's own images or derived
+# from them (PR #4024 reviewer blocks: eight on 0.2.41, two more on 0.2.42).
+# They are not copied from the jar: three exact vanilla copies reference the
+# vanilla sprite in their model instead (`gen_textures.REMOVED`), and seven are
+# painted by `gen_textures.py` (the two second-round files are
+# `block/nether_grass_top.png` and `item/bottle_two_the_rebottling.png`).
 MOJANG_DERIVED_TEXTURES = {
     f"assets/{MOD}/textures/block/golden_leaves.png",
     f"assets/{MOD}/textures/block/oak_generator_bottom.png",
     f"assets/{MOD}/textures/block/nether_grass.png",
+    f"assets/{MOD}/textures/block/nether_grass_top.png",
     f"assets/{MOD}/textures/block/oak_generator_top.png",
     f"assets/{MOD}/textures/block/oak_generator.png",
     f"assets/{MOD}/textures/item/aura_bottle.png",
     f"assets/{MOD}/textures/item/gold_powder.png",
     f"assets/{MOD}/textures/item/effect_powder.png",
+    f"assets/{MOD}/textures/item/bottle_two_the_rebottling.png",
 }
 CARRIED = [path for path in CARRIED if path not in MOJANG_DERIVED_TEXTURES]
 

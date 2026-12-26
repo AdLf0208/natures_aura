@@ -8271,10 +8271,110 @@ the aura bottle's overlay renders the overworld green (324 pixels, strongest (13
 
 Visual: screenshots read-open 8 frame(s), sha256 78e8d0fdf99ea0c646ab25c7598ea4b623dd7dc78f1553449a71d792f034716d b9f33e0ee5a2a1375d7f505463a1f02b491116315ff8e33150611cdd28aad782 9da3585ab728b4052730658232b021e2b66a7d16a7d51ecbffaa40e583c4d95b 1d48dc1ce4c2bf53a9906df321bd67cbd67825fc8d414432e39a05103bbdd275 f3dd37cf847593bf1cb6b6325e74e8c8d81a29663c3f1c27f9c556232f8fd1da 936d96dc779d73d8b2d29233e189b40fb1569ebfeaffc79d6354b73363182767 11b135ba792dd3cb854bf1fbeaafa2f40d44b9390b445e0462055bc266d357dd aa1eb40081ebdcd0bd98e2dd48ce1d6dccd5df7e6a65ea56a03eee5acbce865e, verdict recorded, PNGs deleted
 CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04); single backend: no other backend tried
+CF: Cloudflare artefact-level release validation after `publish.py naturesaura 0.2.42` -> PR 4024 https://github.com/horizon-rust/horizon-mods/pull/4024 (versions 0.2.42, 0.2.41, 0.2.39, ...; asset 204724 B sha256 02dd9c86fca4ace1c7984a878ee9a9b44c89166d8d84625a72584c12aff2b2ce).
+ROUTE_DECISION backend=cloudflare kind=release_validation_result mod=naturesaura version=0.2.42 build=3629d4ab-1203-4552-9a01-bea821af8e85 trigger=push_event outcome=success version_id=333a5d64-d0b6-45da-b0ea-047f85de3b4d sha256=02dd9c86fca4ace1c7984a878ee9a9b44c89166d8d84625a72584c12aff2b2ce size=204724
+BUILD_UUID=3629d4ab-1203-4552-9a01-bea821af8e85
+VERSION_ID=333a5d64-d0b6-45da-b0ea-047f85de3b4d
+LIVE_VALIDATION=PASS mod=naturesaura version=0.2.42 sha256=02dd9c86fca4ace1c7984a878ee9a9b44c89166d8d84625a72584c12aff2b2ce size_bytes=204724
+EXIT:0
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
 ## Next slice
 
 - **Family:** the aura bottle's `getName` translatable type suffix (`ItemAuraBottle.getName`: `super.getName(stack)` + `.naturesaura:aura_bottle.<type>`? read `ItemAuraBottle` at tag `41.10` first — the carried `lang/en_us.json` already has `item.naturesaura.aura_bottle.naturesaura:overworld` = "Bottled Sunlight", `.nether` = "Bottled Ghosts", `.end` = "Bottled Darkness", `.other` = "Bottled Substance"). Gap line, verbatim from this slice's coverage table: *"the bottle's `getName` translatable type suffix | not ported | next slice (`item_name` hook exists at the pin; carried lang keys `item.naturesaura.aura_bottle.<type>`)"*.
+- **Why it fits:** `deep`/client-adjacent shape on the same carried item — the pin stamps `Hooks::item_name` (`hooks/item_name.rs`: both sides, `ItemPart` scope `stack`, returns `Option<Text>`, replacing `minecraft:item_name` but not `minecraft:custom_name`), so the work is one `ItemPart` method plus a pure runtime rule mapping the `aura_bottle_data` aura type to the four carried translation keys (with `TYPE_OTHER` fallback), no new block or machine.
+- **In-game assertion:** give the player an overworld-typed and an end-typed `naturesaura:aura_bottle` in hotbar.0 and hotbar.8, open the inventory and hover each slot (or select it in the hotbar and read the selected-item tooltip frame); assert the rendered tooltip / `ctl narration` text is "Bottled Sunlight" for the overworld bottle and "Bottled Darkness" for the end bottle (and "Bottled Substance" for an untyped bottle), with `SELFTEST=bottlename` inverting the overworld name assertion to `EXIT:1`.
+
+## Slice: the second PR #4024 texture round — own nether-grass top and rebottling bottle, and the 0.2.41/0.2.42 record removal (0.2.43, recorded 2026-12-26)
+
+### The block and the reviewer comment
+
+NikitaMGrimm's 2026-12-26T06:56:50Z comment on PR #4024: the eight 0.2.42 textures are fixed, but two more under `assets/naturesaura/textures/` are made from Minecraft's own textures:
+
+- `block/nether_grass_top.png` ← `block/grass_block_top.png`, recoloured pixel for pixel (only a few of its brightest pixels differ), since 0.2.39;
+- `item/bottle_two_the_rebottling.png` ← `item/glass_bottle.png` moved 3 pixels left with the cork removed: 33 of its 42 pixels exact copies, since 0.2.41.
+
+Asked to draw our own for these two and, when adding the new version, remove the 0.2.41 and 0.2.42 entries because both packages contain these textures.
+
+### The change
+
+- `tools/gen_textures.py`: paints seven own 16x16 textures now, adding:
+  - `block/nether_grass_top.png` — our own dark nether ground with scattered green tufts (own 5-colour palette, 0 exact colour overlap with any vanilla 26.4.1 same-size texture); old `1d057bd1da84a003ccd3211922a8cb145d4100aa68434482e464e99a62da0588` -> new `001f8c16a7f06d95f77c137e395c5c38dd6b929df9f9f91829ae077ebf6b3d26`.
+  - `item/bottle_two_the_rebottling.png` — our own round-bottom green glass flask with a tan cork (own 6-colour palette, 80 opaque pixels, 0 exact colour overlap); old `071812f21968490ec8a5cadbcf51b6e4b9dee033cb7b09a6823ce1b0536ecd15` -> new `b45f62cfb6c5c37016917eb505630bb4c433ec03b1cfd95634fdfa8541b0d96e`.
+- `tools/assemble_content.py`: `MOJANG_DERIVED_TEXTURES` now has ten entries (adds the two files), so they are excluded from `CARRIED` and `gen_textures.write_all()` paints them; `python3 tools/assemble_content.py` regenerated 200 files under `assets/` and `data/` with only those two textures differing from 0.2.42.
+- `horizon-mod.toml` / `Cargo.toml`: version 0.2.42 -> 0.2.43. Pin unchanged at `ee172b7b26ebc080a62d0914363e5e3c4de68c84` / `4b21053b491513f3991272cca1898e39889de06c`, game 26.4.1.
+- `python3 tools/gen_textures.py --check` -> `gen_textures.py --check: 7 own textures match the generator, 3 vanilla-copy files absent` (exit 0).
+
+### Whole-assets scan (recolour / shift / crop / overlay)
+
+All 32 PNGs under `ports/naturesaura/assets/naturesaura/textures/` were compared against all 4,010 PNGs of the prepared 26.4.1 vanilla atlas (same-size exact, all translations ±8 px, affine + exact functional-colour-mapping recolour tests, Spearman luminance, and exact/NCC crop search inside larger vanilla textures). The scan found exactly the two reviewer-reported derivations and no others:
+
+- `block/nether_grass_top.png` vs `block/grass_block_top.png`: 100% mask overlap, functional recolour consistency 0.984, Spearman 0.938 (every grey 112..174 maps to a single green; the brightest pixels clamp);
+- `item/bottle_two_the_rebottling.png` vs `item/glass_bottle.png` (and `potion.png`): 33/42 = 78.6% exact pixels at shift [3, 0], affine R² 1.0, functional consistency 1.0.
+
+Other matches were coincidental edge-shift overlaps of ≤9 pixels with no mapping consistency (`vacuum_bottle.png` max 13/50 = 26% exact pixels with 22-pixel overlap and mask IoU 0.24 against `glass_bottle.png` — a distinct silhouette/palette, passed by the reviewer; `aura_bottle_overlay.png` 0 colour overlap and 0 mask overlap with `glass_bottle.png`; `nature_altar.png` 41/192 grey overlap with `smooth_stone.png` but Spearman 0.35, R² 0.02). After replacing the two files, both new textures have zero derivative signal and zero exact colour overlap with any same-size vanilla texture; the registry's own scanner `python3 -I texture_review.py ports/naturesaura/naturesaura.hmod` prints `No matching Minecraft textures found.` (exit 0).
+
+### Red/green history (hosted)
+
+| run | backend | outcome |
+|---|---|---|
+| `51960942882` | github | **the delivered run** (`workflow_dispatch`, `selftest_name=bottletint`, head `853c649287672e7752579ecbd7ee7e38265feaa3`): ladder success, e2e success; 135 tests; fmt/clippy EXIT:0; package x2 byte-identical 203,988 B `4c96c8fa…`; CHECK/FITS EXIT:0; default e2e `PASS` + `EXIT:0`; inverted `SELFTEST=bottletint` `FAIL` + `EXIT:1`; 8 frames `SHOT_GATE=PASS` |
+
+No red run was needed for this asset-only slice (no Rust source changed; the two textures are painted by the generator and verified by `--check`, the scan and the package listing; the full e2e harness ran unchanged).
+
+### Green, hosted (run `51960942882`, head `853c649…`)
+
+| Check | Result |
+|---|---|
+| Runtime tests | **135 passed**, 0 failed (`unit.log`: `running 135 tests` / `test result: ok. 135 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`) |
+| Lints | `cargo clippy --all-targets -- -D warnings` `EXIT:0`, 0 warnings |
+| Formatting | `cargo fmt --check` `EXIT:0` |
+| Package, twice | 203,988 B, `BUILD1_SHA256=BUILD2_SHA256=4c96c8fa9333180656b427594d53ecdbad9fe82ed8b6226809fde47c1357c225`, `BUILD_CMP=identical`, `CHECK_EXIT=0`, `FITS_EXIT=0`, `SDK_PIN=ee172b7b26ebc080a62d0914363e5e3c4de68c84` |
+| Registry check | `naturesaura 0.2.43 (native-mod, format native-1/ee172b7b26…/4b21053b…, for 26.4.1)`, 203988 bytes, SHA-256 `4c96c8fa…c225`, `EXIT:0` |
+| Fits the pin | `ee172b7  made for`, `EXIT:0` |
+| In-game (default leg) | `PASS:` + **`EXIT:0`**, phases AS and AT included (`e2e-human.log`) |
+| Can fail | `SELFTEST=bottletint`: `FAIL: the aura bottle pixel assertion inverted (selftest: must fail): the overworld bottle's overlay is green` + **`EXIT:1`** (`e2e-selftest.log`) |
+| Screenshot gate | `screenshot gate: 8 PNG frame(s) captured in the default e2e leg`; `SHOT_GATE=PASS run=51960942882 mod=naturesaura frames=8` |
+| Package gate | `verify-sdk-package.py naturesaura` **1/1** (135 tests, 0 clippy warnings, package matches the tree) |
+| Texture scan | registry `texture_review.py` on the delivered `.hmod`: `No matching Minecraft textures found.` `EXIT:0` |
+
+Phase AS/AT, verbatim from `e2e-human.log`:
+
+```
+  data get entity @s Inventory: Player40301 has the following entity data: [{count: 1, Slot: 0b, id: "naturesaura:bottle_two_the_rebottling"}, {components: {"naturesaura:aura_bottle_data": {aura_type: "naturesaura:overworld"}}, count: 1, Slot: 1b, id: "naturesaura:aura_bottle"}]
+  Aura spot at 4600, 200, 40: -20000
+  Nature's Aura at 4600, 200, 40 (radius 30): area=980000 base=1000000 spots=-20000 count=1
+  Nature's Aura at 4600, 200, 40 (radius 30): area=0 base=1000000 spots=-1000000 count=1
+  Nature's Aura at 4600, 200, 40 (radius 30): area=-200000 base=1000000 spots=-1200000 count=7
+  Nature's Altar at 4600, 200, 40: complete=1 aura=10000/500000 timer=0 recipe=none slot=empty area=-200000
+  data get entity @s Inventory: Player40301 has the following entity data: [{components: {"naturesaura:aura_bottle_data": {aura_type: "naturesaura:overworld"}}, count: 1, Slot: 0b, id: "naturesaura:aura_bottle"}]
+  Aura spot at 4660, 201, 40: -20000
+  aura bottle at 4600,200,40: a rich area gave a naturesaura:overworld bottle for exactly 20,000 drained (spot 0 -> -20000), an area tuned to 0 gave nothing, a -200,000 area gave naturesaura:vacuum_bottle with no drain, a complete altar's parsed 10,000-aura container stayed 10,000 across the fill, and a dispenser of empty glass bottles dispensed a typed bottle: ItemAuraBottle.create as upstream
+== AT: the aura bottle's overlay is tinted the dimension's aura type, the body stays untinted ==
+  data get entity @s Inventory: Player40301 has the following entity data: [{components: {"naturesaura:aura_bottle_data": {aura_type: "naturesaura:overworld"}}, count: 1, Slot: 0b, id: "naturesaura:aura_bottle"}, {components: {"naturesaura:aura_bottle_data": {aura_type: "naturesaura:end"}}, count: 1, Slot: 8b, id: "naturesaura:aura_bottle"}]
+bottle tint frame 1280x720: green_left=324 green_right=0 cork_left=45 cork_right=45 strongest=(137, 204, 55)
+  aura bottle tint at 4600,200,40: the overworld-typed bottle's overlay layer is the green 0x89cc37 tint over its untinted white body while the end-typed bottle's overlay has no green: ItemAuraBottle.getItemColor as upstream
+```
+
+### Delivery (0.2.43)
+
+`ports/naturesaura/naturesaura.hmod`: **203,988 B**, SHA-256 `4c96c8fa9333180656b427594d53ecdbad9fe82ed8b6226809fde47c1357c225`, deployed by `gh-slice.sh mirror` from hosted `hmod-package-51960942882` (`package-manifest.txt`: two builds identical, `CHECK_EXIT=0`, `FITS_EXIT=0`). 208 archive entries; no `Cargo.lock`; the package carries the two new own textures (`block/nether_grass_top.png` `001f8c16…`, `item/bottle_two_the_rebottling.png` `b45f62cf…`). PR #4024 entry versions after the review-requested cleanup: `0.2.43, 0.2.39, 0.2.38, ...` (the 0.2.41 and 0.2.42 records removed because both packages contain the replaced textures).
+
+### Coverage moved by this slice
+
+| Family | In 0.2.42 | Status | Proof |
+|---|---|---|---|
+| PR #4024 second texture round (`block/nether_grass_top.png` recolour of `block/grass_block_top.png`; `item/bottle_two_the_rebottling.png` shifted copy of `item/glass_bottle.png`) | 2 jar-derived textures shipped | **tested** | `tools/gen_textures.py` paints both from own pixels; `--check` exit 0 (`7 own textures match the generator, 3 vanilla-copy files absent`); whole-tree scan (4,010 vanilla textures) clean; registry `texture_review.py` `No matching Minecraft textures found.` exit 0; package listing/hashes verified; frames read-open show the new own green corked flask in `as-aura-bottle.png` |
+| PR #4024 record cleanup (remove the 0.2.41 and 0.2.42 `[[versions]]` records) | both records present | **tested** | entry versions list `0.2.43, 0.2.39, ...` verified on PR #4024 branch and in the PR diff |
+| the bottle's `getName` translatable type suffix | — | **not ported** | next slice (`item_name` hook exists at the pin; carried lang keys `item.naturesaura.aura_bottle.<type>`) |
+
+Visual: screenshots read-open 8 frame(s), sha256 ee450b35222869122206dcbac981bc6773fa257bb990d8735eb6555f362470ba a0f0a29af9739e0a06271d3b853664a1931b059dbd98279449a02d0b84cfa213 4c4d89066e57a5c8343261c81585e37617f60a72ae44ba63a1a49b8d07d99e90 414e10acc1023ec102ddd9e3560d4988fe828742db30f7e0e1f2bdb7506a7a1a 737d001b93d7f8ec9027fa9c2a34325bb74b3184b7afb6dbd63e103695d708ac da6dc9d508212e10bc92ac91ee4c58e07c6b94950681f2fd97e31c60a76ba966 0fcee7c196115e869db58871f4871c63495a8952aec29fbdcf9de261d3dc4a81 f7ca4c35e70e78678a8c3f2e15147128818c887bb989938e05d41454fcd76fea, verdict recorded, PNGs deleted
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04); single backend: no other backend tried
+CF_PLACEHOLDER
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+- **Family:** the aura bottle's `getName` translatable type suffix (`ItemAuraBottle.getName`: `super.getName(stack)` + `.naturesaura:aura_bottle.<type>`; read `ItemAuraBottle` at tag `41.10` first — the carried `lang/en_us.json` already has `item.naturesaura.aura_bottle.naturesaura:overworld` = "Bottled Sunlight", `.nether` = "Bottled Ghosts", `.end` = "Bottled Darkness", `.other` = "Bottled Substance"). Gap line, verbatim from this slice's coverage table: *"the bottle's `getName` translatable type suffix | not ported | next slice (`item_name` hook exists at the pin; carried lang keys `item.naturesaura.aura_bottle.<type>`)"*.
 - **Why it fits:** `deep`/client-adjacent shape on the same carried item — the pin stamps `Hooks::item_name` (`hooks/item_name.rs`: both sides, `ItemPart` scope `stack`, returns `Option<Text>`, replacing `minecraft:item_name` but not `minecraft:custom_name`), so the work is one `ItemPart` method plus a pure runtime rule mapping the `aura_bottle_data` aura type to the four carried translation keys (with `TYPE_OTHER` fallback), no new block or machine.
 - **In-game assertion:** give the player an overworld-typed and an end-typed `naturesaura:aura_bottle` in hotbar.0 and hotbar.8, open the inventory and hover each slot (or select it in the hotbar and read the selected-item tooltip frame); assert the rendered tooltip / `ctl narration` text is "Bottled Sunlight" for the overworld bottle and "Bottled Darkness" for the end bottle (and "Bottled Substance" for an untyped bottle), with `SELFTEST=bottlename` inverting the overworld name assertion to `EXIT:1`.
