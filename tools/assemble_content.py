@@ -24,9 +24,12 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gen_textures  # noqa: E402
 JAR = ROOT.parent / "_shared/licence-cache/NaturesAura-41.10.jar"
 # The package root: `assets/<id>/` and `data/<id>/` are what the flat SDK package carries.
 CONTENT = ROOT
@@ -107,13 +110,44 @@ CARRIED = [
     f"assets/{MOD}/textures/block/nether_grass_top.png",
     *(f"assets/{MOD}/textures/item/{name}.png" for name in ITEMS + [WIRE]),
     # The aura bottle's model draws a second, tinted layer over the bottle
-    # (`layer1`: the aura type's colour, a client-only feature here not ported).
+    # (`layer1`: the aura type's colour, registered by `register_item_tint_sources`).
     f"assets/{MOD}/textures/item/aura_bottle_overlay.png",
     # The breathless effect's icon (`PotionBreathless`'s sprite, 18x18).
     f"assets/{MOD}/textures/mob_effect/breathless.png",
     f"assets/{MOD}/lang/en_us.json",
     *(f"data/{MOD}/tags/block/altar_{kind}.json" for kind in ("wood", "stone", "gold_brick", "fancy_brick")),
 ]
+
+# The eight textures the jar carried that were Mojang's own images or derived
+# from them (PR #4024 reviewer block on 0.2.41). They are not copied from the
+# jar: three exact vanilla copies reference the vanilla sprite in their model
+# instead (`gen_textures.REMOVED`), and five are painted by `gen_textures.py`.
+MOJANG_DERIVED_TEXTURES = {
+    f"assets/{MOD}/textures/block/golden_leaves.png",
+    f"assets/{MOD}/textures/block/oak_generator_bottom.png",
+    f"assets/{MOD}/textures/block/nether_grass.png",
+    f"assets/{MOD}/textures/block/oak_generator_top.png",
+    f"assets/{MOD}/textures/block/oak_generator.png",
+    f"assets/{MOD}/textures/item/aura_bottle.png",
+    f"assets/{MOD}/textures/item/gold_powder.png",
+    f"assets/{MOD}/textures/item/effect_powder.png",
+}
+CARRIED = [path for path in CARRIED if path not in MOJANG_DERIVED_TEXTURES]
+
+# The carried models that now name a vanilla sprite where an exact copy used
+# to ship (the reviewer's fix for golden_leaves, oak_generator_bottom and
+# aura_bottle), plus the aura bottle's item tint entries.
+MODEL_OVERRIDES = {
+    f"assets/{MOD}/models/block/golden_leaves.json": lambda m: m["textures"].update(
+        {"all": "minecraft:block/oak_leaves"}
+    ),
+    f"assets/{MOD}/models/block/oak_generator.json": lambda m: m["textures"].update(
+        {"bottom": "minecraft:block/oak_log_top"}
+    ),
+    f"assets/{MOD}/models/item/aura_bottle.json": lambda m: m["textures"].update(
+        {"layer0": "minecraft:item/glass_bottle"}
+    ),
+}
 
 # Loot tables and crafting recipes are carried through the upgrade functions.
 LOOT = [f"data/{MOD}/loot_table/blocks/{name}.json" for name in ALL_BLOCKS]
@@ -129,8 +163,18 @@ RECIPES = [
 ]
 
 # 26.3's item model definition: the jar's own `models/item` file, named by it.
+# The aura bottle adds two tint entries (`ItemAuraBottle.getItemColor`):
+# index 0 is the constant white body layer (`tintIndex == 0 -> 0xFFFFFFFF`)
+# and index 1 the mod's own `naturesaura:aura_bottle` source, which colours
+# the `layer1` overlay with the stack's aura type.
 def item_definition(name: str) -> dict:
-    return {"model": {"type": "minecraft:model", "model": f"{MOD}:item/{name}"}}
+    model: dict = {"type": "minecraft:model", "model": f"{MOD}:item/{name}"}
+    if name == "aura_bottle":
+        model["tints"] = [
+            {"type": "minecraft:constant", "value": 0xFFFFFF},
+            {"type": "naturesaura:aura_bottle"},
+        ]
+    return {"model": model}
 
 
 # `BlockGoldPowder`'s outline (tag 41.10): sixteen boxes one pixel high,
@@ -718,6 +762,11 @@ def main() -> None:
 
     for name in CARRIED:
         write(name, archive.read(name))
+    gen_textures.write_all()
+    for name, edit in MODEL_OVERRIDES.items():
+        model = json.loads((CONTENT / name).read_text())
+        edit(model)
+        write(name, model)
     for name in LOOT:
         write(name, upgrade_loot(json.loads(archive.read(name))))
     for name in RECIPES:

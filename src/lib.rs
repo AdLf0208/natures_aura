@@ -82,15 +82,16 @@ use mod_api::{
     self, ActiveEffect, ApplyEffectTickEvent, AttachmentCodec, AttachmentError, AttachmentType,
     AttackEntityEvent, BlockClick, BlockEntityEvent, BlockEntityPart, BlockEntityTickEvent,
     BlockEntityTicksEvent, BlockFace, BlockGrowFeatureEvent, BlockKey, BlockPart, BlockPos,
-    BlockShapeKind, BlockState, BlockUpdateFlags, Command, CommandArgumentValue, CommandSource,
-    Component, ComponentTypesEvent, Compound, Direction, DispenseItemEvent, Dispensed, EffectKey,
-    EntityPart, EntityPartState, ExplosionInteraction, ExplosionSettings, Flow,
-    GeneralEntityCategory, GeneralEntityTickEvent, GeneralSavePolicy, Heightmap, Hooks, Host,
+    BlockShapeKind, BlockState, BlockUpdateFlags, ClientHost, Command, CommandArgumentValue,
+    CommandSource, Component, ComponentTypesEvent, Compound, Direction, DispenseItemEvent,
+    Dispensed, EffectKey, EntityPart, EntityPartState, ExplosionInteraction, ExplosionSettings,
+    Flow, GeneralEntityCategory, GeneralEntityTickEvent, GeneralSavePolicy, Heightmap, Hooks, Host,
     HostSide, HostTransaction, Identifier, InteractionResult, InventoryTickEvent,
     IsBonemealSuccessEvent, IsValidBonemealTargetEvent, ItemKey, ItemPart, ItemPlace, ItemResource,
-    ItemStack, LevelDimension, LevelHost, LevelRandomHost, LevelRef, LevelSide, LevelTicksHost,
-    LevelWriteHost, ModBlockEntityView, ModContainer, NeighborChangedEvent, PerformBonemealEvent,
-    RandomSource, RandomTickEvent, RegisterBlockTintSourcesEvent, RegisterCommandsEvent, Registrar,
+    ItemStack, ItemTintSourceEvent, LevelDimension, LevelHost, LevelRandomHost, LevelRef,
+    LevelSide, LevelTicksHost, LevelWriteHost, ModBlockEntityView, ModContainer,
+    NeighborChangedEvent, PerformBonemealEvent, RandomSource, RandomTickEvent,
+    RegisterBlockTintSourcesEvent, RegisterCommandsEvent, RegisterItemTintSourcesEvent, Registrar,
     RegistrationContext, RunModCommandEvent, ServerHost, ServerTickEvent, ServerTickPhase,
     ShouldApplyEffectTickThisTickEvent, SoundSource, SpawnReason, StateForPlacementEvent,
     SupportType, Tag, Text, TintLayer, UpdateShapeEvent, UseItemEvent, UseItemOnEvent, UseOnEvent,
@@ -112,23 +113,23 @@ use runtime::{
     REPLENISH_RADIUS, RechargeTarget, SMALL_FLOWERS_TAG, SPREAD_AREA_RADIUS,
     SPREAD_MAX_INSTALLMENTS, SPREAD_TARGET_RADIUS, UNIT_OFFSETS, VACUUM_BOTTLE_ITEM,
     altar_complete, altar_input, altar_parts, altar_recipe, ancient_leaves_empty_decays, anger,
-    anger_target_player, animal, animal_due, aura_bottle_fill, aura_type_for_dimension,
-    balance_amount, balance_due, balance_radius, balance_search_radius, breathless, breathless_due,
-    breathless_should_tick, cache_pick, cache_recharge, cache_repair_pick, cache_store,
-    can_generate, collision_is_full_cube, decayed_leaves_decay_decays, explosion, explosion_due,
-    explosion_target, fill_container, flower_diminished, flower_targets, gold_powder_side,
-    gold_powder_survives, gold_powder_tint, golden_leaves_converts, golden_leaves_direction,
-    golden_leaves_distance, golden_leaves_next_stage, golden_leaves_persistent, grass_die,
-    grass_die_replacement, grass_die_targets, hatch_ready, is_neutral_mob, is_sapling_block,
-    may_inspect, moss_targets, nether_decay, nether_decay_replacement, nether_decay_targets,
-    nether_grass_bonemeal_valid, nether_grass_collision_is_full, nether_grass_decay_decays,
-    nether_grass_grow, nether_grass_grow_converts, nether_grass_grow_due,
-    nether_grass_grow_targets, nether_grass_is_air, nether_grass_spread_places,
-    nether_grass_walk_continues, oak_generator_search, oak_replacement, ore_branch, ore_drain,
-    ore_pick, ore_roll, ore_spawn, ore_spawn_due, ore_targets, plant_boost, plant_boost_exempt,
-    plant_boost_targets, pos_as_long, pos_of_long, recharge_rule, recipe_at, replenish_pick,
-    spread_choice, spread_fizzles, spread_gate, spread_installment, spread_offsets,
-    spread_origin_for, transfer_is_complete,
+    anger_target_player, animal, animal_due, aura_bottle_fill, aura_bottle_tint,
+    aura_type_for_dimension, balance_amount, balance_due, balance_radius, balance_search_radius,
+    breathless, breathless_due, breathless_should_tick, cache_pick, cache_recharge,
+    cache_repair_pick, cache_store, can_generate, collision_is_full_cube,
+    decayed_leaves_decay_decays, explosion, explosion_due, explosion_target, fill_container,
+    flower_diminished, flower_targets, gold_powder_side, gold_powder_survives, gold_powder_tint,
+    golden_leaves_converts, golden_leaves_direction, golden_leaves_distance,
+    golden_leaves_next_stage, golden_leaves_persistent, grass_die, grass_die_replacement,
+    grass_die_targets, hatch_ready, is_neutral_mob, is_sapling_block, may_inspect, moss_targets,
+    nether_decay, nether_decay_replacement, nether_decay_targets, nether_grass_bonemeal_valid,
+    nether_grass_collision_is_full, nether_grass_decay_decays, nether_grass_grow,
+    nether_grass_grow_converts, nether_grass_grow_due, nether_grass_grow_targets,
+    nether_grass_is_air, nether_grass_spread_places, nether_grass_walk_continues,
+    oak_generator_search, oak_replacement, ore_branch, ore_drain, ore_pick, ore_roll, ore_spawn,
+    ore_spawn_due, ore_targets, plant_boost, plant_boost_exempt, plant_boost_targets, pos_as_long,
+    pos_of_long, recharge_rule, recipe_at, replenish_pick, spread_choice, spread_fizzles,
+    spread_gate, spread_installment, spread_offsets, spread_origin_for, transfer_is_complete,
 };
 
 /// The aura bloom (`BlockAuraBloom("aura_bloom", …)`).
@@ -176,6 +177,10 @@ const AURA_AMOUNT_KEY: &str = "aura_amount";
 /// The bottle's component (`ItemAuraBottle.Data.TYPE`, registered as
 /// `naturesaura:aura_bottle_data`): a record `{aura_type: string}`.
 const AURA_BOTTLE_DATA: &str = "naturesaura:aura_bottle_data";
+/// The bottle's item tint source id (`naturesaura:aura_bottle`), declared by
+/// `register_item_tint_sources` and named at tint index 1 of the carried
+/// `assets/naturesaura/items/aura_bottle.json` model.
+const AURA_BOTTLE_TINT_SOURCE: &str = "naturesaura:aura_bottle";
 /// The component value's one key (`Data.CODEC`'s `auraType` field).
 const AURA_TYPE_KEY: &str = "aura_type";
 
@@ -3544,6 +3549,28 @@ impl Hooks for Mod {
             )],
             vec![GOLD_POWDER.to_owned()],
         );
+    }
+
+    /// `ItemAuraBottle`'s `IColorProvidingItem`: one client tint source
+    /// (`naturesaura:aura_bottle`) the carried item definition names at tint
+    /// index 1, colouring the bottle's `layer1` overlay with the stack's aura
+    /// type while `layer0` stays white.
+    fn register_item_tint_sources(
+        &self,
+        _context: &RegistrationContext,
+        event: &mut RegisterItemTintSourcesEvent<'_>,
+    ) {
+        event.sources.push(AURA_BOTTLE_TINT_SOURCE.to_owned());
+    }
+
+    /// `ItemAuraBottle.getItemColor` (`tintIndex > 0 ? ARGB32.opaque(type.getColor()) : 0xFFFFFFFF`):
+    /// the tint source's colour per stack, from its `naturesaura:aura_bottle_data`
+    /// aura type; an absent or unknown type is `TYPE_OTHER`'s colour.
+    fn item_tint_source(&self, _host: &dyn ClientHost, event: &mut ItemTintSourceEvent<'_>) {
+        if event.source == AURA_BOTTLE_TINT_SOURCE {
+            let aura_type = event.stack.get(&AuraBottleData).unwrap_or_default();
+            event.color = aura_bottle_tint(&aura_type);
+        }
     }
 
     /// `ItemAuraContainer.Data.TYPE`'s registration (`naturesaura:aura_data`):

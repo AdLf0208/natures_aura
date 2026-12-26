@@ -1,6 +1,15 @@
 {
   "model": {
     "model": "naturesaura:item/aura_bottle",
+    "tints": [
+      {
+        "type": "minecraft:constant",
+        "value": 16777215
+      },
+      {
+        "type": "naturesaura:aura_bottle"
+      }
+    ],
     "type": "minecraft:model"
   }
 }

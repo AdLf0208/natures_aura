@@ -3326,6 +3326,20 @@ pub const fn gold_powder_tint() -> u32 {
     opaque_rgb(0xF4CB42)
 }
 
+/// `ItemAuraBottle.getItemColor`'s colour for one `IAuraType` id: the
+/// `BasicAuraType` RGB registered in `NaturesAuraAPI.AURA_TYPES` as the opaque
+/// ARGB the SDK's tint sources answer. An absent, empty or unknown type reads
+/// as `TYPE_OTHER`, as `ItemAuraBottle.getType` falls back.
+#[must_use]
+pub fn aura_bottle_tint(aura_type: &str) -> u32 {
+    match aura_type {
+        "naturesaura:overworld" => opaque_rgb(0x89CC37),
+        "naturesaura:nether" => opaque_rgb(0x871C0C),
+        "naturesaura:end" => opaque_rgb(0x302624),
+        _ => opaque_rgb(0x2FA8A0),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6482,5 +6496,22 @@ mod tests {
             aura_type_for_dimension("example:dimension"),
             "naturesaura:other"
         );
+    }
+
+    #[test]
+    fn an_aura_bottle_tint_is_its_types_colour() {
+        // `ItemAuraBottle.getItemColor` colours tint index > 0 with
+        // `ARGB32.opaque(getType(stack).getColor())`: `NaturesAuraAPI`'s four
+        // `BasicAuraType` colours, opaque for the SDK's tint sources; a
+        // missing, empty or unknown type is TYPE_OTHER's colour.
+        assert_eq!(
+            aura_bottle_tint("naturesaura:overworld"),
+            opaque_rgb(0x89CC37)
+        );
+        assert_eq!(aura_bottle_tint("naturesaura:nether"), opaque_rgb(0x871C0C));
+        assert_eq!(aura_bottle_tint("naturesaura:end"), opaque_rgb(0x302624));
+        assert_eq!(aura_bottle_tint("naturesaura:other"), opaque_rgb(0x2FA8A0));
+        assert_eq!(aura_bottle_tint(""), opaque_rgb(0x2FA8A0));
+        assert_eq!(aura_bottle_tint("example:unknown"), opaque_rgb(0x2FA8A0));
     }
 }
